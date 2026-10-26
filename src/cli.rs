@@ -25,19 +25,15 @@ pub struct Cli {
 
 const FIELDS_HELP: &str = "\
 Item fields:
-  title        What the work is, in a few words. Rename it when the scope changes.
-  description  Stable context: goal, scope, acceptance criteria, pointers. Rewrite it to
-               stay accurate; don't append progress to it.
-  status       The column the item is in (`brd mv`).
-  note         Where things stand right now, in a line or two: progress, blocker, next step.
-               Replace it on every update (`brd note`); don't accumulate entries.
-  links        Slack threads, Jira issues, GitHub PRs, Sentry issues/alerts, or any URL.
-  archived     Off the board: done a while ago, dropped or duplicate. Nothing is deleted;
-               `brd ls --archived` shows it and `brd unarchive` restores it.
+  title        Short name of the work.
+  description  Context for the work: goal, scope, acceptance criteria, pointers (markdown).
+  status       The column the item is in.
+  note         The current state: progress, blocker, next step (markdown).
+  links        Slack messages, Jira issues, GitHub PRs, Sentry issues/alerts, other URLs.
+  archived     Hidden from the board; listed by `brd ls --archived`.
 
-History: every edit is kept as a revision. `brd log <id>` shows each change to each field
-with its time and actor (set $BRD_ACTOR to sign your changes). Fields never need to carry
-their own history: overwrite them with the current state.";
+History: every edit is stored as a new revision; nothing is overwritten or deleted.
+`brd log <id>` lists each field change with its time and actor ($BRD_ACTOR).";
 
 #[derive(Subcommand)]
 enum Cmd {
@@ -55,15 +51,15 @@ enum Cmd {
     /// Add an item to the board
     #[command(after_help = FIELDS_HELP)]
     Add {
-        /// What the work is, in a few words
+        /// Short name of the work
         title: String,
         /// Column key or name [default: first column]
         #[arg(short, long)]
         status: Option<String>,
-        /// Stable context: goal, scope, acceptance criteria (markdown)
+        /// Context: goal, scope, acceptance criteria (markdown)
         #[arg(short, long = "desc")]
         description: Option<String>,
-        /// Current state in a line or two: progress, blocker, next step
+        /// Current state: progress, blocker, next step
         #[arg(short, long)]
         note: Option<String>,
         /// Link URL (Slack, Jira, GitHub PR, Sentry, any URL); repeatable
@@ -87,21 +83,21 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Edit title, description or note (each replaces the old value; `brd log` keeps it)
+    /// Edit title, description or note (previous values stay in `brd log`)
     #[command(after_help = FIELDS_HELP)]
     Edit {
         #[arg(value_parser = item_id)]
         id: i64,
-        /// What the work is, in a few words
+        /// Short name of the work
         #[arg(long)]
         title: Option<String>,
-        /// Stable context: goal, scope, acceptance criteria (markdown); rewrite, don't append
+        /// Context: goal, scope, acceptance criteria (markdown)
         #[arg(short, long = "desc", conflicts_with = "edit")]
         description: Option<String>,
         /// Edit the description in $EDITOR
         #[arg(short, long)]
         edit: bool,
-        /// Current state in a line or two; replaces the previous note
+        /// Current state: progress, blocker, next step
         #[arg(short, long)]
         note: Option<String>,
     },
@@ -113,8 +109,7 @@ enum Cmd {
         #[arg(long, value_parser = item_id)]
         before: Option<i64>,
     },
-    /// Replace an item's note with the current state (progress, blocker, next step).
-    /// Previous notes stay in `brd log`, so don't repeat them.
+    /// Set an item's note (current state; previous notes stay in `brd log`)
     Note {
         #[arg(value_parser = item_id)]
         id: i64,
@@ -130,8 +125,7 @@ enum Cmd {
     },
     /// Remove a link (by link id, see `brd show`)
     Unlink { link_id: i64 },
-    /// Archive an item: take it off the board (done a while ago, dropped, duplicate).
-    /// Nothing is deleted; `brd unarchive` restores it.
+    /// Archive an item (hidden from the board; `brd unarchive` restores it)
     Archive {
         #[arg(value_parser = item_id)]
         id: i64,
@@ -141,7 +135,7 @@ enum Cmd {
         #[arg(value_parser = item_id)]
         id: i64,
     },
-    /// Show an item's full history: every change to every field, with time and actor
+    /// Show an item's history: every field change with its time and actor
     Log {
         #[arg(value_parser = item_id)]
         id: i64,
@@ -246,6 +240,13 @@ pub fn run(cli: Cli) -> Result<()> {
                     .iter()
                     .find(|c| &c.key == st || c.name.eq_ignore_ascii_case(st))
                     .map(|c| c.key.clone())
+                    .or_else(|| {
+                        // a removed column's key, still held by archived items
+                        data.items
+                            .iter()
+                            .any(|i| &i.status == st)
+                            .then(|| st.clone())
+                    })
                     .with_context(|| format!("unknown status '{st}'"))?;
                 data.items.retain(|i| i.status == key);
             }
@@ -557,16 +558,29 @@ pub fn link_summary(l: &Link) -> String {
 }
 
 fn print_board(out: &Out, data: &BoardWithItems, only_nonempty: bool) {
-    for c in &data.board.columns {
-        let items: Vec<&Item> = data.items.iter().filter(|i| i.status == c.key).collect();
+    // (status key, heading, wip suffix): the board's columns, then any statuses left behind
+    // by removed columns (only archived items can have one).
+    let mut groups: Vec<(&str, String, String)> = data
+        .board
+        .columns
+        .iter()
+        .map(|c| {
+            let wip = c.wip_limit.map(|w| format!("/{w}")).unwrap_or_default();
+            (c.key.as_str(), c.name.clone(), wip)
+        })
+        .collect();
+    for i in &data.items {
+        if !groups.iter().any(|(k, ..)| *k == i.status) {
+            let heading = format!("{} (removed column)", i.status);
+            groups.push((&i.status, heading, String::new()));
+        }
+    }
+    for (key, heading, wip) in groups {
+        let items: Vec<&Item> = data.items.iter().filter(|i| i.status == key).collect();
         if only_nonempty && items.is_empty() {
             continue;
         }
-        let wip = c.wip_limit.map(|w| format!("/{w}")).unwrap_or_default();
-        println!(
-            "{}",
-            out.bold(&format!("{} ({}{wip})", c.name, items.len()))
-        );
+        println!("{}", out.bold(&format!("{heading} ({}{wip})", items.len())));
         for i in items {
             let kinds: Vec<&str> = i.links.iter().map(|l| l.kind.as_str()).collect();
             let links = if kinds.is_empty() {
