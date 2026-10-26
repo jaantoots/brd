@@ -101,7 +101,26 @@ pub fn app(store: Arc<Mutex<Store>>, changes: watch::Receiver<i64>) -> Router {
     Router::new()
         .nest("/api", api)
         .fallback(static_file)
+        .layer(axum::middleware::from_fn(local_host_only))
         .with_state(AppState { store, changes })
+}
+
+/// Reject requests whose Host isn't loopback, so a web page can't reach the API via DNS rebinding.
+async fn local_host_only(req: Request, next: axum::middleware::Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    if matches!(name, "localhost" | "127.0.0.1" | "::1") {
+        next.run(req).await
+    } else {
+        ApiError(StatusCode::FORBIDDEN, format!("host '{host}' not allowed")).into_response()
+    }
 }
 
 /// Serve on 127.0.0.1:`port`, pushing an SSE event whenever any writer (incl. the CLI) commits.
@@ -317,7 +336,10 @@ mod tests {
         uri: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
-        let req = Request::builder().method(method).uri(uri);
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:7777");
         let req = match body {
             Some(b) => req
                 .header(header::CONTENT_TYPE, "application/json")
@@ -425,5 +447,13 @@ mod tests {
         assert_eq!(st, StatusCode::NOT_FOUND);
         let (st, _) = call(&app, "GET", "/api/nope", None).await;
         assert_eq!(st, StatusCode::NOT_FOUND);
+
+        let req = Request::builder()
+            .uri("/api/boards")
+            .header(header::HOST, "evil.example:7777")
+            .body(HttpBody::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
 }
