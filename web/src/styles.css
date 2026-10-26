@@ -605,6 +605,9 @@ button.danger:hover:not(:disabled) {
   flex-direction: column;
   gap: 14px;
 }
+.panel.side > * {
+  flex-shrink: 0; /* the panel scrolls; children must not be squeezed */
+}
 .side-head {
   position: sticky;
   top: 0;

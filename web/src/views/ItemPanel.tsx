@@ -97,13 +97,19 @@ export function ItemPanel() {
 
               <div class="meta-row">
                 <label class="muted small">Status</label>
-                <select
-                  value={it().status}
-                  onChange={(e) => save({ move: { status: e.currentTarget.value, before_id: null } }, false)}
-                >
-                  <For each={ctx.board()?.columns ?? []}>{(c) => <option value={c.key}>{c.name}</option>}</For>
+                <select onChange={(e) => save({ move: { status: e.currentTarget.value, before_id: null } }, false)}>
+                  {/* `selected` per option: a select's `value` is applied before its options exist */}
+                  <For each={ctx.board()?.columns ?? []}>
+                    {(c) => (
+                      <option value={c.key} selected={c.key === it().status}>
+                        {c.name}
+                      </option>
+                    )}
+                  </For>
                   <Show when={!ctx.board()?.columns.some((c) => c.key === it().status)}>
-                    <option value={it().status}>{it().status} (unknown)</option>
+                    <option value={it().status} selected>
+                      {it().status} (unknown)
+                    </option>
                   </Show>
                 </select>
                 <span class="muted small" title={fullTime(it().created_at)}>
@@ -179,6 +185,8 @@ function TitleField(props: { value: string; onSave: (v: string) => Promise<boole
 }
 
 function autosize(el: HTMLTextAreaElement) {
+  // before layout scrollHeight is 0; retry on the next frame
+  if (!el.isConnected || el.scrollHeight === 0) return void requestAnimationFrame(() => el.isConnected && autosize(el));
   el.style.height = "auto";
   el.style.height = `${el.scrollHeight}px`;
 }

@@ -7,7 +7,8 @@ import { reportError } from "../toast";
 
 export function Boards() {
   const [showArchived, setShowArchived] = createSignal(false);
-  const [boards, { refetch }] = createResource(showArchived, (all) => api.boards(all));
+  // source must be truthy for createResource to fetch
+  const [boards, { refetch }] = createResource(() => ({ all: showArchived() }), (s) => api.boards(s.all));
   createEffect(on(lastTxn, () => refetch(), { defer: true }));
 
   const [creating, setCreating] = createSignal(false);
