@@ -23,15 +23,21 @@ pub fn parse(input: &str) -> Result<Parsed, String> {
         .host_str()
         .ok_or_else(|| format!("URL has no host: {input}"))?
         .to_ascii_lowercase();
+    // Self-hosted Jira/Sentry/GitHub may run on a custom scheme/port; keep both.
+    let origin = url.origin().ascii_serialization();
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.clone(),
+    };
     let segs: Vec<&str> = url
         .path_segments()
         .map(|s| s.filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
 
     let parsed = slack(&url, &host, &segs)
-        .or_else(|| github(&host, &segs))
-        .or_else(|| sentry(&host, &segs))
-        .or_else(|| jira(&url, &host, &segs));
+        .or_else(|| github(&origin, &host, &authority, &segs))
+        .or_else(|| sentry(&origin, &host, &authority, &segs))
+        .or_else(|| jira(&url, &origin, &authority, &segs));
     Ok(parsed.unwrap_or_else(|| Parsed {
         kind: "url",
         reference: json!({}),
@@ -80,19 +86,19 @@ fn is_jira_key(s: &str) -> bool {
         && num.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn jira(url: &Url, host: &str, segs: &[&str]) -> Option<Parsed> {
+fn jira(url: &Url, origin: &str, site: &str, segs: &[&str]) -> Option<Parsed> {
     let key = match segs {
         ["browse", key, ..] if is_jira_key(key) => key.to_string(),
         _ => query(url, "selectedIssue").filter(|k| is_jira_key(k))?,
     };
     Some(Parsed {
         kind: "jira",
-        url: format!("https://{host}/browse/{key}"),
-        reference: json!({ "site": host, "key": key }),
+        url: format!("{origin}/browse/{key}"),
+        reference: json!({ "site": site, "key": key }),
     })
 }
 
-fn github(host: &str, segs: &[&str]) -> Option<Parsed> {
+fn github(origin: &str, host: &str, authority: &str, segs: &[&str]) -> Option<Parsed> {
     if host != "github.com" && !host.starts_with("github.") {
         return None;
     }
@@ -100,13 +106,13 @@ fn github(host: &str, segs: &[&str]) -> Option<Parsed> {
         return None;
     };
     let number: u64 = number.parse().ok()?;
-    Some(github_pr(host, owner, repo, number))
+    Some(github_pr(origin, authority, owner, repo, number))
 }
 
-fn github_pr(host: &str, owner: &str, repo: &str, number: u64) -> Parsed {
+fn github_pr(origin: &str, host: &str, owner: &str, repo: &str, number: u64) -> Parsed {
     Parsed {
         kind: "github_pr",
-        url: format!("https://{host}/{owner}/{repo}/pull/{number}"),
+        url: format!("{origin}/{owner}/{repo}/pull/{number}"),
         reference: json!({ "host": host, "owner": owner, "repo": repo, "number": number }),
     }
 }
@@ -122,17 +128,29 @@ fn parse_github_shorthand(input: &str) -> Option<Parsed> {
     if !valid(owner) || !valid(repo) {
         return None;
     }
-    Some(github_pr("github.com", owner, repo, number.parse().ok()?))
+    Some(github_pr(
+        "https://github.com",
+        "github.com",
+        owner,
+        repo,
+        number.parse().ok()?,
+    ))
 }
 
-fn sentry(host: &str, segs: &[&str]) -> Option<Parsed> {
+fn sentry(origin: &str, host: &str, authority: &str, segs: &[&str]) -> Option<Parsed> {
     // <org>.sentry.io/<rest> or <host>/organizations/<org>/<rest>
     let (org, rest, base) = match (host.strip_suffix(".sentry.io"), segs) {
         (_, ["organizations", org, rest @ ..]) => {
-            (*org, rest, format!("https://{host}/organizations/{org}"))
+            (*org, rest, format!("{origin}/organizations/{org}"))
         }
-        (Some(org), _) if !org.contains('.') => (org, segs, format!("https://{host}")),
+        (Some(org), _) if !org.contains('.') => (org, segs, origin.to_string()),
         _ => return None,
+    };
+    // SaaS: sentry.io/organizations/<org>/… and <org>.sentry.io/… are the same issue.
+    let host = if host == "sentry.io" {
+        format!("{org}.sentry.io")
+    } else {
+        authority.to_string()
     };
     let (resource, id, path) = match rest {
         ["issues", id, ..] => ("issue", id.to_string(), format!("issues/{id}/")),
@@ -306,5 +324,35 @@ mod tests {
     fn rejects_garbage() {
         assert!(parse("not a url").is_err());
         assert!(parse("ftp://example.com/x").is_err());
+    }
+
+    #[test]
+    fn self_hosted_keeps_scheme_and_port() {
+        let r = p("https://jira.example:8443/browse/OPS-1");
+        assert_eq!(
+            r.reference,
+            json!({"site": "jira.example:8443", "key": "OPS-1"})
+        );
+        assert_eq!(r.url, "https://jira.example:8443/browse/OPS-1");
+
+        let r = p("http://sentry.internal:9000/organizations/acme/issues/7/");
+        assert_eq!(r.reference["host"], "sentry.internal:9000");
+        assert_eq!(
+            r.url,
+            "http://sentry.internal:9000/organizations/acme/issues/7/"
+        );
+
+        let r = p("https://github.corp:8443/o/r/pull/3");
+        assert_eq!(r.reference["host"], "github.corp:8443");
+        assert_eq!(r.url, "https://github.corp:8443/o/r/pull/3");
+    }
+
+    #[test]
+    fn sentry_saas_forms_share_identity() {
+        let a = p("https://acme.sentry.io/issues/42/");
+        let b = p("https://acme.sentry.io/organizations/acme/issues/42/");
+        let c = p("https://sentry.io/organizations/acme/issues/42/");
+        assert_eq!(a.reference, b.reference);
+        assert_eq!(a.reference, c.reference);
     }
 }

@@ -72,21 +72,26 @@ impl Store {
     }
 
     fn init(conn: Connection, actor: String) -> Result<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        // Hold the write lock while checking and migrating, so a CLI command and the
+        // server opening a fresh DB at the same time don't both run the migration.
+        let mut conn = conn;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(Error::BadRequest(format!(
                 "database schema v{version} is newer than this brd (v{SCHEMA_VERSION})"
             )));
         }
         if version < 1 {
-            conn.execute_batch(&format!(
-                "BEGIN; {} PRAGMA user_version = 1; COMMIT;",
+            tx.execute_batch(&format!(
+                "{} PRAGMA user_version = 1;",
                 include_str!("schema.sql")
             ))?;
         }
+        tx.commit()?;
         Ok(Self { conn, actor })
     }
 
@@ -162,7 +167,7 @@ impl Store {
             }
             validate_slug(&new_slug)?;
             validate_columns(&columns)?;
-            if !archived && (new_slug != cur.slug || cur.archived) {
+            if new_slug != cur.slug {
                 ensure_slug_free(&tx.tx, &new_slug, Some(cur.id))?;
             }
             let keys: HashSet<&str> = columns.iter().map(|c| c.key.as_str()).collect();
@@ -500,9 +505,7 @@ fn link_from_row(r: &Row) -> rusqlite::Result<(Link, bool)> {
 
 fn find_board(c: &Connection, slug: &str) -> Result<Board> {
     c.query_row(
-        &format!(
-            "SELECT {BOARD_COLS} FROM board_current WHERE slug = ?1 ORDER BY archived, id DESC LIMIT 1"
-        ),
+        &format!("SELECT {BOARD_COLS} FROM board_current WHERE slug = ?1"),
         [slug],
         board_from_row,
     )
@@ -522,7 +525,7 @@ fn board_by_id(c: &Connection, id: i64) -> Result<Board> {
 
 fn ensure_slug_free(c: &Connection, slug: &str, except: Option<i64>) -> Result<()> {
     let taken: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM board_current WHERE slug = ?1 AND archived = 0 AND id IS NOT ?2)",
+        "SELECT EXISTS(SELECT 1 FROM board_current WHERE slug = ?1 AND id IS NOT ?2)",
         params![slug, except],
         |r| r.get(0),
     )?;
@@ -781,10 +784,17 @@ fn clean_label(label: Option<String>) -> Option<String> {
 
 fn add_link(tx: &mut Tx, item_id: i64, url: &str, label: Option<String>) -> Result<Link> {
     let parsed = links::parse(url).map_err(Error::BadRequest)?;
+    // Identity: kind + ref for structured kinds, the URL for generic links.
+    let identity = if parsed.kind == "url" {
+        parsed.url.clone()
+    } else {
+        parsed.reference.to_string()
+    };
     let dup: bool = tx.tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM link_current
-                       WHERE item_id = ?1 AND removed = 0 AND kind = ?2 AND url = ?3)",
-        params![item_id, parsed.kind, parsed.url],
+                       WHERE item_id = ?1 AND removed = 0 AND kind = ?2
+                         AND (CASE WHEN kind = 'url' THEN url ELSE ref END) = ?3)",
+        params![item_id, parsed.kind, identity],
         |r| r.get(0),
     )?;
     if dup {
@@ -1252,5 +1262,74 @@ mod tests {
         };
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].field, "name");
+
+        // Archived boards keep their slug; reuse requires renaming the old board first.
+        s.patch_board(
+            "b",
+            BoardPatch {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let new = || NewBoard {
+            slug: "b".into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            s.create_board(new()).unwrap_err(),
+            Error::Conflict(_)
+        ));
+        s.patch_board(
+            "b",
+            BoardPatch {
+                slug: Some("b-old".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.create_board(new()).unwrap();
+        assert!(s.board("b-old").unwrap().archived);
+        assert_eq!(s.board_history("b-old").unwrap().len(), 4);
+    }
+
+    #[test]
+    fn link_duplicates_compare_identity() {
+        let mut s = store();
+        let it = add(&mut s, "x", "todo");
+        s.add_link(it.id, "https://acme.sentry.io/issues/42/", None)
+            .unwrap();
+        for dup in [
+            "https://acme.sentry.io/organizations/acme/issues/42/",
+            "https://sentry.io/organizations/acme/issues/42/?project=1",
+        ] {
+            assert!(
+                matches!(s.add_link(it.id, dup, None), Err(Error::Conflict(_))),
+                "{dup}"
+            );
+        }
+        // Same Jira key on a different port is a different site.
+        s.add_link(it.id, "https://jira.example/browse/OPS-1", None)
+            .unwrap();
+        s.add_link(it.id, "https://jira.example:8443/browse/OPS-1", None)
+            .unwrap();
+        assert_eq!(s.item(it.id).unwrap().links.len(), 3);
+    }
+
+    #[test]
+    fn concurrent_first_open_migrates_once() {
+        let dir = std::env::temp_dir().join(format!("brd-init-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("brd.db");
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || Store::open(&path, "t").map(|_| ()))
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

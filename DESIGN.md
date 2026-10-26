@@ -41,7 +41,7 @@ CREATE TABLE board_revs (
   board_id INTEGER NOT NULL REFERENCES boards(id),
   rev      INTEGER NOT NULL,
   txn_id   INTEGER NOT NULL REFERENCES txns(id),
-  slug     TEXT NOT NULL,          -- unique among current, non-archived boards (enforced in code)
+  slug     TEXT NOT NULL,          -- unique among current boards, archived included (enforced in code)
   name     TEXT NOT NULL,
   columns  TEXT NOT NULL,          -- JSON Column[]
   archived INTEGER NOT NULL DEFAULT 0,
@@ -91,8 +91,9 @@ rebalance the column (new revisions, rank-only). Rank-only changes are omitted f
 
 ## Link kinds
 
-Parsing lives in one Rust module, shared by CLI and API. Duplicate (same kind + ref) live link
-on the same item → 409.
+Parsing lives in one Rust module, shared by CLI and API. A link's identity is kind + `ref`
+(kind `url`: the canonical URL); a duplicate live link on the same item → 409. Host/site fields
+keep a non-default port, and canonical URLs keep the original scheme and port (self-hosted).
 
 | kind | accepted input | `ref` |
 |---|---|---|
