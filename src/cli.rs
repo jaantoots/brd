@@ -170,10 +170,11 @@ fn db_path(flag: Option<PathBuf>) -> Result<PathBuf> {
 
 pub fn run(cli: Cli) -> Result<()> {
     let db = db_path(cli.db)?;
-    let actor = match std::env::var("USER") {
-        Ok(u) => format!("cli:{u}"),
-        Err(_) => "cli".into(),
-    };
+    // BRD_ACTOR lets agent sessions (e.g. claude, codex) sign their changes.
+    let actor = std::env::var("BRD_ACTOR")
+        .ok()
+        .filter(|a| !a.trim().is_empty())
+        .unwrap_or_else(|| "cli".into());
     if let Cmd::Serve { port, open } = cli.cmd {
         let store = Store::open(&db, "web")?;
         return tokio::runtime::Runtime::new()?.block_on(crate::server::serve(store, port, open));

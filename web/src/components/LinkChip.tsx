@@ -1,8 +1,21 @@
+import { Show } from "solid-js";
 import type { Link } from "../api";
 import { KIND_META, linkShort, linkText } from "../format";
+import { BRAND_ICONS } from "./icons";
 
 export function KindBadge(props: { kind: Link["kind"] }) {
-  return <span class={`kind-badge k-${props.kind}`}>{KIND_META[props.kind].badge}</span>;
+  const icon = () => (props.kind === "url" ? undefined : BRAND_ICONS[props.kind]);
+  return (
+    <span class={`kind-badge k-${props.kind}`} title={KIND_META[props.kind].title}>
+      <Show when={icon()} fallback={KIND_META[props.kind].badge}>
+        {(i) => (
+          <svg viewBox={i().viewBox} aria-hidden="true">
+            <path d={i().d} />
+          </svg>
+        )}
+      </Show>
+    </span>
+  );
 }
 
 /** Compact link chip for cards. Clicking opens the target without opening the card. */
@@ -18,7 +31,7 @@ export function LinkChip(props: { link: Link }) {
       draggable={false}
     >
       <KindBadge kind={props.link.kind} />
-      {linkShort(props.link)}
+      <span class="chip-text">{linkShort(props.link)}</span>
     </a>
   );
 }

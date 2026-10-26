@@ -46,6 +46,8 @@ export function BoardView(props: RouteSectionProps) {
   createEffect(on(lastTxn, () => refetch(), { defer: true }));
 
   const board = () => data.latest?.board;
+  createEffect(() => (document.title = board() ? `${board()!.name} · brd` : "brd"));
+  onCleanup(() => (document.title = "brd"));
   const items = () => data.latest?.items ?? [];
   const upsert = (it: Item) =>
     mutate((d) => d && { ...d, items: d.items.some((x) => x.id === it.id) ? d.items.map((x) => (x.id === it.id ? it : x)) : [...d.items, it] });

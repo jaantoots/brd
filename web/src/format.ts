@@ -74,7 +74,7 @@ export function linkShort(l: Link): string {
     case "jira":
       return str(r.key);
     case "github_pr":
-      return `#${str(r.number)}`;
+      return `${str(r.repo)}#${str(r.number)}`;
     case "sentry":
       return str(r.id);
     case "slack":

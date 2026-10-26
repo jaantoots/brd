@@ -32,7 +32,7 @@ Schema versioned with `PRAGMA user_version`. Timestamps are RFC 3339 UTC strings
 CREATE TABLE txns (
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
   at      TEXT NOT NULL,
-  actor   TEXT NOT NULL,           -- "cli:<$USER>" or "web"
+  actor   TEXT NOT NULL,           -- "web", or $BRD_ACTOR (default "cli") for CLI writes
   message TEXT
 );
 
