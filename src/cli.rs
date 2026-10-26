@@ -11,7 +11,7 @@ use crate::model::*;
 use crate::store::Store;
 
 #[derive(Parser)]
-#[command(name = "brd", version, about = "Local kanban board: CLI + web UI")]
+#[command(name = "brd", version, about = "Local kanban board: CLI + web UI", after_help = FIELDS_HELP)]
 pub struct Cli {
     /// SQLite database path [default: $XDG_DATA_HOME/brd/brd.db]
     #[arg(long, env = "BRD_DB", global = true)]
@@ -22,6 +22,22 @@ pub struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
 }
+
+const FIELDS_HELP: &str = "\
+Item fields:
+  title        What the work is, in a few words. Rename it when the scope changes.
+  description  Stable context: goal, scope, acceptance criteria, pointers. Rewrite it to
+               stay accurate; don't append progress to it.
+  status       The column the item is in (`brd mv`).
+  note         Where things stand right now, in a line or two: progress, blocker, next step.
+               Replace it on every update (`brd note`); don't accumulate entries.
+  links        Slack threads, Jira issues, GitHub PRs, Sentry issues/alerts, or any URL.
+  archived     Off the board: done a while ago, dropped or duplicate. Nothing is deleted;
+               `brd ls --archived` shows it and `brd unarchive` restores it.
+
+History: every edit is kept as a revision. `brd log <id>` shows each change to each field
+with its time and actor (set $BRD_ACTOR to sign your changes). Fields never need to carry
+their own history: overwrite them with the current state.";
 
 #[derive(Subcommand)]
 enum Cmd {
@@ -37,12 +53,17 @@ enum Cmd {
     #[command(subcommand)]
     Board(BoardCmd),
     /// Add an item to the board
+    #[command(after_help = FIELDS_HELP)]
     Add {
+        /// What the work is, in a few words
         title: String,
+        /// Column key or name [default: first column]
         #[arg(short, long)]
         status: Option<String>,
+        /// Stable context: goal, scope, acceptance criteria (markdown)
         #[arg(short, long = "desc")]
         description: Option<String>,
+        /// Current state in a line or two: progress, blocker, next step
         #[arg(short, long)]
         note: Option<String>,
         /// Link URL (Slack, Jira, GitHub PR, Sentry, any URL); repeatable
@@ -66,17 +87,21 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Edit title, description or note
+    /// Edit title, description or note (each replaces the old value; `brd log` keeps it)
+    #[command(after_help = FIELDS_HELP)]
     Edit {
         #[arg(value_parser = item_id)]
         id: i64,
+        /// What the work is, in a few words
         #[arg(long)]
         title: Option<String>,
+        /// Stable context: goal, scope, acceptance criteria (markdown); rewrite, don't append
         #[arg(short, long = "desc", conflicts_with = "edit")]
         description: Option<String>,
         /// Edit the description in $EDITOR
         #[arg(short, long)]
         edit: bool,
+        /// Current state in a line or two; replaces the previous note
         #[arg(short, long)]
         note: Option<String>,
     },
@@ -88,7 +113,8 @@ enum Cmd {
         #[arg(long, value_parser = item_id)]
         before: Option<i64>,
     },
-    /// Replace an item's status note
+    /// Replace an item's note with the current state (progress, blocker, next step).
+    /// Previous notes stay in `brd log`, so don't repeat them.
     Note {
         #[arg(value_parser = item_id)]
         id: i64,
@@ -104,7 +130,8 @@ enum Cmd {
     },
     /// Remove a link (by link id, see `brd show`)
     Unlink { link_id: i64 },
-    /// Archive an item
+    /// Archive an item: take it off the board (done a while ago, dropped, duplicate).
+    /// Nothing is deleted; `brd unarchive` restores it.
     Archive {
         #[arg(value_parser = item_id)]
         id: i64,
@@ -114,7 +141,7 @@ enum Cmd {
         #[arg(value_parser = item_id)]
         id: i64,
     },
-    /// Show an item's full history
+    /// Show an item's full history: every change to every field, with time and actor
     Log {
         #[arg(value_parser = item_id)]
         id: i64,
