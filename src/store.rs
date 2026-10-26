@@ -75,10 +75,11 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         // Switching to WAL needs an exclusive lock and doesn't go through the busy handler,
         // so concurrent first opens of a fresh DB can get SQLITE_BUSY here; retry.
-        let mut tries = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
-            tries += 1;
-            if tries >= 100 || e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) {
+            if std::time::Instant::now() >= deadline
+                || e.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy)
+            {
                 return Err(e.into());
             }
             std::thread::sleep(std::time::Duration::from_millis(50));

@@ -164,7 +164,8 @@ function TitleField(props: FieldProps) {
   const commit = async (el: HTMLTextAreaElement) => {
     const v = draft().trim();
     if (!v || v === props.value) return reset();
-    if (await props.onSave(v, base)) return setDirty(false);
+    // keep dirty if the user typed more while the save was in flight
+    if (await props.onSave(v, base)) return setDirty(draft().trim() !== v);
     base = props.rev; // conflict: item was refetched; saving again overwrites knowingly
     el.focus();
   };
