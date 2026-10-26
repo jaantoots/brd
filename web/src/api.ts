@@ -144,9 +144,10 @@ export const api = {
 };
 
 // --- live updates -----------------------------------------------------------
-// One shared EventSource; components react to `lastTxn()` changing.
+// One shared EventSource; components refetch whenever `lastTxn` notifies. It also
+// notifies on every (re)connect, since changes made while disconnected emit no event.
 
-const [lastTxn, setLastTxn] = createSignal(0);
+const [lastTxn, setLastTxn] = createSignal(0, { equals: false });
 const [connected, setConnected] = createSignal(false);
 export { lastTxn, connected };
 
@@ -154,7 +155,10 @@ let es: EventSource | undefined;
 export function startEvents() {
   if (es) return;
   es = new EventSource("/api/events");
-  es.onopen = () => setConnected(true);
+  es.onopen = () => {
+    setConnected(true);
+    setLastTxn(lastTxn());
+  };
   es.onerror = () => setConnected(false); // EventSource retries on its own
   es.addEventListener("change", (ev) => {
     try {

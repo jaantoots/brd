@@ -42,18 +42,20 @@ export function ItemPanel() {
     refetchHistory();
   };
 
-  /** Patch the item; text edits carry base_rev so concurrent edits surface as 409. */
-  const save = async (p: ItemPatch, guarded = true): Promise<boolean> => {
+  /** Patch the item. Text edits pass the rev their draft started from as base_rev, so a
+   *  change made elsewhere while editing surfaces as 409 instead of being overwritten.
+   *  On conflict the item is refetched before returning, so callers can re-base. */
+  const save = async (p: ItemPatch, baseRev?: number): Promise<boolean> => {
     const cur = item.latest;
     if (!cur) return false;
     try {
-      applied(await api.patchItem(cur.id, guarded ? { ...p, base_rev: cur.rev } : p));
+      applied(await api.patchItem(cur.id, baseRev === undefined ? p : { ...p, base_rev: baseRev }));
       return true;
     } catch (e) {
       reportError(e, "Item changed elsewhere — your draft is kept, review and save again");
       if (e instanceof ApiError && e.conflict) {
-        refetch();
         ctx.refetch();
+        await refetch();
       }
       return false;
     }
@@ -82,7 +84,7 @@ export function ItemPanel() {
                   rev {it().rev} · {it().updated_by} · {relTime(it().updated_at)}
                 </span>
                 <span class="spacer" />
-                <button class="ghost small" onClick={() => save({ archived: !it().archived }, false)}>
+                <button class="ghost small" onClick={() => save({ archived: !it().archived })}>
                   {it().archived ? "Unarchive" : "Archive"}
                 </button>
                 <button class="icon" onClick={close} title="Close (Esc)">
@@ -93,11 +95,11 @@ export function ItemPanel() {
                 <div class="banner">This item is archived.</div>
               </Show>
 
-              <TitleField value={it().title} onSave={(title) => save({ title })} />
+              <TitleField value={it().title} rev={it().rev} onSave={(title, rev) => save({ title }, rev)} />
 
               <div class="meta-row">
                 <label class="muted small">Status</label>
-                <select onChange={(e) => save({ move: { status: e.currentTarget.value, before_id: null } }, false)}>
+                <select onChange={(e) => save({ move: { status: e.currentTarget.value, before_id: null } })}>
                   {/* `selected` per option: a select's `value` is applied before its options exist */}
                   <For each={ctx.board()?.columns ?? []}>
                     {(c) => (
@@ -121,14 +123,16 @@ export function ItemPanel() {
                 label="Status note"
                 class="note-block"
                 value={it().note}
+                rev={it().rev}
                 placeholder="Where does this stand? Blockers, next step, who's waiting on whom…"
-                onSave={(note) => save({ note })}
+                onSave={(note, rev) => save({ note }, rev)}
               />
               <TextBlock
                 label="Description"
                 value={it().description}
+                rev={it().rev}
                 placeholder="Add a description (markdown)"
-                onSave={(description) => save({ description })}
+                onSave={(description, rev) => save({ description }, rev)}
               />
 
               <Links item={it()} onChanged={() => { refetch(); refetchHistory(); ctx.refetch(); }} />
@@ -145,15 +149,20 @@ export function ItemPanel() {
   );
 }
 
-function TitleField(props: { value: string; onSave: (v: string) => Promise<boolean> }) {
+type FieldProps = { value: string; rev: number; onSave: (v: string, baseRev: number) => Promise<boolean> };
+
+function TitleField(props: FieldProps) {
   const [draft, setDraft] = createSignal(props.value);
   const [focused, setFocused] = createSignal(false);
+  let base = props.rev; // rev the draft started from
   // follow upstream changes unless the user is typing
   createEffect(on(() => props.value, (v) => !focused() && setDraft(v)));
   const commit = async (el: HTMLTextAreaElement) => {
     const v = draft().trim();
     if (!v) return setDraft(props.value);
-    if (v !== props.value && !(await props.onSave(v))) el.focus();
+    if (v === props.value || (await props.onSave(v, base))) return;
+    base = props.rev; // conflict: item was refetched; saving again overwrites knowingly
+    el.focus();
   };
   return (
     <textarea
@@ -161,7 +170,10 @@ function TitleField(props: { value: string; onSave: (v: string) => Promise<boole
       rows={1}
       value={draft()}
       ref={(el) => queueMicrotask(() => autosize(el))}
-      onFocus={() => setFocused(true)}
+      onFocus={() => {
+        if (!focused() && draft() === props.value) base = props.rev;
+        setFocused(true);
+      }}
       onBlur={(e) => {
         setFocused(false);
         commit(e.currentTarget);
@@ -192,18 +204,14 @@ function autosize(el: HTMLTextAreaElement) {
 }
 
 /** Markdown field with view mode and edit mode (write/preview). Draft survives a failed save. */
-function TextBlock(props: {
-  label: string;
-  value: string;
-  placeholder: string;
-  class?: string;
-  onSave: (v: string) => Promise<boolean>;
-}) {
+function TextBlock(props: FieldProps & { label: string; placeholder: string; class?: string }) {
   const [editing, setEditing] = createSignal(false);
   const [preview, setPreview] = createSignal(false);
   const [draft, setDraft] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  let base = props.rev; // rev the draft started from
   const start = () => {
+    base = props.rev;
     setDraft(props.value);
     setPreview(false);
     setEditing(true);
@@ -211,9 +219,10 @@ function TextBlock(props: {
   const commit = async () => {
     if (draft() === props.value) return setEditing(false);
     setBusy(true);
-    const ok = await props.onSave(draft());
+    const ok = await props.onSave(draft(), base);
     setBusy(false);
     if (ok) setEditing(false);
+    else base = props.rev; // conflict: item was refetched; saving again overwrites knowingly
   };
   return (
     <section class={`section ${props.class ?? ""}`}>
@@ -372,11 +381,12 @@ function Links(props: { item: Item; onChanged: () => void }) {
 function LinkRow(props: { link: Link; onChanged: () => void }) {
   const [editing, setEditing] = createSignal(false);
   const [draft, setDraft] = createSignal("");
+  let base = props.link.rev; // rev the label draft started from
   const saveLabel = async () => {
     setEditing(false);
     if (draft() === (props.link.label ?? "")) return;
     try {
-      await api.patchLink(props.link.id, { base_rev: props.link.rev, label: draft() });
+      await api.patchLink(props.link.id, { base_rev: base, label: draft() });
       props.onChanged();
     } catch (e) {
       reportError(e);
@@ -424,6 +434,7 @@ function LinkRow(props: { link: Link; onChanged: () => void }) {
         class="icon"
         title="Edit label"
         onClick={() => {
+          base = props.link.rev;
           setDraft(props.link.label ?? "");
           setEditing(true);
         }}

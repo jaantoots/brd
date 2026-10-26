@@ -84,10 +84,13 @@ export function BoardView(props: RouteSectionProps) {
     if (dragId() === null || status === "__orphan") return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    // Archived cards (shown via the toggle) are not drop targets: the server ranks
+    // only live items, so before_id must reference one.
+    const archived = new Set(items().filter((i) => i.archived).map((i) => i.id));
     let beforeId: number | null = null;
     for (const el of laneEl.querySelectorAll<HTMLElement>("[data-item-id]")) {
       const id = Number(el.dataset.itemId);
-      if (id === dragId()) continue;
+      if (id === dragId() || archived.has(id)) continue;
       const r = el.getBoundingClientRect();
       if (e.clientY < r.top + r.height / 2) {
         beforeId = id;
@@ -112,13 +115,13 @@ export function BoardView(props: RouteSectionProps) {
     const it = items().find((i) => i.id === id);
     if (!it) return;
     const lane = items()
-      .filter((i) => i.status === target.status && i.id !== id)
+      .filter((i) => i.status === target.status && i.id !== id && !i.archived)
       .sort(byRank);
     const idx = target.beforeId === null ? lane.length : lane.findIndex((i) => i.id === target.beforeId);
     if (idx < 0) return;
     // no-op if dropped back in place
     if (it.status === target.status) {
-      const orig = items().filter((i) => i.status === it.status).sort(byRank);
+      const orig = items().filter((i) => i.status === it.status && !i.archived).sort(byRank);
       const next = orig[orig.findIndex((i) => i.id === id) + 1];
       if ((next?.id ?? null) === target.beforeId) return;
     }
