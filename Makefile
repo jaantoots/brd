@@ -1,4 +1,4 @@
-.PHONY: web build dev test check
+.PHONY: web build install dev test check
 
 web:
 	npm --prefix web ci
@@ -7,6 +7,10 @@ web:
 build: web
 	cargo build --release
 	@echo "binary: target/release/brd"
+
+# Builds the web UI first: the release binary embeds web/dist at compile time.
+install: web
+	cargo install --path . --locked
 
 dev:
 	@echo "Run in two terminals:"
