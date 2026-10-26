@@ -153,14 +153,18 @@ type FieldProps = { value: string; rev: number; onSave: (v: string, baseRev: num
 
 function TitleField(props: FieldProps) {
   const [draft, setDraft] = createSignal(props.value);
-  const [focused, setFocused] = createSignal(false);
+  const [dirty, setDirty] = createSignal(false);
   let base = props.rev; // rev the draft started from
-  // follow upstream changes unless the user is typing
-  createEffect(on(() => props.value, (v) => !focused() && setDraft(v)));
+  // follow upstream changes unless there is an unsaved draft
+  createEffect(on(() => props.value, (v) => !dirty() && setDraft(v)));
+  const reset = () => {
+    setDirty(false);
+    setDraft(props.value);
+  };
   const commit = async (el: HTMLTextAreaElement) => {
     const v = draft().trim();
-    if (!v) return setDraft(props.value);
-    if (v === props.value || (await props.onSave(v, base))) return;
+    if (!v || v === props.value) return reset();
+    if (await props.onSave(v, base)) return setDirty(false);
     base = props.rev; // conflict: item was refetched; saving again overwrites knowingly
     el.focus();
   };
@@ -171,14 +175,11 @@ function TitleField(props: FieldProps) {
       value={draft()}
       ref={(el) => queueMicrotask(() => autosize(el))}
       onFocus={() => {
-        if (!focused() && draft() === props.value) base = props.rev;
-        setFocused(true);
+        if (!dirty()) base = props.rev;
       }}
-      onBlur={(e) => {
-        setFocused(false);
-        commit(e.currentTarget);
-      }}
+      onBlur={(e) => commit(e.currentTarget)}
       onInput={(e) => {
+        setDirty(true);
         setDraft(e.currentTarget.value.replace(/\n/g, " "));
         autosize(e.currentTarget);
       }}
@@ -188,7 +189,7 @@ function TitleField(props: FieldProps) {
           e.currentTarget.blur();
         }
         if (e.key === "Escape") {
-          setDraft(props.value);
+          reset();
           e.currentTarget.blur();
         }
       }}

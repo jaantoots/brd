@@ -265,7 +265,7 @@ function Card(props: { item: Item; dragging: boolean; onDragStart: (e: DragEvent
       class="card"
       classList={{ dragging: props.dragging, archived: props.item.archived }}
       data-item-id={props.item.id}
-      draggable={true}
+      draggable={!props.item.archived}
       tabIndex={0}
       onDragStart={props.onDragStart}
       onClick={props.onOpen}
