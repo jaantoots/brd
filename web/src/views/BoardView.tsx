@@ -211,7 +211,7 @@ export function BoardView(props: RouteSectionProps) {
                   <div class="lane-head">
                     <span class="lane-dot" />
                     <span class="lane-name">{lane().col.name}</span>
-                    <span class="lane-count" title={lane().col.wip_limit ? `WIP limit ${lane().col.wip_limit}` : undefined}>
+                    <span class="lane-count" title={lane().col.wip_limit ? `Work-in-progress limit: ${lane().col.wip_limit}` : undefined}>
                       {lane().count}
                       <Show when={lane().col.wip_limit}>/{lane().col.wip_limit}</Show>
                     </span>

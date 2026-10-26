@@ -1,6 +1,20 @@
-import { For, Show } from "solid-js";
+import { createSignal, For, Index, Show } from "solid-js";
 import type { Column } from "../api";
 import { slugify } from "../format";
+
+/** Mid-tone hues that read on both light and dark backgrounds. */
+export const PALETTE = [
+  { name: "Gray", value: "#8b8d98" },
+  { name: "Red", value: "#e5484d" },
+  { name: "Orange", value: "#f76b15" },
+  { name: "Amber", value: "#f5a524" },
+  { name: "Green", value: "#30a46c" },
+  { name: "Teal", value: "#12a594" },
+  { name: "Blue", value: "#0090ff" },
+  { name: "Indigo", value: "#3e63dd" },
+  { name: "Purple", value: "#8e4ec6" },
+  { name: "Pink", value: "#d6409f" },
+];
 
 export const DEFAULT_COLUMNS: Column[] = [
   { key: "todo", name: "To do" },
@@ -43,62 +57,55 @@ export function ColumnEditor(props: {
         <span>Name</span>
         <span>Key</span>
         <span>Color</span>
-        <span>WIP</span>
+        <span title="Work-in-progress limit: the most items this column should hold; its count turns red when exceeded">
+          WIP limit
+        </span>
         <span />
       </div>
-      <For each={props.columns}>
+      {/* Index, not For: rows are keyed by position, so editing a field (which replaces the
+          column object) doesn't recreate the row and steal focus. */}
+      <Index each={props.columns}>
         {(c, i) => (
           <div class="col-row">
             <span class="col-move">
-              <button type="button" class="icon" disabled={i() === 0} onClick={() => move(i(), -1)} title="Move up">
+              <button type="button" class="icon" disabled={i === 0} onClick={() => move(i, -1)} title="Move up">
                 ↑
               </button>
               <button
                 type="button"
                 class="icon"
-                disabled={i() === props.columns.length - 1}
-                onClick={() => move(i(), 1)}
+                disabled={i === props.columns.length - 1}
+                onClick={() => move(i, 1)}
                 title="Move down"
               >
                 ↓
               </button>
             </span>
             <input
-              value={c.name}
+              value={c().name}
               placeholder="Name"
               onInput={(e) => {
                 const name = e.currentTarget.value;
-                const autoKey = !locked(c.key) && (c.key === slugify(c.name) || /^col\d+$/.test(c.key));
-                update(i(), autoKey ? { name, key: slugify(name) || c.key } : { name });
+                const autoKey = !locked(c().key) && (c().key === slugify(c().name) || /^col\d+$/.test(c().key));
+                update(i, autoKey ? { name, key: slugify(name) || c().key } : { name });
               }}
             />
             <input
               class="mono"
-              value={c.key}
-              disabled={locked(c.key)}
-              title={locked(c.key) ? "Existing column keys are fixed (items reference them)" : "Stable key used by items and the CLI"}
-              onInput={(e) => update(i(), { key: slugify(e.currentTarget.value) })}
+              value={c().key}
+              disabled={locked(c().key)}
+              title={locked(c().key) ? "Existing column keys are fixed (items reference them)" : "Stable key used by items and the CLI"}
+              onInput={(e) => update(i, { key: slugify(e.currentTarget.value) })}
             />
-            <span class="col-color">
-              <input
-                type="color"
-                value={c.color ?? "#8a8f98"}
-                onInput={(e) => update(i(), { color: e.currentTarget.value })}
-              />
-              <Show when={c.color}>
-                <button type="button" class="icon" title="Clear color" onClick={() => update(i(), { color: undefined })}>
-                  ×
-                </button>
-              </Show>
-            </span>
+            <ColorPicker value={c().color} onPick={(color) => update(i, { color })} />
             <input
               type="number"
               min="0"
               placeholder="—"
-              value={c.wip_limit ?? ""}
+              value={c().wip_limit ?? ""}
               onInput={(e) => {
                 const v = e.currentTarget.valueAsNumber;
-                update(i(), { wip_limit: Number.isFinite(v) && v > 0 ? v : undefined });
+                update(i, { wip_limit: Number.isFinite(v) && v > 0 ? v : undefined });
               }}
             />
             <button
@@ -106,17 +113,17 @@ export function ColumnEditor(props: {
               class="icon danger"
               disabled={props.columns.length <= 1}
               title={
-                props.counts?.[c.key]
-                  ? `${props.counts[c.key]} item(s) here — move them before removing`
+                props.counts?.[c().key]
+                  ? `${props.counts[c().key]} item(s) here — move them before removing`
                   : "Remove column"
               }
-              onClick={() => remove(i())}
+              onClick={() => remove(i)}
             >
               ✕
             </button>
           </div>
         )}
-      </For>
+      </Index>
       <button type="button" class="ghost small" onClick={add}>
         + Add column
       </button>
@@ -134,4 +141,51 @@ export function validateColumns(cols: Column[]): string | null {
     seen.add(c.key);
   }
   return null;
+}
+
+function ColorPicker(props: { value?: string; onPick: (c: string | undefined) => void }) {
+  const [open, setOpen] = createSignal(false);
+  const pick = (c: string | undefined) => {
+    props.onPick(c);
+    setOpen(false);
+  };
+  return (
+    <span
+      class="color-picker"
+      onFocusOut={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOpen(false)}
+      onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
+    >
+      <button
+        type="button"
+        class="swatch"
+        classList={{ none: !props.value }}
+        style={props.value ? { background: props.value } : {}}
+        title={PALETTE.find((p) => p.value === props.value)?.name ?? props.value ?? "No color"}
+        onClick={() => setOpen(!open())}
+      />
+      <Show when={open()}>
+        <span class="palette">
+          <For each={PALETTE}>
+            {(p) => (
+              <button
+                type="button"
+                class="swatch"
+                classList={{ selected: p.value === props.value }}
+                style={{ background: p.value }}
+                title={p.name}
+                onClick={() => pick(p.value)}
+              />
+            )}
+          </For>
+          <button
+            type="button"
+            class="swatch none"
+            classList={{ selected: !props.value }}
+            title="No color"
+            onClick={() => pick(undefined)}
+          />
+        </span>
+      </Show>
+    </span>
+  );
 }
