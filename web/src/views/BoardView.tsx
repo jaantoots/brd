@@ -16,6 +16,7 @@ import {
 import { api, connected, lastTxn, type Board, type BoardFull, type Column, type Item } from "../api";
 import { LinkChip } from "../components/LinkChip";
 import { linkText } from "../format";
+import { dropBefore, laneLayout, laneWidth } from "../laneLayout";
 import { reportError } from "../toast";
 
 type BoardCtxValue = {
@@ -78,27 +79,38 @@ export function BoardView(props: RouteSectionProps) {
     return lanes;
   });
 
+  // --- lane widths -----------------------------------------------------------
+  const [boardW, setBoardW] = createSignal(0);
+  const observeWidth = (el: HTMLElement) => {
+    const ro = new ResizeObserver(() => {
+      const cs = getComputedStyle(el);
+      setBoardW(el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+    });
+    ro.observe(el);
+    onCleanup(() => ro.disconnect());
+  };
+  const layout = createMemo(() =>
+    laneLayout(
+      boardW(),
+      lanes().map((l) => l.items.length),
+    ),
+  );
+
   // --- drag and drop ---------------------------------------------------------
   const [dragId, setDragId] = createSignal<number | null>(null);
   const [drop, setDrop] = createSignal<{ status: string; beforeId: number | null } | null>(null);
 
-  const onLaneDragOver = (e: DragEvent, status: string, laneEl: HTMLElement) => {
+  const onLaneDragOver = (e: DragEvent, status: string, laneEl: HTMLElement, multi: boolean) => {
     if (dragId() === null || status === "__orphan") return;
     e.preventDefault();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     // Archived cards (shown via the toggle) are not drop targets: the server ranks
     // only live items, so before_id must reference one.
     const archived = new Set(items().filter((i) => i.archived).map((i) => i.id));
-    let beforeId: number | null = null;
-    for (const el of laneEl.querySelectorAll<HTMLElement>("[data-item-id]")) {
-      const id = Number(el.dataset.itemId);
-      if (id === dragId() || archived.has(id)) continue;
-      const r = el.getBoundingClientRect();
-      if (e.clientY < r.top + r.height / 2) {
-        beforeId = id;
-        break;
-      }
-    }
+    const cards = [...laneEl.querySelectorAll<HTMLElement>("[data-item-id]")]
+      .map((el) => ({ id: Number(el.dataset.itemId), r: el.getBoundingClientRect() }))
+      .filter((c) => c.id !== dragId() && !archived.has(c.id));
+    const beforeId = dropBefore(cards, e.clientX, e.clientY, multi);
     const cur = drop();
     if (!cur || cur.status !== status || cur.beforeId !== beforeId) setDrop({ status, beforeId });
   };
@@ -196,18 +208,30 @@ export function BoardView(props: RouteSectionProps) {
           </div>
         </Show>
 
-        <main class="lanes" onDragEnd={endDrag}>
+        <main class="lanes" ref={observeWidth} onDragEnd={endDrag}>
           <Index each={lanes()}>
-            {(lane) => {
+            {(lane, i) => {
               let laneEl!: HTMLDivElement;
               const over = () => lane().count > (lane().col.wip_limit ?? Infinity);
               const isTarget = () => drop()?.status === lane().col.key;
+              const subs = () => layout().subs[i] ?? 1;
+              // where the drop indicator goes: before a card, or after the lane's last card
+              const lastLive = () =>
+                lane()
+                  .items.filter((it) => !it.archived && it.id !== dragId())
+                  .at(-1)?.id;
+              const dropMark = (id: number) =>
+                !isTarget() ? undefined : drop()?.beforeId === id ? "before" : drop()?.beforeId === null && lastLive() === id ? "after" : undefined;
               return (
                 <section
                   class="lane"
-                  classList={{ "drop-target": isTarget(), "over-wip": over(), orphan: !!lane().orphan }}
-                  style={lane().col.color ? { "--col": lane().col.color } : {}}
-                  onDragOver={(e) => onLaneDragOver(e, lane().col.key, laneEl)}
+                  classList={{ "drop-target": isTarget(), "over-wip": over(), orphan: !!lane().orphan, multi: subs() > 1 }}
+                  style={{
+                    width: `${laneWidth(subs(), layout().cardW)}px`,
+                    "--sub": subs(),
+                    ...(lane().col.color ? { "--col": lane().col.color } : {}),
+                  }}
+                  onDragOver={(e) => onLaneDragOver(e, lane().col.key, laneEl, subs() > 1)}
                   onDrop={onDrop}
                 >
                   <div class="lane-head">
@@ -228,26 +252,19 @@ export function BoardView(props: RouteSectionProps) {
                     </Show>
                     <For each={lane().items}>
                       {(it) => (
-                        <>
-                          <Show when={isTarget() && drop()?.beforeId === it.id}>
-                            <div class="drop-line" />
-                          </Show>
-                          <Card
-                            item={it}
-                            dragging={dragId() === it.id}
-                            onDragStart={(e) => {
-                              e.dataTransfer?.setData("text/plain", String(it.id));
-                              if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-                              setDragId(it.id);
-                            }}
-                            onOpen={() => nav(`/b/${params.slug}/i/${it.id}`)}
-                          />
-                        </>
+                        <Card
+                          item={it}
+                          dragging={dragId() === it.id}
+                          drop={dropMark(it.id)}
+                          onDragStart={(e) => {
+                            e.dataTransfer?.setData("text/plain", String(it.id));
+                            if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+                            setDragId(it.id);
+                          }}
+                          onOpen={() => nav(`/b/${params.slug}/i/${it.id}`)}
+                        />
                       )}
                     </For>
-                    <Show when={isTarget() && drop()?.beforeId === null}>
-                      <div class="drop-line" />
-                    </Show>
                   </div>
                 </section>
               );
@@ -260,12 +277,23 @@ export function BoardView(props: RouteSectionProps) {
   );
 }
 
-function Card(props: { item: Item; dragging: boolean; onDragStart: (e: DragEvent) => void; onOpen: () => void }) {
+function Card(props: {
+  item: Item;
+  dragging: boolean;
+  drop?: "before" | "after";
+  onDragStart: (e: DragEvent) => void;
+  onOpen: () => void;
+}) {
   const noteLine = () => props.item.note.trim().split("\n")[0];
   return (
     <article
       class="card"
-      classList={{ dragging: props.dragging, archived: props.item.archived }}
+      classList={{
+        dragging: props.dragging,
+        archived: props.item.archived,
+        "drop-before": props.drop === "before",
+        "drop-after": props.drop === "after",
+      }}
       data-item-id={props.item.id}
       draggable={!props.item.archived}
       tabIndex={0}

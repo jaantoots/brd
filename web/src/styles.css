@@ -452,9 +452,18 @@ button.danger:hover:not(:disabled) {
   overflow-x: auto;
   align-items: flex-start;
 }
+/* thin scrollbars, visible while hovering the scroll area */
+.lanes,
+.lane-body {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.lanes:hover,
+.lane-body:hover {
+  scrollbar-color: var(--border-strong) transparent;
+}
 .lane {
   flex: none;
-  width: 280px;
   max-height: 100%;
   display: flex;
   flex-direction: column;
@@ -495,21 +504,46 @@ button.danger:hover:not(:disabled) {
 .lane-body {
   overflow-y: auto;
   padding: 2px 6px 8px;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(var(--sub, 1), minmax(0, 1fr));
+  align-items: start;
+  align-content: start;
   gap: 6px;
   min-height: 40px;
 }
-.drop-line {
-  height: 2px;
-  margin: -4px 2px;
-  background: var(--accent);
-  border-radius: 2px;
+.quick-add {
+  grid-column: 1 / -1;
 }
 .quick-add input {
   width: 100%;
 }
+/* drop indicator: a bar before/after the card, horizontal in single-column lanes */
+.card.drop-before::before,
+.card.drop-after::after {
+  content: "";
+  position: absolute;
+  background: var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+}
+.lane:not(.multi) .card.drop-before::before {
+  inset: -4px 2px auto;
+  height: 2px;
+}
+.lane:not(.multi) .card.drop-after::after {
+  inset: auto 2px -4px;
+  height: 2px;
+}
+.lane.multi .card.drop-before::before {
+  inset: 2px auto 2px -4px;
+  width: 2px;
+}
+.lane.multi .card.drop-after::after {
+  inset: 2px -4px 2px auto;
+  width: 2px;
+}
 .card {
+  position: relative;
   background: var(--surface);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
