@@ -23,7 +23,7 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const RANK_EPSILON: f64 = 1e-9;
 
 pub struct Store {
@@ -101,7 +101,21 @@ impl Store {
                 include_str!("schema.sql")
             ))?;
         }
-        tx.commit()?;
+        if version < 2 {
+            tx.execute_batch(&format!(
+                "{} PRAGMA user_version = 2;",
+                include_str!("schema_v2.sql")
+            ))?;
+            let mut mtx = Tx {
+                tx,
+                actor: "migration",
+                txn_id: None,
+            };
+            migrate_archived_to_hidden_column(&mut mtx)?;
+            mtx.tx.commit()?;
+        } else {
+            tx.commit()?;
+        }
         Ok(Self { conn, actor })
     }
 
@@ -138,9 +152,9 @@ impl Store {
         find_board(&self.conn, slug)
     }
 
-    pub fn board_with_items(&self, slug: &str, include_archived: bool) -> Result<BoardWithItems> {
+    pub fn board_with_items(&self, slug: &str, include_deleted: bool) -> Result<BoardWithItems> {
         let board = find_board(&self.conn, slug)?;
-        let items = board_items(&self.conn, board.id, include_archived)?;
+        let items = board_items(&self.conn, board.id, include_deleted)?;
         Ok(BoardWithItems { board, items })
     }
 
@@ -189,7 +203,7 @@ impl Store {
                 .collect();
             for key in removed {
                 let n: i64 = tx.tx.query_row(
-                    "SELECT COUNT(*) FROM item_current WHERE board_id = ?1 AND status = ?2 AND archived = 0",
+                    "SELECT COUNT(*) FROM item_current WHERE board_id = ?1 AND status = ?2 AND deleted = 0",
                     params![cur.id, key],
                     |r| r.get(0),
                 )?;
@@ -307,7 +321,10 @@ impl Store {
             }
             let status = match new.status {
                 Some(s) => resolve_status(&board, &s)?,
-                None => board.columns[0].key.clone(),
+                None => (board.columns.iter().find(|c| !c.hidden))
+                    .unwrap_or(&board.columns[0])
+                    .key
+                    .clone(),
             };
             let rank: f64 = tx.tx.query_row(
                 "SELECT COALESCE(MAX(rank), 0) + 1 FROM item_current WHERE board_id = ?1 AND status = ?2",
@@ -324,7 +341,7 @@ impl Store {
                 status,
                 note: new.note.unwrap_or_default(),
                 rank,
-                archived: false,
+                deleted: false,
             };
             insert_item_rev(&tx.tx, id, 1, txn, &state)?;
             for url in &new.links {
@@ -352,14 +369,14 @@ impl Store {
             if let Some(n) = patch.note {
                 next.note = n;
             }
-            if let Some(a) = patch.archived {
-                next.archived = a;
+            if let Some(d) = patch.deleted {
+                next.deleted = d;
             }
             if let Some(mv) = patch.mv {
                 next.status = resolve_status(&board, &mv.status)?;
                 next.rank = place(tx, &cur, &next.status, mv.before_id)?;
             }
-            if !next.archived && !board.columns.iter().any(|c| c.key == next.status) {
+            if !next.deleted && !board.columns.iter().any(|c| c.key == next.status) {
                 return Err(Error::Conflict(format!(
                     "column '{}' no longer exists on board '{}'; move the item to another column",
                     next.status, board.slug
@@ -454,7 +471,7 @@ pub fn parse_link(url: &str) -> Result<ParsedLink> {
 // ---- helpers ----
 
 const BOARD_COLS: &str = "id, rev, slug, name, columns, archived, created_at, updated_at";
-const ITEM_COLS: &str = "id, rev, board_id, title, description, status, note, rank, archived, created_at, updated_at, updated_by";
+const ITEM_COLS: &str = "id, rev, board_id, title, description, status, note, rank, deleted, created_at, updated_at, updated_by";
 const LINK_COLS: &str = "id, item_id, rev, kind, ref, url, label, created_at, removed";
 
 fn json_col(r: &Row, idx: usize) -> rusqlite::Result<Value> {
@@ -489,7 +506,7 @@ fn item_from_row(r: &Row) -> rusqlite::Result<Item> {
         status: r.get(5)?,
         note: r.get(6)?,
         rank: r.get(7)?,
-        archived: r.get(8)?,
+        deleted: r.get(8)?,
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
         updated_by: r.get(11)?,
@@ -638,6 +655,65 @@ fn resolve_status(board: &Board, s: &str) -> Result<String> {
         })
 }
 
+/// v2 data step: v1 used `archived` both for lifecycle and junk. Each currently archived item
+/// moves to a hidden "archived" column on its board (added if missing), in rank order.
+fn migrate_archived_to_hidden_column(tx: &mut Tx) -> Result<()> {
+    let archived: Vec<(i64, i64)> = tx
+        .tx
+        .prepare(
+            "SELECT board_id, id FROM item_current WHERE archived = 1 ORDER BY board_id, rank, id",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut board_ids: Vec<i64> = archived.iter().map(|&(b, _)| b).collect();
+    board_ids.dedup();
+    for board_id in board_ids {
+        let board = board_by_id(&tx.tx, board_id)?;
+        let mut columns = board.columns.clone();
+        match columns.iter_mut().find(|c| c.key == "archived") {
+            Some(c) => c.hidden = true,
+            None => columns.push(Column {
+                key: "archived".into(),
+                name: "Archived".into(),
+                color: None,
+                wip_limit: None,
+                hidden: true,
+            }),
+        }
+        let txn = tx.txn()?;
+        if columns != board.columns {
+            insert_board_rev(
+                &tx.tx,
+                board.id,
+                board.rev + 1,
+                txn,
+                &board.slug,
+                &board.name,
+                &columns,
+                board.archived,
+            )?;
+        }
+        let mut rank: f64 = tx.tx.query_row(
+            "SELECT COALESCE(MAX(rank), 0) FROM item_current
+             WHERE board_id = ?1 AND status = 'archived' AND archived = 0",
+            [board_id],
+            |r| r.get(0),
+        )?;
+        for &(_, id) in archived.iter().filter(|&&(b, _)| b == board_id) {
+            let cur = item_by_id(&tx.tx, id)?;
+            rank += 1.0;
+            let state = ItemState {
+                status: "archived".into(),
+                rank,
+                deleted: false,
+                ..ItemState::of(&cur)
+            };
+            insert_item_rev(&tx.tx, id, cur.rev + 1, txn, &state)?;
+        }
+    }
+    Ok(())
+}
+
 fn check_rev(what: &str, name: &str, current: i64, base: Option<i64>) -> Result<()> {
     match base {
         Some(b) if b != current => Err(Error::Conflict(format!(
@@ -647,13 +723,13 @@ fn check_rev(what: &str, name: &str, current: i64, base: Option<i64>) -> Result<
     }
 }
 
-fn board_items(c: &Connection, board_id: i64, include_archived: bool) -> Result<Vec<Item>> {
+fn board_items(c: &Connection, board_id: i64, include_deleted: bool) -> Result<Vec<Item>> {
     let mut stmt = c.prepare(&format!(
-        "SELECT {ITEM_COLS} FROM item_current WHERE board_id = ?1 AND (?2 OR archived = 0)
+        "SELECT {ITEM_COLS} FROM item_current WHERE board_id = ?1 AND (?2 OR deleted = 0)
          ORDER BY rank, id"
     ))?;
     let mut items: Vec<Item> = stmt
-        .query_map(params![board_id, include_archived], item_from_row)?
+        .query_map(params![board_id, include_deleted], item_from_row)?
         .collect::<rusqlite::Result<_>>()?;
     let mut stmt = c.prepare(&format!(
         "SELECT {LINK_COLS} FROM link_current
@@ -697,7 +773,7 @@ struct ItemState {
     status: String,
     note: String,
     rank: f64,
-    archived: bool,
+    deleted: bool,
 }
 
 impl ItemState {
@@ -708,16 +784,17 @@ impl ItemState {
             status: i.status.clone(),
             note: i.note.clone(),
             rank: i.rank,
-            archived: i.archived,
+            deleted: i.deleted,
         }
     }
 }
 
+/// The legacy `archived` column is left at its default (0); see the v2 migration.
 fn insert_item_rev(c: &Connection, id: i64, rev: i64, txn: i64, s: &ItemState) -> Result<()> {
     c.execute(
-        "INSERT INTO item_revs (item_id, rev, txn_id, title, description, status, note, rank, archived)
+        "INSERT INTO item_revs (item_id, rev, txn_id, title, description, status, note, rank, deleted)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![id, rev, txn, s.title, s.description, s.status, s.note, s.rank, s.archived],
+        params![id, rev, txn, s.title, s.description, s.status, s.note, s.rank, s.deleted],
     )?;
     Ok(())
 }
@@ -727,7 +804,7 @@ fn insert_item_rev(c: &Connection, id: i64, rev: i64, txn: i64, s: &ItemState) -
 fn place(tx: &mut Tx, item: &Item, status: &str, before_id: Option<i64>) -> Result<f64> {
     let mut stmt = tx.tx.prepare(
         "SELECT id, rank FROM item_current
-         WHERE board_id = ?1 AND status = ?2 AND archived = 0 AND id != ?3 ORDER BY rank, id",
+         WHERE board_id = ?1 AND status = ?2 AND deleted = 0 AND id != ?3 ORDER BY rank, id",
     )?;
     let others: Vec<(i64, f64)> = stmt
         .query_map(params![item.board_id, status, item.id], |r| {
@@ -735,7 +812,7 @@ fn place(tx: &mut Tx, item: &Item, status: &str, before_id: Option<i64>) -> Resu
         })?
         .collect::<rusqlite::Result<_>>()?;
     drop(stmt);
-    let same_column = item.status == status && !item.archived;
+    let same_column = item.status == status && !item.deleted;
 
     let Some(before_id) = before_id else {
         return Ok(match others.last() {
@@ -842,7 +919,16 @@ fn link_by_id(c: &Connection, id: i64) -> Result<(Link, bool)> {
     .ok_or_else(|| Error::NotFound(format!("link {id} not found")))
 }
 
-const ITEM_FIELDS: &[&str] = &["title", "description", "status", "note", "archived"];
+/// `archived` is the legacy v1 flag: it only shows up where it changed (v1 archiving and
+/// the v2 migration), since it is false in every revision written since.
+const ITEM_FIELDS: &[&str] = &[
+    "title",
+    "description",
+    "status",
+    "note",
+    "deleted",
+    "archived",
+];
 
 /// Field-level changes between two snapshots. Without `prev`, lists non-empty initial values.
 fn diff(prev: Option<&Value>, next: &Value, fields: &[&str]) -> Vec<Change> {
@@ -867,7 +953,7 @@ fn diff(prev: Option<&Value>, next: &Value, fields: &[&str]) -> Vec<Change> {
 fn item_history(c: &Connection, id: i64) -> Result<Vec<HistoryEntry>> {
     let mut out = Vec::new();
     let mut stmt = c.prepare(
-        "SELECT r.rev, r.txn_id, t.at, t.actor, r.title, r.description, r.status, r.note, r.archived
+        "SELECT r.rev, r.txn_id, t.at, t.actor, r.title, r.description, r.status, r.note, r.archived, r.deleted
          FROM item_revs r JOIN txns t ON t.id = r.txn_id WHERE r.item_id = ?1 ORDER BY r.rev",
     )?;
     let rows = stmt.query_map([id], |r| {
@@ -882,6 +968,7 @@ fn item_history(c: &Connection, id: i64) -> Result<Vec<HistoryEntry>> {
                 "status": r.get::<_, String>(6)?,
                 "note": r.get::<_, String>(7)?,
                 "archived": r.get::<_, bool>(8)?,
+                "deleted": r.get::<_, bool>(9)?,
             }),
         ))
     })?;
@@ -1100,19 +1187,19 @@ mod tests {
         s.patch_item(
             it.id,
             ItemPatch {
-                archived: Some(true),
+                deleted: Some(true),
                 ..Default::default()
             },
         )
         .unwrap();
         let b = s.patch_board("b", without_doing()).unwrap();
         assert_eq!(b.rev, 2);
-        // Unarchiving into a removed column is refused; with a move it works.
+        // Restoring into a removed column is refused; with a move it works.
         let err = s
             .patch_item(
                 it.id,
                 ItemPatch {
-                    archived: Some(false),
+                    deleted: Some(false),
                     ..Default::default()
                 },
             )
@@ -1122,7 +1209,7 @@ mod tests {
             .patch_item(
                 it.id,
                 ItemPatch {
-                    archived: Some(false),
+                    deleted: Some(false),
                     mv: Some(Move {
                         status: "todo".into(),
                         before_id: None,
@@ -1132,7 +1219,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(it.status, "todo");
-        assert!(!it.archived);
+        assert!(!it.deleted);
     }
 
     #[test]
@@ -1324,6 +1411,149 @@ mod tests {
         s.add_link(it.id, "https://jira.example:8443/browse/OPS-1", None)
             .unwrap();
         assert_eq!(s.item(it.id).unwrap().links.len(), 3);
+    }
+
+    #[test]
+    fn delete_and_restore() {
+        let mut s = store();
+        let it = add(&mut s, "junk", "todo");
+        let set = |s: &mut Store, deleted| {
+            s.patch_item(
+                it.id,
+                ItemPatch {
+                    deleted: Some(deleted),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        assert!(set(&mut s, true).deleted);
+        assert!(s.board_with_items("b", false).unwrap().items.is_empty());
+        assert_eq!(s.board_with_items("b", true).unwrap().items.len(), 1);
+        let restored = set(&mut s, false);
+        assert!(!restored.deleted);
+        assert_eq!(restored.status, "todo");
+        let fields: Vec<Vec<String>> = (s.item_history(it.id).unwrap().into_iter())
+            .filter_map(|e| match e {
+                HistoryEntry::Item { changes, .. } => {
+                    Some(changes.into_iter().map(|c| c.field).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            [vec!["title", "status"], vec!["deleted"], vec!["deleted"]]
+        );
+    }
+
+    #[test]
+    fn hidden_columns_parse_and_default_status() {
+        let cols = parse_columns("archived:Archived:hidden,todo:To do");
+        assert!(cols[0].hidden && !cols[1].hidden);
+        assert_eq!(cols[0].name, "Archived");
+        let mut s = Store::open_in_memory("test").unwrap();
+        s.create_board(NewBoard {
+            slug: "h".into(),
+            name: None,
+            columns: Some(cols),
+        })
+        .unwrap();
+        let json = serde_json::to_value(&s.board("h").unwrap().columns).unwrap();
+        assert_eq!(json[0]["hidden"], json!(true));
+        assert!(json[1].get("hidden").is_none());
+        let it = s
+            .create_item(
+                "h",
+                NewItem {
+                    title: "x".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(it.status, "todo");
+    }
+
+    /// A v1 database (archived flag) migrates to a hidden "archived" column on open.
+    #[test]
+    fn migrates_v1_archived_items_to_hidden_column() {
+        let dir = std::env::temp_dir().join(format!("brd-v1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("brd.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(&format!(
+                "{} PRAGMA user_version = 1;",
+                include_str!("schema.sql")
+            ))
+            .unwrap();
+            c.execute_batch(
+                r#"
+                INSERT INTO txns (id, at, actor) VALUES (1, '2026-01-01T00:00:00Z', 'cli'),
+                                                        (2, '2026-01-02T00:00:00Z', 'cli');
+                INSERT INTO boards (id) VALUES (1), (2);
+                INSERT INTO board_revs VALUES
+                  (1, 1, 1, 'one', 'One', '[{"key":"todo","name":"To do"},{"key":"done","name":"Done"}]', 0),
+                  (2, 1, 1, 'two', 'Two', '[{"key":"todo","name":"To do"},{"key":"archived","name":"Old"}]', 0);
+                INSERT INTO items (id, board_id) VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 2);
+                INSERT INTO item_revs (item_id, rev, txn_id, title, status, rank, archived) VALUES
+                  (1, 1, 1, 'A', 'done', 1, 0), (1, 2, 2, 'A', 'done', 1, 1),
+                  (2, 1, 1, 'B', 'done', 2, 0),
+                  (3, 1, 1, 'C', 'todo', 5, 1),
+                  (4, 1, 1, 'D', 'done', 3, 1),
+                  (5, 1, 1, 'E', 'todo', 1, 1);
+                "#,
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path, "t").unwrap();
+        let one = s.board_with_items("one", false).unwrap();
+        let archived_col = one
+            .board
+            .columns
+            .iter()
+            .find(|c| c.key == "archived")
+            .unwrap();
+        assert!(archived_col.hidden);
+        assert_eq!(archived_col.name, "Archived");
+        let col = |key: &str| -> Vec<String> {
+            (one.items.iter())
+                .filter(|i| i.status == key)
+                .map(|i| i.title.clone())
+                .collect()
+        };
+        assert_eq!(col("archived"), ["A", "D", "C"]);
+        assert_eq!(col("done"), ["B"]);
+        // An existing "archived" column is reused and hidden, not duplicated.
+        let two = s.board("two").unwrap();
+        assert_eq!(two.columns.len(), 2);
+        assert!(two.columns[1].hidden && two.columns[1].name == "Old");
+        assert_eq!(s.item(5).unwrap().status, "archived");
+        // History shows the archive and the migration's move.
+        let h = s.item_history(1).unwrap();
+        let HistoryEntry::Item { actor, changes, .. } = h.last().unwrap() else {
+            panic!("expected item entry")
+        };
+        assert_eq!(actor, "migration");
+        let got: Vec<(String, Value, Value)> = (changes.iter())
+            .map(|c| (c.field.clone(), c.from.clone(), c.to.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("status".into(), json!("done"), json!("archived")),
+                ("archived".into(), json!(true), json!(false)),
+            ]
+        );
+        assert!(matches!(&h[1], HistoryEntry::Item { changes, .. }
+            if changes.len() == 1 && changes[0].field == "archived"));
+        let txns = s.max_txn().unwrap();
+        drop(s);
+        // Reopening doesn't migrate again.
+        let s = Store::open(&path, "t").unwrap();
+        assert_eq!(s.max_txn().unwrap(), txns);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

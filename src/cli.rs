@@ -27,12 +27,14 @@ const FIELDS_HELP: &str = "\
 Item fields:
   title        Short name of the work.
   description  Context for the work: goal, scope, acceptance criteria, pointers (markdown).
-  status       The column the item is in.
+  status       The column the item is in. Hidden columns (e.g. Archived) are left out of
+               the board and `brd ls` unless shown (`brd ls --all`).
   note         The current state: progress, blocker, next step (markdown).
   links        Slack messages, Jira issues, GitHub PRs, Sentry issues/alerts, other URLs.
-  archived     Hidden from the board; listed by `brd ls --archived`.
+  deleted      Removed from the board and lists (`brd rm`); kept in history and restorable
+               with `brd restore`. Listed by `brd ls --deleted`.
 
-History: every edit is stored as a new revision; nothing is overwritten or deleted.
+History: every edit, including a delete, is stored as a new revision; nothing is overwritten.
 `brd log <id>` lists each field change with its time and actor ($BRD_ACTOR).";
 
 #[derive(Subcommand)]
@@ -68,11 +70,15 @@ enum Cmd {
     },
     /// List items grouped by column
     Ls {
+        /// Only this column (key or name; hidden columns too)
         #[arg(short, long)]
         status: Option<String>,
-        /// Include archived items
+        /// Include hidden columns
+        #[arg(short, long)]
+        all: bool,
+        /// Include deleted items
         #[arg(long)]
-        archived: bool,
+        deleted: bool,
         #[arg(long)]
         json: bool,
     },
@@ -125,13 +131,13 @@ enum Cmd {
     },
     /// Remove a link (by link id, see `brd show`)
     Unlink { link_id: i64 },
-    /// Archive an item (hidden from the board; `brd unarchive` restores it)
-    Archive {
+    /// Delete an item (soft: kept in history; `brd restore` undoes it)
+    Rm {
         #[arg(value_parser = item_id)]
         id: i64,
     },
-    /// Restore an archived item
-    Unarchive {
+    /// Restore a deleted item
+    Restore {
         #[arg(value_parser = item_id)]
         id: i64,
     },
@@ -151,7 +157,7 @@ enum BoardCmd {
         slug: String,
         #[arg(long)]
         name: Option<String>,
-        /// Columns as "key:Name,key2:Name 2"
+        /// Columns as "key:Name,key2:Name 2"; a ":hidden" suffix hides a column from the board
         #[arg(long, default_value = "todo:To do,doing:Doing,review:Review,done:Done")]
         columns: String,
     },
@@ -162,7 +168,7 @@ enum BoardCmd {
     },
     /// Show a board's columns and item counts
     Show { slug: Option<String> },
-    /// Replace the column config ("key:Name,..."); colors/WIP limits of kept keys are preserved
+    /// Replace the column config ("key:Name[:hidden],..."); colors/WIP limits of kept keys are preserved
     Columns { slug: String, spec: String },
     /// Rename a board
     Rename { slug: String, name: String },
@@ -228,11 +234,12 @@ pub fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Ls {
             status,
-            archived,
+            all,
+            deleted,
             json,
         } => {
             let slug = resolve_board(s, cli.board)?;
-            let mut data = s.board_with_items(&slug, archived)?;
+            let mut data = s.board_with_items(&slug, deleted)?;
             if let Some(st) = &status {
                 let key = data
                     .board
@@ -241,7 +248,7 @@ pub fn run(cli: Cli) -> Result<()> {
                     .find(|c| &c.key == st || c.name.eq_ignore_ascii_case(st))
                     .map(|c| c.key.clone())
                     .or_else(|| {
-                        // a removed column's key, still held by archived items
+                        // a removed column's key, still held by deleted items
                         data.items
                             .iter()
                             .any(|i| &i.status == st)
@@ -249,6 +256,13 @@ pub fn run(cli: Cli) -> Result<()> {
                     })
                     .with_context(|| format!("unknown status '{st}'"))?;
                 data.items.retain(|i| i.status == key);
+            } else if !all {
+                let hidden: Vec<String> = (data.board.columns.iter())
+                    .filter(|c| c.hidden)
+                    .map(|c| c.key.clone())
+                    .collect();
+                data.board.columns.retain(|c| !c.hidden);
+                data.items.retain(|i| !hidden.contains(&i.status));
             }
             if json {
                 print_json(&data.items)?;
@@ -323,8 +337,8 @@ pub fn run(cli: Cli) -> Result<()> {
                 link.item_id
             );
         }
-        Cmd::Archive { id } => set_archived(s, id, true)?,
-        Cmd::Unarchive { id } => set_archived(s, id, false)?,
+        Cmd::Rm { id } => set_deleted(s, id, true)?,
+        Cmd::Restore { id } => set_deleted(s, id, false)?,
         Cmd::Log { id, json } => {
             let history = s.item_history(id)?;
             if json {
@@ -339,20 +353,19 @@ pub fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-fn set_archived(s: &mut Store, id: i64, archived: bool) -> Result<()> {
+fn set_deleted(s: &mut Store, id: i64, deleted: bool) -> Result<()> {
     let item = s.patch_item(
         id,
         ItemPatch {
-            archived: Some(archived),
+            deleted: Some(deleted),
             ..Default::default()
         },
     )?;
-    let what = if item.archived {
-        "archived"
+    if item.deleted {
+        println!("#{} deleted (undo: brd restore {})", item.id, item.id);
     } else {
-        "restored"
-    };
-    println!("#{} {what}", item.id);
+        println!("#{} restored", item.id);
+    }
     Ok(())
 }
 
@@ -392,7 +405,8 @@ fn board_cmd(s: &mut Store, out: &Out, cmd: BoardCmd, flag: Option<String>) -> R
             for c in &b.columns {
                 let n = data.items.iter().filter(|i| i.status == c.key).count();
                 let wip = c.wip_limit.map(|w| format!("/{w}")).unwrap_or_default();
-                println!("  {:<12} {:<20} {n}{wip}", c.key, c.name);
+                let hidden = if c.hidden { " (hidden)" } else { "" };
+                println!("  {:<12} {:<20} {n}{wip}{hidden}", c.key, c.name);
             }
         }
         BoardCmd::Columns { slug, spec } => {
@@ -559,7 +573,7 @@ pub fn link_summary(l: &Link) -> String {
 
 fn print_board(out: &Out, data: &BoardWithItems, only_nonempty: bool) {
     // (status key, heading, wip suffix): the board's columns, then any statuses left behind
-    // by removed columns (only archived items can have one).
+    // by removed columns (only deleted items can have one).
     let mut groups: Vec<(&str, String, String)> = data
         .board
         .columns
@@ -588,12 +602,12 @@ fn print_board(out: &Out, data: &BoardWithItems, only_nonempty: bool) {
             } else {
                 out.dim(&format!("  [{}]", kinds.join(" ")))
             };
-            let archived = if i.archived {
-                out.dim(" (archived)")
+            let deleted = if i.deleted {
+                out.dim(" (deleted)")
             } else {
                 String::new()
             };
-            println!("  #{:<4} {}{archived}{links}", i.id, i.title);
+            println!("  #{:<4} {}{deleted}{links}", i.id, i.title);
             if let Some(line) = i.note.lines().find(|l| !l.trim().is_empty()) {
                 println!("         {}", out.dim(line.trim()));
             }
@@ -618,7 +632,7 @@ fn print_item(out: &Out, s: &Store, item: &Item) -> Result<()> {
         out.dim(&format!(
             "{} · {status}{} · rev {} · updated {} by {}",
             board.slug,
-            if item.archived { " (archived)" } else { "" },
+            if item.deleted { " (deleted)" } else { "" },
             item.rev,
             item.updated_at,
             item.updated_by

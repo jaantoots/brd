@@ -173,8 +173,8 @@ async fn get_board(
     Path(slug): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<BoardWithItems> {
-    let archived = flag(&q, "archived");
-    run(&st, move |s| s.board_with_items(&slug, archived)).await
+    let deleted = flag(&q, "deleted");
+    run(&st, move |s| s.board_with_items(&slug, deleted)).await
 }
 
 async fn patch_board(

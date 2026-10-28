@@ -11,6 +11,9 @@ pub struct Column {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wip_limit: Option<u32>,
+    /// Left out of the board view and `brd ls` by default (lifecycle states like "Archived").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,7 +51,7 @@ pub struct Item {
     pub status: String,
     pub note: String,
     pub rank: f64,
-    pub archived: bool,
+    pub deleted: bool,
     pub created_at: String,
     pub updated_at: String,
     pub updated_by: String,
@@ -161,7 +164,7 @@ pub struct ItemPatch {
     pub title: Option<String>,
     pub description: Option<String>,
     pub note: Option<String>,
-    pub archived: Option<bool>,
+    pub deleted: Option<bool>,
     #[serde(rename = "move")]
     pub mv: Option<Move>,
 }
@@ -182,18 +185,23 @@ pub fn default_columns() -> Vec<Column> {
     parse_columns("todo:To do,doing:Doing,review:Review,done:Done")
 }
 
-/// Parse a CLI column spec: `key:Name,key2:Name 2` (name defaults to key).
+/// Parse a CLI column spec: `key:Name,key2:Name 2:hidden` (name defaults to key).
 pub fn parse_columns(spec: &str) -> Vec<Column> {
     spec.split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|part| {
+            let (part, hidden) = match part.strip_suffix(":hidden") {
+                Some(p) => (p, true),
+                None => (part, false),
+            };
             let (key, name) = part.split_once(':').unwrap_or((part, part));
             Column {
                 key: key.trim().to_string(),
                 name: name.trim().to_string(),
                 color: None,
                 wip_limit: None,
+                hidden,
             }
         })
         .collect()
