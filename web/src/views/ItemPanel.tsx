@@ -84,15 +84,26 @@ export function ItemPanel() {
                   rev {it().rev} · {it().updated_by} · {relTime(it().updated_at)}
                 </span>
                 <span class="spacer" />
-                <button class="ghost small" onClick={() => save({ archived: !it().archived })}>
-                  {it().archived ? "Unarchive" : "Archive"}
-                </button>
+                <Show when={!it().deleted}>
+                  <button
+                    class="ghost small danger"
+                    title="Soft delete: hidden everywhere, kept in history, restorable"
+                    onClick={() => save({ deleted: true })}
+                  >
+                    Delete
+                  </button>
+                </Show>
                 <button class="icon" onClick={close} title="Close (Esc)">
                   ✕
                 </button>
               </div>
-              <Show when={it().archived}>
-                <div class="banner">This item is archived.</div>
+              <Show when={it().deleted}>
+                <div class="banner">
+                  Deleted.{" "}
+                  <button class="link-button" onClick={() => save({ deleted: false })}>
+                    Restore
+                  </button>
+                </div>
               </Show>
 
               <TitleField value={it().title} rev={it().rev} onSave={(title, rev) => save({ title }, rev)} />
@@ -105,6 +116,7 @@ export function ItemPanel() {
                     {(c) => (
                       <option value={c.key} selected={c.key === it().status}>
                         {c.name}
+                        {c.hidden ? " (hidden)" : ""}
                       </option>
                     )}
                   </For>

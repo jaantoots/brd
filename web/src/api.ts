@@ -1,7 +1,7 @@
 // Typed client for the brd HTTP API. Shapes mirror DESIGN.md exactly.
 import { createSignal } from "solid-js";
 
-export type Column = { key: string; name: string; color?: string; wip_limit?: number };
+export type Column = { key: string; name: string; color?: string; wip_limit?: number; hidden?: boolean };
 export type Board = {
   id: number;
   rev: number;
@@ -32,7 +32,7 @@ export type Item = {
   status: string;
   note: string;
   rank: number;
-  archived: boolean;
+  deleted: boolean;
   created_at: string;
   updated_at: string;
   updated_by: string;
@@ -64,7 +64,7 @@ export type ItemPatch = {
   title?: string;
   description?: string;
   note?: string;
-  archived?: boolean;
+  deleted?: boolean;
   move?: { status: string; before_id?: number | null };
 };
 export type NewItem = {
@@ -123,8 +123,8 @@ export const api = {
   boards: (all = false) => req<Board[]>("GET", `/boards${all ? "?all=1" : ""}`),
   createBoard: (b: { slug: string; name: string; columns: Column[] }) =>
     req<Board>("POST", "/boards", b),
-  board: (slug: string, archived = false) =>
-    req<BoardFull>("GET", `/boards/${enc(slug)}${archived ? "?archived=1" : ""}`),
+  board: (slug: string, deleted = false) =>
+    req<BoardFull>("GET", `/boards/${enc(slug)}${deleted ? "?deleted=1" : ""}`),
   patchBoard: (slug: string, p: BoardPatch) => req<Board>("PATCH", `/boards/${enc(slug)}`, p),
   boardHistory: (slug: string) =>
     req<BoardHistoryEntry[]>("GET", `/boards/${enc(slug)}/history`),

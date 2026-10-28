@@ -39,10 +39,11 @@ type Lane = { col: Column; items: Item[]; count: number; orphan?: boolean };
 export function BoardView(props: RouteSectionProps) {
   const params = useParams<{ slug: string }>();
   const nav = useNavigate();
-  const [showArchived, setShowArchived] = createSignal(false);
+  const [showDeleted, setShowDeleted] = createSignal(false);
+  const [showHidden, setShowHidden] = createSignal(false);
   const [data, { mutate, refetch }] = createResource(
-    () => [params.slug, showArchived()] as const,
-    ([slug, archived]) => api.board(slug, archived),
+    () => [params.slug, showDeleted()] as const,
+    ([slug, deleted]) => api.board(slug, deleted),
   );
   createEffect(on(lastTxn, () => refetch(), { defer: true }));
 
@@ -69,13 +70,20 @@ export function BoardView(props: RouteSectionProps) {
     if (!b) return [] as Lane[];
     const keys = new Set(b.columns.map((c) => c.key));
     const all = items();
-    const lanes: Lane[] = b.columns.map((col) => {
-      const inCol = all.filter((i) => i.status === col.key).sort(byRank);
-      return { col, items: inCol.filter(matches), count: inCol.filter((i) => !i.archived).length };
-    });
+    const lanes: Lane[] = b.columns
+      .filter((col) => showHidden() || !col.hidden)
+      .map((col) => {
+        const inCol = all.filter((i) => i.status === col.key).sort(byRank);
+        return { col, items: inCol.filter(matches), count: inCol.filter((i) => !i.deleted).length };
+      });
     const orphans = all.filter((i) => !keys.has(i.status)).sort(byRank);
     if (orphans.length)
-      lanes.push({ col: { key: "__orphan", name: "Unknown status" }, items: orphans.filter(matches), count: orphans.length, orphan: true });
+      lanes.push({
+        col: { key: "__orphan", name: "Unknown status" },
+        items: orphans.filter(matches),
+        count: orphans.filter((i) => !i.deleted).length,
+        orphan: true,
+      });
     return lanes;
   });
 
@@ -106,10 +114,10 @@ export function BoardView(props: RouteSectionProps) {
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     // Archived cards (shown via the toggle) are not drop targets: the server ranks
     // only live items, so before_id must reference one.
-    const archived = new Set(items().filter((i) => i.archived).map((i) => i.id));
+    const deleted = new Set(items().filter((i) => i.deleted).map((i) => i.id));
     const cards = [...laneEl.querySelectorAll<HTMLElement>("[data-item-id]")]
       .map((el) => ({ id: Number(el.dataset.itemId), r: el.getBoundingClientRect() }))
-      .filter((c) => c.id !== dragId() && !archived.has(c.id));
+      .filter((c) => c.id !== dragId() && !deleted.has(c.id));
     const beforeId = dropBefore(cards, e.clientX, e.clientY, multi);
     const cur = drop();
     if (!cur || cur.status !== status || cur.beforeId !== beforeId) setDrop({ status, beforeId });
@@ -129,13 +137,13 @@ export function BoardView(props: RouteSectionProps) {
     const it = items().find((i) => i.id === id);
     if (!it) return;
     const lane = items()
-      .filter((i) => i.status === target.status && i.id !== id && !i.archived)
+      .filter((i) => i.status === target.status && i.id !== id && !i.deleted)
       .sort(byRank);
     const idx = target.beforeId === null ? lane.length : lane.findIndex((i) => i.id === target.beforeId);
     if (idx < 0) return;
     // no-op if dropped back in place
     if (it.status === target.status) {
-      const orig = items().filter((i) => i.status === it.status && !i.archived).sort(byRank);
+      const orig = items().filter((i) => i.status === it.status && !i.deleted).sort(byRank);
       const next = orig[orig.findIndex((i) => i.id === id) + 1];
       if ((next?.id ?? null) === target.beforeId) return;
     }
@@ -191,9 +199,15 @@ export function BoardView(props: RouteSectionProps) {
             onInput={(e) => setFilter(e.currentTarget.value)}
             onKeyDown={(e) => e.key === "Escape" && (setFilter(""), e.currentTarget.blur())}
           />
-          <label class="toggle">
-            <input type="checkbox" checked={showArchived()} onChange={(e) => setShowArchived(e.currentTarget.checked)} />
-            archived
+          <Show when={board()?.columns.some((c) => c.hidden)}>
+            <label class="toggle" title="Show columns marked hidden (e.g. Archived)">
+              <input type="checkbox" checked={showHidden()} onChange={(e) => setShowHidden(e.currentTarget.checked)} />
+              hidden columns
+            </label>
+          </Show>
+          <label class="toggle" title="Show deleted items">
+            <input type="checkbox" checked={showDeleted()} onChange={(e) => setShowDeleted(e.currentTarget.checked)} />
+            deleted
           </label>
           <A href={`/b/${params.slug}/settings`} class="button ghost small">
             Settings
@@ -218,14 +232,20 @@ export function BoardView(props: RouteSectionProps) {
               // where the drop indicator goes: before a card, or after the lane's last card
               const lastLive = () =>
                 lane()
-                  .items.filter((it) => !it.archived && it.id !== dragId())
+                  .items.filter((it) => !it.deleted && it.id !== dragId())
                   .at(-1)?.id;
               const dropMark = (id: number) =>
                 !isTarget() ? undefined : drop()?.beforeId === id ? "before" : drop()?.beforeId === null && lastLive() === id ? "after" : undefined;
               return (
                 <section
                   class="lane"
-                  classList={{ "drop-target": isTarget(), "over-wip": over(), orphan: !!lane().orphan, multi: subs() > 1 }}
+                  classList={{
+                    "drop-target": isTarget(),
+                    "over-wip": over(),
+                    orphan: !!lane().orphan,
+                    hidden: !!lane().col.hidden,
+                    multi: subs() > 1,
+                  }}
                   style={{
                     width: `${laneWidth(subs(), layout().cardW)}px`,
                     "--sub": subs(),
@@ -237,6 +257,11 @@ export function BoardView(props: RouteSectionProps) {
                   <div class="lane-head">
                     <span class="lane-dot" />
                     <span class="lane-name">{lane().col.name}</span>
+                    <Show when={lane().col.hidden}>
+                      <span class="lane-hidden" title="Hidden column: left out of the board unless “hidden columns” is on">
+                        hidden
+                      </span>
+                    </Show>
                     <span class="lane-count" title={lane().col.wip_limit ? `Work-in-progress limit: ${lane().col.wip_limit}` : undefined}>
                       {lane().count}
                       <Show when={lane().col.wip_limit}>/{lane().col.wip_limit}</Show>
@@ -290,12 +315,12 @@ function Card(props: {
       class="card"
       classList={{
         dragging: props.dragging,
-        archived: props.item.archived,
+        deleted: props.item.deleted,
         "drop-before": props.drop === "before",
         "drop-after": props.drop === "after",
       }}
       data-item-id={props.item.id}
-      draggable={!props.item.archived}
+      draggable={!props.item.deleted}
       tabIndex={0}
       onDragStart={props.onDragStart}
       onClick={props.onOpen}

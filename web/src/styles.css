@@ -388,7 +388,7 @@ button.danger:hover:not(:disabled) {
 }
 .col-row {
   display: grid;
-  grid-template-columns: 44px 1fr 130px 44px 72px 28px;
+  grid-template-columns: 44px 1fr 130px 44px 72px 48px 28px;
   gap: 6px;
   align-items: center;
 }
@@ -473,6 +473,21 @@ button.danger:hover:not(:disabled) {
 }
 .lane.drop-target {
   border-color: var(--accent);
+}
+.lane.hidden {
+  background: transparent;
+  border: 1px dashed var(--border-strong);
+}
+.lane.hidden.drop-target {
+  border-color: var(--accent);
+}
+.lane-hidden {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-3);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 0 4px;
 }
 .lane.orphan {
   border: 1px dashed var(--warn);
@@ -564,8 +579,11 @@ button.danger:hover:not(:disabled) {
 .card.dragging {
   opacity: 0.4;
 }
-.card.archived {
+.card.deleted {
   opacity: 0.5;
+}
+.card.deleted .card-title {
+  text-decoration: line-through;
 }
 .card-title {
   font-weight: 500;
@@ -692,6 +710,16 @@ button.danger:hover:not(:disabled) {
   padding: 6px 10px;
   border-radius: var(--radius);
   font-size: 12px;
+}
+.link-button {
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  text-decoration: underline;
+  cursor: pointer;
 }
 .title-input {
   font-size: 18px;
@@ -970,4 +998,7 @@ button.danger:hover:not(:disabled) {
 .toast.error {
   background: var(--danger);
   color: #fff;
+}
+.col-hidden {
+  justify-self: center;
 }

@@ -86,7 +86,7 @@ function SettingsForm(props: { board: Board }) {
   const locked = new Set(base.columns.map((c) => c.key));
   const counts = () => {
     const m: Record<string, number> = {};
-    for (const it of ctx.items()) if (!it.archived) m[it.status] = (m[it.status] ?? 0) + 1;
+    for (const it of ctx.items()) if (!it.deleted) m[it.status] = (m[it.status] ?? 0) + 1;
     return m;
   };
   const stale = () => ctx.board() && ctx.board()!.rev !== base.rev;

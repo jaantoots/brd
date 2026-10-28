@@ -10,6 +10,7 @@ const FIELD_LABEL: Record<string, string> = {
   description: "description",
   note: "status note",
   status: "status",
+  deleted: "deleted",
   archived: "archived",
   name: "name",
   slug: "slug",
@@ -22,7 +23,9 @@ function show(v: unknown, columns?: Column[], field?: string): string {
   if (v === null || v === undefined || v === "") return "∅";
   if (field === "status" && columns) return columns.find((c) => c.key === v)?.name ?? String(v);
   if (field === "columns" && Array.isArray(v))
-    return (v as Column[]).map((c) => (c.wip_limit ? `${c.name} (≤${c.wip_limit})` : c.name)).join(", ");
+    return (v as Column[])
+      .map((c) => c.name + (c.wip_limit ? ` (≤${c.wip_limit})` : "") + (c.hidden ? " (hidden)" : ""))
+      .join(", ");
   if (typeof v === "boolean") return v ? "yes" : "no";
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);

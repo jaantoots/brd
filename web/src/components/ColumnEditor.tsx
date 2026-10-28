@@ -60,6 +60,9 @@ export function ColumnEditor(props: {
         <span title="Work-in-progress limit: the most items this column should hold; its count turns red when exceeded">
           WIP limit
         </span>
+        <span title="Hidden columns are left out of the board view (and brd ls) by default — for lifecycle states like Archived or Won't do">
+          Hidden
+        </span>
         <span />
       </div>
       {/* Index, not For: rows are keyed by position, so editing a field (which replaces the
@@ -107,6 +110,13 @@ export function ColumnEditor(props: {
                 const v = e.currentTarget.valueAsNumber;
                 update(i, { wip_limit: Number.isFinite(v) && v > 0 ? v : undefined });
               }}
+            />
+            <input
+              type="checkbox"
+              class="col-hidden"
+              checked={!!c().hidden}
+              title="Leave this column out of the board view by default"
+              onChange={(e) => update(i, { hidden: e.currentTarget.checked || undefined })}
             />
             <button
               type="button"
