@@ -19,7 +19,10 @@ All data is append-only: every edit writes a new revision, nothing is updated or
 - **Optimistic concurrency.** Mutations may carry `base_rev`; if it's not the current rev the
   write is rejected with 409. Omitted `base_rev` = last-writer-wins (CLI default).
 - **Columns are keyed.** Item `status` stores the column `key`; renaming a column's `name`
-  never touches items. Removing a column that still has non-archived items is rejected (409).
+  never touches items. Removing a column that still has non-deleted items is rejected (409).
+- **Lifecycle states are columns; deletion is for junk.** A column can be `hidden`: it is left
+  out of the board view and `brd ls` by default (e.g. "Archived", "Won't do"). Deleting an item
+  is a soft delete (a revision with `deleted = 1`), hidden everywhere and restorable.
 - **Links are structured.** Pasted URLs are parsed into a typed `ref`. Unrecognized URLs are
   kept as kind `url`. No external API calls (enrichment is out of scope for now).
 
@@ -61,7 +64,8 @@ CREATE TABLE item_revs (
   status      TEXT NOT NULL,              -- column key
   note        TEXT NOT NULL DEFAULT '',   -- free-form status block (markdown)
   rank        REAL NOT NULL,              -- order within column, ascending
-  archived    INTEGER NOT NULL DEFAULT 0,
+  archived    INTEGER NOT NULL DEFAULT 0,   -- legacy (v1); always 0 from v2 on, kept for history
+  deleted     INTEGER NOT NULL DEFAULT 0,   -- v2
   PRIMARY KEY (item_id, rev)
 );
 
@@ -111,7 +115,7 @@ Bound to `127.0.0.1:7777` by default. JSON everywhere. Errors: `{ "error": strin
 400 (bad input), 404, 409 (stale `base_rev`, duplicate link, slug taken, non-empty column removal).
 
 ```ts
-type Column = { key: string; name: string; color?: string; wip_limit?: number };
+type Column = { key: string; name: string; color?: string; wip_limit?: number; hidden?: boolean };
 type Board  = { id: number; rev: number; slug: string; name: string; columns: Column[];
                 archived: boolean; created_at: string; updated_at: string };
 type Link   = { id: number; item_id: number; rev: number;
@@ -119,7 +123,7 @@ type Link   = { id: number; item_id: number; rev: number;
                 ref: Record<string, unknown>; url: string; label: string | null;
                 created_at: string };
 type Item   = { id: number; rev: number; board_id: number; title: string; description: string;
-                status: string; note: string; rank: number; archived: boolean;
+                status: string; note: string; rank: number; deleted: boolean;
                 created_at: string; updated_at: string; updated_by: string; links: Link[] };
 type Change = { field: string; from: unknown; to: unknown };
 type HistoryEntry =
@@ -132,13 +136,13 @@ type HistoryEntry =
 |---|---|---|---|
 | GET | `/api/boards` | | `Board[]` (non-archived; `?all=1` includes archived) |
 | POST | `/api/boards` | `{slug, name, columns}` | `Board` |
-| GET | `/api/boards/:slug` | | `{board: Board, items: Item[]}` (non-archived items; `?archived=1` includes) |
+| GET | `/api/boards/:slug` | | `{board: Board, items: Item[]}` (non-deleted items, hidden columns included; `?deleted=1` includes deleted) |
 | PATCH | `/api/boards/:slug` | `{base_rev?, slug?, name?, columns?, archived?}` | `Board` |
 | GET | `/api/boards/:slug/history` | | `{type:"board", txn_id, at, actor, rev, changes}[]` |
 | GET | `/api/boards/:slug/activity` | | latest 100 `HistoryEntry & {item_id, item_title}` across the board |
 | POST | `/api/boards/:slug/items` | `{title, description?, status?, note?, links?: string[]}` | `Item` (status defaults to first column) |
 | GET | `/api/items/:id` | | `Item` |
-| PATCH | `/api/items/:id` | `{base_rev?, title?, description?, note?, archived?, move?: {status, before_id?: number \| null}}` | `Item` |
+| PATCH | `/api/items/:id` | `{base_rev?, title?, description?, note?, deleted?, move?: {status, before_id?: number \| null}}` | `Item` |
 | GET | `/api/items/:id/history` | | `HistoryEntry[]` (oldest first) |
 | POST | `/api/items/:id/links` | `{url, label?}` | `Link` |
 | PATCH | `/api/links/:id` | `{base_rev?, label}` | `Link` |
@@ -163,32 +167,40 @@ brd board columns <slug> <spec>            # replace column config
 brd board rename <slug> <name>
 brd board history <slug>
 brd add <title> [-s status] [-d desc] [-n note] [-l url]...
-brd ls [-s status] [--archived] [--json]
+brd ls [-s status] [--all (incl. hidden columns)] [--deleted] [--json]
 brd show <id> [--json]
 brd edit <id> [--title T] [-d desc | --edit (opens $EDITOR on description)] [-n note]
 brd mv <id> <status> [--before <id>]
 brd note <id> <text>
 brd link <id> <url> [--label L]
 brd unlink <link-id>
-brd archive <id> | brd unarchive <id>
+brd rm <id> | brd restore <id>             # soft delete / undo
 brd log <id>                               # item history
 ```
 
-Default columns for `board new`: `todo:To do,doing:Doing,review:Review,done:Done`.
+Column spec: `key:Name[:hidden]`, comma-separated. Default columns for `board new`: `todo:To do,doing:Doing,review:Review,done:Done`.
 
 ## Web UI (Solid + TS + Vite, `web/`)
 
 - `/` board list + create board (slug, name, column editor).
 - `/b/:slug` lanes per column with WIP count/limit; cards show title, note snippet, link badges
-  per kind; drag-and-drop to move/reorder; quick-add per column; text filter; show-archived toggle.
+  per kind; drag-and-drop to move/reorder; quick-add per column; text filter; toggles for hidden columns and deleted items.
 - `/b/:slug/i/:id` item panel over the board: inline-edit title, markdown description
   (edit/preview), status select, note block, links (paste URL → parsed preview → add; remove;
-  open), archive, history timeline with field diffs.
+  open), delete/restore, history timeline with field diffs.
 - Board settings: rename, column editor (add/remove/reorder, color, WIP limit), board history,
   activity feed.
 - Subscribes to `/api/events`; refetches on change. Sends `base_rev`; on 409 refetches and
   tells the user.
 - Dev: Vite proxies `/api` to `127.0.0.1:7777`. Release: `web/dist` is embedded into the binary.
+
+## Migration v1 → v2 (archive → hidden column)
+
+v1 had a per-item `archived` flag, used both for lifecycle ("done long ago") and for junk.
+v2 adds `deleted` and hidden columns. The migration (one txn, actor `migration`) moves every
+currently archived item into a hidden `archived` column ("Archived") on its board, adding the
+column if the board lacks it, with a new revision `archived = 0, status = 'archived'` at the end
+of that column. Old revisions keep `archived = 1`, so history shows what happened.
 
 ## Out of scope (for now)
 
