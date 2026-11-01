@@ -476,6 +476,11 @@ impl Store {
             )));
         }
         let name = name.trim().trim_start_matches('#').trim();
+        if name.chars().any(char::is_control) {
+            return Err(Error::BadRequest(
+                "channel name has control characters".into(),
+            ));
+        }
         if name.is_empty() {
             self.conn
                 .execute("DELETE FROM slack_channels WHERE channel = ?1", [channel])?;
@@ -1488,6 +1493,10 @@ mod tests {
         assert!(s.set_slack_channel("C0123ABC", " #ops-alerts ").is_ok());
         assert!(matches!(
             s.set_slack_channel("#ops", "x"),
+            Err(Error::BadRequest(_))
+        ));
+        assert!(matches!(
+            s.set_slack_channel("C1", "a\x1b]8;;x"),
             Err(Error::BadRequest(_))
         ));
         let named = |s: &Store| s.item(it.id).unwrap().links[0].channel_name.clone();
