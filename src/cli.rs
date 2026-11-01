@@ -508,12 +508,15 @@ fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
 
 struct Out {
     color: bool,
+    hyperlinks: bool,
 }
 
 impl Out {
     fn new() -> Self {
+        let tty = std::io::stdout().is_terminal();
         Self {
-            color: std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+            color: tty && std::env::var_os("NO_COLOR").is_none(),
+            hyperlinks: tty,
         }
     }
     fn style(&self, code: &str, s: &str) -> String {
@@ -529,10 +532,41 @@ impl Out {
     fn dim(&self, s: &str) -> String {
         self.style("2", s)
     }
+    /// OSC 8 terminal hyperlink; plain text when not a terminal.
+    fn link(&self, url: &str, text: &str) -> String {
+        if self.hyperlinks && !url.chars().any(char::is_control) {
+            format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
+        } else {
+            text.to_string()
+        }
+    }
 }
 
 fn str_field<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("?")
+}
+
+/// Short chip text, as on web board cards (`linkShort` in web/src/format.ts).
+fn link_short(l: &Link) -> String {
+    let r = &l.reference;
+    match l.kind.as_str() {
+        "jira" => str_field(r, "key").to_string(),
+        "github_pr" => format!(
+            "{}#{}",
+            str_field(r, "repo"),
+            r.get("number").and_then(Value::as_u64).unwrap_or(0)
+        ),
+        "sentry" => str_field(r, "id").to_string(),
+        "slack" if r.get("thread_ts").is_some() => "thread".into(),
+        "slack" => "msg".into(),
+        _ => url::Url::parse(&l.url)
+            .ok()
+            .and_then(|u| {
+                u.host_str()
+                    .map(|h| h.strip_prefix("www.").unwrap_or(h).to_string())
+            })
+            .unwrap_or_else(|| "link".into()),
+    }
 }
 
 pub fn link_summary(l: &Link) -> String {
@@ -596,12 +630,11 @@ fn print_board(out: &Out, data: &BoardWithItems, only_nonempty: bool) {
         }
         println!("{}", out.bold(&format!("{heading} ({}{wip})", items.len())));
         for i in items {
-            let kinds: Vec<&str> = i.links.iter().map(|l| l.kind.as_str()).collect();
-            let links = if kinds.is_empty() {
-                String::new()
-            } else {
-                out.dim(&format!("  [{}]", kinds.join(" ")))
-            };
+            let links: String = i
+                .links
+                .iter()
+                .map(|l| format!("  {}", out.dim(&out.link(&l.url, &link_short(l)))))
+                .collect();
             let deleted = if i.deleted {
                 out.dim(" (deleted)")
             } else {
