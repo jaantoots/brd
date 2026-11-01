@@ -117,6 +117,8 @@ fn sentry_request(url: &str, creds: Credentials) -> Option<SentryRequest> {
 fn fetch_short_id(req: &SentryRequest) -> Option<String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(5)))
+        // The token goes only to the checked host: never follow a redirect elsewhere.
+        .max_redirects(0)
         .build()
         .into();
     let body: Value = agent
