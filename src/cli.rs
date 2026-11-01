@@ -131,6 +131,14 @@ enum Cmd {
     },
     /// Remove a link (by link id, see `brd show`)
     Unlink { link_id: i64 },
+    /// List Slack channels in use, or name one (links carry only the channel ID)
+    Channel {
+        /// Channel ID, e.g. C0123ABCDEF
+        #[arg(requires = "name")]
+        id: Option<String>,
+        /// Display name, e.g. alerts_storefront_production ("" forgets it)
+        name: Option<String>,
+    },
     /// Delete an item (soft: kept in history; `brd restore` undoes it)
     Rm {
         #[arg(value_parser = item_id)]
@@ -227,7 +235,7 @@ pub fn run(cli: Cli) -> Result<()> {
                     description,
                     status,
                     note,
-                    links,
+                    links: links.iter().map(|l| crate::resolve::upgrade(l)).collect(),
                 },
             )?;
             println!("Created #{} in {slug}/{}", item.id, item.status);
@@ -325,8 +333,28 @@ pub fn run(cli: Cli) -> Result<()> {
             println!("#{} is at rev {}", item.id, item.rev);
         }
         Cmd::Link { id, url, label } => {
-            let link = s.add_link(id, &url, label)?;
+            let link = s.add_link(id, &crate::resolve::upgrade(&url), label)?;
             println!("Linked #{id}: [{}] {}", link.id, link_summary(&link));
+        }
+        Cmd::Channel { id: Some(id), name } => {
+            let name = name.unwrap_or_default();
+            s.set_slack_channel(&id, &name)?;
+            match name.trim().trim_start_matches('#').trim() {
+                "" => println!("Forgot the name of {}", id.trim()),
+                n => println!("{} is #{n}", id.trim()),
+            }
+        }
+        Cmd::Channel { id: None, .. } => {
+            for c in s.slack_channels()? {
+                let name = c
+                    .name
+                    .map_or_else(|| out.dim("(unnamed)"), |n| format!("#{n}"));
+                println!(
+                    "{:<12} {name}  {}",
+                    c.channel,
+                    out.dim(&format!("({} links)", c.links))
+                );
+            }
         }
         Cmd::Unlink { link_id } => {
             let link = s.remove_link(link_id)?;
@@ -556,9 +584,20 @@ fn link_short(l: &Link) -> String {
             str_field(r, "repo"),
             r.get("number").and_then(Value::as_u64).unwrap_or(0)
         ),
-        "sentry" => str_field(r, "id").to_string(),
-        "slack" if r.get("thread_ts").is_some() => "thread".into(),
-        "slack" => "msg".into(),
+        // A numeric id is opaque: name the resource instead (short IDs read fine).
+        "sentry" => {
+            let id = str_field(r, "id");
+            if id.bytes().all(|b| b.is_ascii_digit()) {
+                str_field(r, "resource").to_string()
+            } else {
+                id.to_string()
+            }
+        }
+        "slack" => match &l.channel_name {
+            Some(name) => format!("#{name}"),
+            None if r.get("thread_ts").is_some() => "thread".into(),
+            None => "msg".into(),
+        },
         _ => url::Url::parse(&l.url)
             .ok()
             .and_then(|u| {
@@ -578,11 +617,14 @@ pub fn link_summary(l: &Link) -> String {
             } else {
                 ""
             };
-            format!(
-                "slack {}#{}{thread}",
-                str_field(r, "workspace"),
-                str_field(r, "channel")
-            )
+            match &l.channel_name {
+                Some(name) => format!("slack #{name}{thread}"),
+                None => format!(
+                    "slack {}#{}{thread}",
+                    str_field(r, "workspace"),
+                    str_field(r, "channel")
+                ),
+            }
         }
         "jira" => format!("jira {}", str_field(r, "key")),
         "github_pr" => format!(

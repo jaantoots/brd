@@ -1,6 +1,7 @@
 mod cli;
 mod links;
 mod model;
+mod resolve;
 mod server;
 mod store;
 

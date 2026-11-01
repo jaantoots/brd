@@ -202,8 +202,9 @@ async fn board_activity(
 async fn create_item(
     State(st): State<AppState>,
     Path(slug): Path<String>,
-    Body(i): Body<NewItem>,
+    Body(mut i): Body<NewItem>,
 ) -> ApiResult<Item> {
+    i.links = upgrade(i.links).await;
     run(&st, move |s| s.create_item(&slug, i)).await
 }
 
@@ -235,7 +236,8 @@ async fn add_link(
     Body(l): Body<NewLink>,
 ) -> ApiResult<Link> {
     let id = parse_id(&id)?;
-    run(&st, move |s| s.add_link(id, &l.url, l.label)).await
+    let url = upgrade(vec![l.url]).await.remove(0);
+    run(&st, move |s| s.add_link(id, &url, l.label)).await
 }
 
 async fn patch_link(
@@ -256,7 +258,16 @@ async fn parse_link(Query(q): Query<HashMap<String, String>>) -> ApiResult<Parse
     let url = q
         .get("url")
         .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "missing ?url=".into()))?;
-    Ok(Json(store::parse_link(url)?))
+    let url = upgrade(vec![url.clone()]).await.remove(0);
+    Ok(Json(store::parse_link(&url)?))
+}
+
+/// Canonicalize pasted links (network lookups) before taking the store lock.
+async fn upgrade(urls: Vec<String>) -> Vec<String> {
+    let fallback = urls.clone();
+    tokio::task::spawn_blocking(move || urls.iter().map(|u| crate::resolve::upgrade(u)).collect())
+        .await
+        .unwrap_or(fallback)
 }
 
 async fn events(State(st): State<AppState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {

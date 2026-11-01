@@ -22,6 +22,8 @@ export type Link = {
   url: string;
   label: string | null;
   created_at: string;
+  /** Slack only: channel display name, when named (`brd channel`). */
+  channel_name?: string;
 };
 export type Item = {
   id: number;

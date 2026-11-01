@@ -39,6 +39,16 @@ pub struct Link {
     pub url: String,
     pub label: Option<String>,
     pub created_at: String,
+    /// Slack only: the channel's display name, when known (see `brd channel`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SlackChannel {
+    pub channel: String,
+    pub name: Option<String>,
+    pub links: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

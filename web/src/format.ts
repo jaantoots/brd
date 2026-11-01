@@ -43,12 +43,14 @@ export const KIND_META: Record<Link["kind"], { badge: string; title: string }> =
 };
 
 /** Human label derived from the structured ref (user label wins). */
-export function linkText(l: Pick<Link, "kind" | "ref" | "url"> & { label?: string | null }): string {
+export function linkText(
+  l: Pick<Link, "kind" | "ref" | "url"> & { label?: string | null; channel_name?: string },
+): string {
   if (l.label) return l.label;
   const r = l.ref;
   switch (l.kind) {
     case "slack":
-      return `Slack ${r.thread_ts ? "thread" : "message"} in ${str(r.channel)}`;
+      return `Slack ${r.thread_ts ? "thread" : "message"} in ${l.channel_name ? `#${l.channel_name}` : str(r.channel)}`;
     case "jira":
       return str(r.key);
     case "github_pr":
@@ -76,8 +78,10 @@ export function linkShort(l: Link): string {
     case "github_pr":
       return `${str(r.repo)}#${str(r.number)}`;
     case "sentry":
-      return str(r.id);
+      // A numeric id is opaque: name the resource instead (short IDs read fine).
+      return /^\d+$/.test(str(r.id)) ? str(r.resource) || "issue" : str(r.id);
     case "slack":
+      if (l.channel_name) return `#${l.channel_name}`;
       return r.thread_ts ? "thread" : "msg";
     default:
       try {

@@ -23,7 +23,7 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const RANK_EPSILON: f64 = 1e-9;
 
 pub struct Store {
@@ -95,27 +95,12 @@ impl Store {
                 "database schema v{version} is newer than this brd (v{SCHEMA_VERSION})"
             )));
         }
-        if version < 1 {
-            tx.execute_batch(&format!(
-                "{} PRAGMA user_version = 1;",
-                include_str!("schema.sql")
-            ))?;
+        Tx {
+            tx,
+            actor: "migration",
+            txn_id: None,
         }
-        if version < 2 {
-            tx.execute_batch(&format!(
-                "{} PRAGMA user_version = 2;",
-                include_str!("schema_v2.sql")
-            ))?;
-            let mut mtx = Tx {
-                tx,
-                actor: "migration",
-                txn_id: None,
-            };
-            migrate_archived_to_hidden_column(&mut mtx)?;
-            mtx.tx.commit()?;
-        } else {
-            tx.commit()?;
-        }
+        .migrate(version)?;
         Ok(Self { conn, actor })
     }
 
@@ -459,6 +444,81 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Slack channels that are named or linked from a live link, with live link counts.
+    pub fn slack_channels(&self) -> Result<Vec<SlackChannel>> {
+        let mut stmt = self.conn.prepare(
+            "WITH used AS (SELECT json_extract(ref, '$.channel') AS channel, COUNT(*) AS n
+                           FROM link_current WHERE kind = 'slack' AND removed = 0 GROUP BY 1)
+             SELECT c.channel, sc.name, COALESCE(u.n, 0)
+             FROM (SELECT channel FROM used UNION SELECT channel FROM slack_channels) c
+             LEFT JOIN slack_channels sc ON sc.channel = c.channel
+             LEFT JOIN used u ON u.channel = c.channel
+             ORDER BY sc.name IS NULL DESC, sc.name, c.channel",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SlackChannel {
+                channel: r.get(0)?,
+                name: r.get(1)?,
+                links: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Name a Slack channel by ID (a leading `#` is dropped); an empty name forgets it.
+    pub fn set_slack_channel(&mut self, channel: &str, name: &str) -> Result<()> {
+        let channel = channel.trim();
+        let valid = !channel.is_empty() && channel.chars().all(|c| c.is_ascii_alphanumeric());
+        if !valid {
+            return Err(Error::BadRequest(format!(
+                "not a Slack channel ID: '{channel}' (e.g. C0123ABCDEF)"
+            )));
+        }
+        let name = name.trim().trim_start_matches('#').trim();
+        if name.is_empty() {
+            self.conn
+                .execute("DELETE FROM slack_channels WHERE channel = ?1", [channel])?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO slack_channels (channel, name) VALUES (?1, ?2)
+                 ON CONFLICT (channel) DO UPDATE SET name = excluded.name",
+                [channel, name],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl Tx<'_> {
+    fn migrate(mut self, version: i64) -> Result<()> {
+        if version < 1 {
+            self.tx.execute_batch(&format!(
+                "{} PRAGMA user_version = 1;",
+                include_str!("schema.sql")
+            ))?;
+        }
+        if version < 2 {
+            self.tx.execute_batch(&format!(
+                "{} PRAGMA user_version = 2;",
+                include_str!("schema_v2.sql")
+            ))?;
+        }
+        if version < 3 {
+            self.tx.execute_batch(&format!(
+                "{} PRAGMA user_version = 3;",
+                include_str!("schema_v3.sql")
+            ))?;
+        }
+        // Data migrations read through the current queries, so they run on the final schema.
+        if version < 2 {
+            migrate_archived_to_hidden_column(&mut self)?;
+        }
+        self.tx.commit()?;
+        Ok(())
+    }
+}
+
 pub fn parse_link(url: &str) -> Result<ParsedLink> {
     let p = links::parse(url).map_err(Error::BadRequest)?;
     Ok(ParsedLink {
@@ -472,7 +532,8 @@ pub fn parse_link(url: &str) -> Result<ParsedLink> {
 
 const BOARD_COLS: &str = "id, rev, slug, name, columns, archived, created_at, updated_at";
 const ITEM_COLS: &str = "id, rev, board_id, title, description, status, note, rank, deleted, created_at, updated_at, updated_by";
-const LINK_COLS: &str = "id, item_id, rev, kind, ref, url, label, created_at, removed";
+const LINK_COLS: &str = "id, item_id, rev, kind, ref, url, label, created_at, removed, \
+     (SELECT name FROM slack_channels WHERE kind = 'slack' AND channel = json_extract(ref, '$.channel'))";
 
 fn json_col(r: &Row, idx: usize) -> rusqlite::Result<Value> {
     let s: String = r.get(idx)?;
@@ -525,6 +586,7 @@ fn link_from_row(r: &Row) -> rusqlite::Result<(Link, bool)> {
             url: r.get(5)?,
             label: r.get(6)?,
             created_at: r.get(7)?,
+            channel_name: r.get(9)?,
         },
         r.get(8)?,
     ))
@@ -989,15 +1051,18 @@ fn item_history(c: &Connection, id: i64) -> Result<Vec<HistoryEntry>> {
     }
 
     let mut stmt = c.prepare(
-        "SELECT l.id, l.item_id, r.rev, r.kind, r.ref, r.url, r.label, t.at, r.removed, r.txn_id, t.actor
+        "SELECT l.id, l.item_id, r.rev, r.kind, r.ref, r.url, r.label, t.at, r.removed,
+                (SELECT name FROM slack_channels
+                  WHERE r.kind = 'slack' AND channel = json_extract(r.ref, '$.channel')),
+                r.txn_id, t.actor
          FROM link_revs r JOIN links l ON l.id = r.link_id JOIN txns t ON t.id = r.txn_id
          WHERE l.item_id = ?1 ORDER BY r.txn_id, l.id, r.rev",
     )?;
     let rows = stmt.query_map([id], |r| {
         Ok((
             link_from_row(r)?,
-            r.get::<_, i64>(9)?,
-            r.get::<_, String>(10)?,
+            r.get::<_, i64>(10)?,
+            r.get::<_, String>(11)?,
         ))
     })?;
     let mut created: HashMap<i64, String> = HashMap::new();
@@ -1411,6 +1476,44 @@ mod tests {
         s.add_link(it.id, "https://jira.example:8443/browse/OPS-1", None)
             .unwrap();
         assert_eq!(s.item(it.id).unwrap().links.len(), 3);
+    }
+
+    #[test]
+    fn slack_channel_names_show_on_links() {
+        let mut s = store();
+        let it = add(&mut s, "x", "todo");
+        let url = "https://ws.slack.com/archives/C0123ABC/p1712345678123456";
+        let link = s.add_link(it.id, url, None).unwrap();
+        assert_eq!(link.channel_name, None);
+        assert!(s.set_slack_channel("C0123ABC", " #ops-alerts ").is_ok());
+        assert!(matches!(
+            s.set_slack_channel("#ops", "x"),
+            Err(Error::BadRequest(_))
+        ));
+        let named = |s: &Store| s.item(it.id).unwrap().links[0].channel_name.clone();
+        assert_eq!(named(&s).as_deref(), Some("ops-alerts"));
+        let hist = s.item_history(it.id).unwrap();
+        assert!(
+            hist.iter()
+                .any(|h| matches!(h, HistoryEntry::Link { link, .. }
+            if link.channel_name.as_deref() == Some("ops-alerts")))
+        );
+        s.set_slack_channel("C9", "unused").unwrap();
+        let chans: Vec<_> = s
+            .slack_channels()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.channel, c.name, c.links))
+            .collect();
+        assert_eq!(
+            chans,
+            [
+                ("C0123ABC".into(), Some("ops-alerts".into()), 1),
+                ("C9".into(), Some("unused".into()), 0)
+            ]
+        );
+        s.set_slack_channel("C0123ABC", "").unwrap();
+        assert_eq!(named(&s), None);
     }
 
     #[test]

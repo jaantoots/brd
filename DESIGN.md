@@ -84,6 +84,12 @@ CREATE TABLE link_revs (
   removed INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (link_id, rev)
 );
+
+-- v3: display names for Slack channel IDs. A local directory, not versioned or append-only.
+CREATE TABLE slack_channels (
+  channel TEXT PRIMARY KEY,        -- e.g. C0123ABCDEF
+  name    TEXT NOT NULL            -- without '#'
+);
 ```
 
 Every table gets `BEFORE UPDATE` and `BEFORE DELETE` triggers that `RAISE(ABORT, 'append-only')`.
@@ -108,6 +114,18 @@ keep a non-default port, and canonical URLs keep the original scheme and port (s
 | `url` | anything else that parses as an http(s) URL | `{}` |
 
 Canonical `url` strips tracking query params but keeps what's needed (`thread_ts`).
+
+**Sentry short IDs.** Before a link is stored (CLI `add`/`link`, API create/add/parse-link), a
+numeric Sentry issue id is looked up and replaced by its short ID: the link becomes
+`…/issues/STOREFRONT-TS-2SJ/` with `ref.id` the short ID, so both forms of one issue share an
+identity. The token is sentry-cli's (`SENTRY_AUTH_TOKEN`, else `~/.sentryclirc` `[auth] token`)
+and is sent only to the configured server (`SENTRY_URL` / `[defaults] url`, default
+`https://sentry.io`) or its org subdomains. Best effort: on any failure the link keeps the numeric
+id, and displays show the resource ("issue") instead of the number.
+
+**Slack channel names.** Slack URLs carry only the channel ID. Names come from the local
+`slack_channels` table, set with `brd channel <id> <name>`; links return `channel_name` when one
+is known. Displays use `#name`, falling back to "msg"/"thread".
 
 ## HTTP API
 
@@ -174,6 +192,7 @@ brd mv <id> <status> [--before <id>]
 brd note <id> <text>
 brd link <id> <url> [--label L]
 brd unlink <link-id>
+brd channel [<channel-id> <name>]          # list Slack channels in use, or name one ("" forgets)
 brd rm <id> | brd restore <id>             # soft delete / undo
 brd log <id>                               # item history
 ```
@@ -183,8 +202,9 @@ Column spec: `key:Name[:hidden]`, comma-separated. Default columns for `board ne
 ## Web UI (Solid + TS + Vite, `web/`)
 
 - `/` board list + create board (slug, name, column editor).
-- `/b/:slug` lanes per column with WIP count/limit; cards show title, note snippet, link badges
-  per kind; drag-and-drop to move/reorder; quick-add per column; text filter; toggles for hidden columns and deleted items.
+- `/b/:slug` lanes per column with WIP count/limit; cards show title, note snippet, link chips
+  (brand icon + short text: Jira key, `repo#n`, Sentry short ID, `#channel`; `brd ls` prints the
+  same text as terminal hyperlinks); drag-and-drop to move/reorder; quick-add per column; text filter; toggles for hidden columns and deleted items.
 - `/b/:slug/i/:id` item panel over the board: inline-edit title, markdown description
   (edit/preview), status select, note block, links (paste URL → parsed preview → add; remove;
   open), delete/restore, history timeline with field diffs.
