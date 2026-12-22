@@ -18,8 +18,8 @@ use serde_json::json;
 use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
 
-use crate::model::*;
 use crate::store::{self, Store};
+use brd_model::*;
 
 #[derive(Clone)]
 pub struct AppState {

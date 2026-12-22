@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 use crate::links;
-use crate::model::*;
+use brd_model::*;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -1076,11 +1076,11 @@ fn item_history(c: &Connection, id: i64) -> Result<Vec<HistoryEntry>> {
         let at = link.created_at.clone();
         link.created_at = created.entry(link.id).or_insert_with(|| at.clone()).clone();
         let action = if link.rev == 1 {
-            "added"
+            LinkAction::Added
         } else if removed {
-            "removed"
+            LinkAction::Removed
         } else {
-            "updated"
+            LinkAction::Updated
         };
         out.push(HistoryEntry::Link {
             txn_id,
@@ -1361,14 +1361,17 @@ mod tests {
         s.remove_link(l.id).unwrap();
         assert!(s.item(it.id).unwrap().links.is_empty());
         let h = s.item_history(it.id).unwrap();
-        let actions: Vec<&str> = h
+        let actions: Vec<LinkAction> = h
             .iter()
             .filter_map(|e| match e {
                 HistoryEntry::Link { action, .. } => Some(*action),
                 _ => None,
             })
             .collect();
-        assert_eq!(actions, ["added", "updated", "removed"]);
+        assert_eq!(
+            actions,
+            [LinkAction::Added, LinkAction::Updated, LinkAction::Removed]
+        );
         // re-adding after removal is allowed
         s.add_link(it.id, "o/r#1", None).unwrap();
     }

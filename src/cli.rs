@@ -7,8 +7,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 
-use crate::model::*;
 use crate::store::Store;
+use brd_model::*;
 
 #[derive(Parser)]
 #[command(name = "brd", version, about = "Local kanban board: CLI + web UI", after_help = FIELDS_HELP)]
@@ -570,44 +570,6 @@ impl Out {
     }
 }
 
-fn str_field<'a>(v: &'a Value, k: &str) -> &'a str {
-    v.get(k).and_then(Value::as_str).unwrap_or("?")
-}
-
-/// Short chip text, as on web board cards (`linkShort` in web/src/format.ts).
-fn link_short(l: &Link) -> String {
-    let r = &l.reference;
-    match l.kind.as_str() {
-        "jira" => str_field(r, "key").to_string(),
-        "github_pr" => format!(
-            "{}#{}",
-            str_field(r, "repo"),
-            r.get("number").and_then(Value::as_u64).unwrap_or(0)
-        ),
-        // A numeric id is opaque: name the resource instead (short IDs read fine).
-        "sentry" => {
-            let id = str_field(r, "id");
-            if id.bytes().all(|b| b.is_ascii_digit()) {
-                str_field(r, "resource").to_string()
-            } else {
-                id.to_string()
-            }
-        }
-        "slack" => match &l.channel_name {
-            Some(name) => format!("#{name}"),
-            None if r.get("thread_ts").is_some() => "thread".into(),
-            None => "msg".into(),
-        },
-        _ => url::Url::parse(&l.url)
-            .ok()
-            .and_then(|u| {
-                u.host_str()
-                    .map(|h| h.strip_prefix("www.").unwrap_or(h).to_string())
-            })
-            .unwrap_or_else(|| "link".into()),
-    }
-}
-
 pub fn link_summary(l: &Link) -> String {
     let r = &l.reference;
     let s = match l.kind.as_str() {
@@ -631,7 +593,7 @@ pub fn link_summary(l: &Link) -> String {
             "pr {}/{}#{}",
             str_field(r, "owner"),
             str_field(r, "repo"),
-            r.get("number").and_then(Value::as_u64).unwrap_or(0)
+            pr_number(r)
         ),
         "sentry" => format!(
             "sentry {} {} {}",
@@ -675,7 +637,7 @@ fn print_board(out: &Out, data: &BoardWithItems, only_nonempty: bool) {
             let links: String = i
                 .links
                 .iter()
-                .map(|l| format!("  {}", out.dim(&out.link(&l.url, &link_short(l)))))
+                .map(|l| format!("  {}", out.dim(&out.link(&l.url, &l.short_text()))))
                 .collect();
             let deleted = if i.deleted {
                 out.dim(" (deleted)")
@@ -784,10 +746,10 @@ fn print_history_entry(out: &Out, e: &HistoryEntry) {
             link,
             ..
         } => {
-            let sign = match *action {
-                "added" => "+",
-                "removed" => "-",
-                _ => "~",
+            let sign = match action {
+                LinkAction::Added => "+",
+                LinkAction::Removed => "-",
+                LinkAction::Updated => "~",
             };
             println!(
                 "{} {sign} link [{}] {}",
