@@ -51,7 +51,7 @@ pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
                 more.sort();
                 let found = api.by_key(&more)?;
                 let missing: Vec<String> = (more.into_iter())
-                    .filter(|k| !found.iter().any(|t| t.key == *k))
+                    .filter(|k| !found.iter().any(|t| t.key == *k) && api.missing(k))
                     .collect();
                 Ok((me, own, found, missing))
             })

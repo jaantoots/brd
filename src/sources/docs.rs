@@ -249,14 +249,21 @@ fn absolute(text: &str, base: Option<&str>) -> String {
 }
 
 /// Set `key: value` in a doc's frontmatter, adding the block when there is none. Nothing else in
-/// the file changes.
-pub fn set_front(root: &str, path: &str, key: &str, value: &str) -> Result<()> {
+/// the file changes. Without `replace`, a different value already there stands, and is an error.
+pub fn set_front(root: &str, path: &str, key: &str, value: &str, replace: bool) -> Result<()> {
     let file = Path::new(root).join(path);
     // One edit at a time across processes. The directory is locked, as the file is replaced.
     let dir = std::fs::File::open(file.parent().unwrap_or(Path::new(root)))
         .and_then(|d| d.lock().map(|()| d))
         .map_err(|e| format!("{path}: {e}"))?;
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{path}: {e}"))?;
+    let held = split_front(&text).0.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        (k.trim() == key).then(|| v.trim().to_string())
+    });
+    if let Some(v) = held.filter(|v| !replace && !v.is_empty() && v != value) {
+        return Err(format!("{path} already says {key}: {v}"));
+    }
     let new = with_front(&text, key, value);
     if new == text {
         return Ok(());
@@ -382,5 +389,17 @@ mod tests {
             docs.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(),
             ["New"]
         );
+    }
+
+    #[test]
+    fn a_ticket_named_meanwhile_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("x.md"), "---\njira: PA-2\n---\n\n# X\n").unwrap();
+        let root = dir.path().to_str().unwrap();
+        assert!(set_front(root, "x.md", "jira", "PA-1", false).is_err());
+        set_front(root, "x.md", "jira", "PA-2", false).unwrap();
+        set_front(root, "x.md", "priority", "high", true).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("x.md")).unwrap();
+        assert_eq!(text, "---\npriority: high\njira: PA-2\n---\n\n# X\n");
     }
 }

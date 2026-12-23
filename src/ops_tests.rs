@@ -80,6 +80,8 @@ fn answer(method: &str, path: &str, body: &Value) -> (u16, Value) {
         let lost = title.as_str().unwrap().starts_with("lost");
         t["fields"]["summary"] = title;
         t["fields"]["created"] = json!(now());
+        let p = &body["properties"][0];
+        t["properties"] = json!({p["key"].as_str().unwrap(): p["value"]});
         f.tickets.insert(key.clone(), t);
         return if lost {
             (502, Value::Null)
@@ -259,8 +261,14 @@ fn a_lost_answer_is_checked_not_resent() {
         .read("DEAD-1")
         .map_err(String::from)
         .unwrap();
-    assert!(!landed(&op, Some(&before), &before));
-    assert!(landed(&op, None, &before));
+    assert!(!landed(&op, None, Some(&before), &before));
+    assert!(landed(&op, None, None, &before));
+    // Nor do someone else's same words.
+    let ana = Person {
+        id: "a".into(),
+        name: "Ana".into(),
+    };
+    assert!(!landed(&op, Some(&ana), None, &before));
 }
 
 #[test]
@@ -358,22 +366,61 @@ fn an_undo_leaves_later_changes_alone() {
 }
 
 #[test]
-fn an_attempt_that_was_given_up_on_changes_nothing() {
-    let (s, id) = setup("SLOW-1");
-    let mut s = s.into_inner().unwrap();
-    s.enqueue(id, Write::Priority(Priority::High)).unwrap();
-    let first = s.next_op().unwrap().unwrap();
-    s.finish_op(&first, Err("lost".into())).unwrap();
-    s.retry_op(first.id).unwrap();
-    let second = s.next_op().unwrap().unwrap();
-    s.finish_op(&first, Err("late".into())).unwrap();
-    assert_eq!(s.op(second.id).unwrap().state, OpState::Sending);
-}
-
-#[test]
 fn a_replaced_description_is_not_undone_from_markdown() {
     let (s, id) = setup("DESC-1");
     let op = send(&s, id, Write::Description("new".into()));
     assert_eq!(op.state, OpState::Done);
     assert!(s.lock().unwrap().undo_op(op.id).is_err());
+}
+
+#[test]
+fn a_dead_senders_writes_are_settled_by_what_jira_has() {
+    let (s, id) = setup("OK-3");
+    let mut st = s.into_inner().unwrap();
+    st.enqueue(id, Write::Priority(Priority::High)).unwrap();
+    // Taken, and sent, by a process that died before saying so.
+    let got = st.next_op().unwrap().unwrap();
+    Jira::new("j.example")
+        .unwrap()
+        .write("OK-3", &got.write)
+        .map_err(String::from)
+        .unwrap();
+    // Taken but never sent.
+    let (s2, id2) = setup("OK-4");
+    let mut st2 = s2.into_inner().unwrap();
+    st2.enqueue(id2, Write::Priority(Priority::High)).unwrap();
+    let not = st2.next_op().unwrap().unwrap();
+    for (st, op, want) in [(st, got, OpState::Done), (st2, not, OpState::Failed)] {
+        let s = Mutex::new(st);
+        run_queued(&s).unwrap();
+        assert_eq!(s.lock().unwrap().op(op.id).unwrap().state, want);
+    }
+    assert_eq!((writes("OK-3"), writes("OK-4")), (1, 0));
+}
+
+#[test]
+fn a_ticket_with_the_same_title_is_not_taken_for_ours() {
+    LazyLock::force(&FAKE);
+    let mut twin = raw("NEW-77", "To Do", "new");
+    twin["fields"]["summary"] = json!("same words");
+    twin["fields"]["created"] = json!("2026-12-20T00:00:00.000+0000");
+    FAKE.lock().unwrap().tickets.insert("NEW-77".into(), twin);
+    let api = Jira::new("j.example").unwrap();
+    assert!(api.created_by("some marker").unwrap().is_none());
+}
+
+#[test]
+fn one_process_sends_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("brd.db");
+    let (a, b) = (
+        Store::open(&path, "web").unwrap(),
+        Store::open(&path, "cli").unwrap(),
+    );
+    let held = a.sender_lock().unwrap().unwrap();
+    held.lock().unwrap();
+    let other = b.sender_lock().unwrap().unwrap();
+    assert!(other.try_lock().is_err());
+    drop(held);
+    assert!(other.try_lock().is_ok());
 }

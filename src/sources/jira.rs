@@ -26,6 +26,9 @@ const FIELDS: &[&str] = &[
     "comment",
 ];
 
+/// The issue property that says which write made a ticket.
+const MARK: &str = "brd";
+
 /// What a request came to. A refused write is certain; a lost answer is not.
 pub enum Failed {
     Refused(String),
@@ -202,6 +205,7 @@ impl Jira {
         project: &str,
         labels: &[String],
         assignee: Option<&Person>,
+        marker: &str,
     ) -> std::result::Result<String, Failed> {
         let mut f = json!({
             "project": {"key": project},
@@ -219,35 +223,41 @@ impl Jira {
         if let Some(a) = assignee {
             f["assignee"] = json!({"accountId": a.id});
         }
-        let v = self.call("POST", "/rest/api/3/issue", Some(&json!({ "fields": f })))?;
+        let mark = json!([{"key": MARK, "value": {"op": marker}}]);
+        let body = json!({"fields": f, "properties": mark});
+        let v = self.call("POST", "/rest/api/3/issue", Some(&body))?;
         v["key"]
             .as_str()
             .map(String::from)
             .ok_or_else(|| Failed::Lost("Jira didn't name the new ticket".into()))
     }
 
-    /// A ticket of yours with exactly this title, created since `op_at`: what a create whose answer
-    /// was lost may have made.
-    pub fn created_since(&self, project: &str, title: &str, op_at: &str) -> Result<Option<Ticket>> {
-        let jql = format!(
-            "project = {} AND reporter = currentUser() AND created >= -7d ORDER BY created DESC",
-            json!(project)
-        );
-        let body = json!({"jql": jql, "fields": ["summary", "created"], "maxResults": 100});
-        let v = self.call("POST", "/rest/api/3/search/jql", Some(&body))?;
-        // Jira's clock and ours may differ a little.
-        let since = chrono::DateTime::parse_from_rfc3339(op_at)
-            .map(|d| (d - chrono::Duration::minutes(1)).to_utc())
-            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-            .unwrap_or_default();
-        let hit = (v["issues"].as_array().into_iter().flatten()).find(|i| {
-            i["fields"]["summary"] == title
-                && utc(i["fields"]["created"].as_str().unwrap_or_default()) >= since
-        });
-        match hit.and_then(|i| i["key"].as_str()) {
-            Some(k) => Ok(Some(self.read(k)?)),
-            None => Ok(None),
+    /// The ticket brd created with this marker, if Jira lists it.
+    pub fn created_by(&self, marker: &str) -> Result<Option<Ticket>> {
+        let jql = "reporter = currentUser() AND created >= -7d ORDER BY created DESC";
+        let mut page: Option<String> = None;
+        loop {
+            let mut body = json!({"jql": jql, "fields": ["summary"], "properties": [MARK],
+                                  "maxResults": 100});
+            if let Some(p) = &page {
+                body["nextPageToken"] = json!(p);
+            }
+            let v = self.call("POST", "/rest/api/3/search/jql", Some(&body))?;
+            let hit = (v["issues"].as_array().into_iter().flatten())
+                .find(|i| i["properties"][MARK]["op"] == marker);
+            if let Some(k) = hit.and_then(|i| i["key"].as_str()) {
+                return Ok(Some(self.read(k)?));
+            }
+            page = v["nextPageToken"].as_str().map(String::from);
+            if page.is_none() {
+                return Ok(None);
+            }
         }
+    }
+
+    /// Whether Jira says there is no such ticket, as opposed to not saying.
+    pub fn missing(&self, key: &str) -> bool {
+        matches!(self.read(key), Err(Failed::Refused(e)) if e.contains("not found"))
     }
 
     /// Assignable people matching `query`.

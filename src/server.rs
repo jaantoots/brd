@@ -196,10 +196,7 @@ pub async fn serve(store: Store, port: u16, open: bool, offline: bool) -> anyhow
 async fn sender(st: AppState) {
     loop {
         let store = st.store.clone();
-        let done = tokio::task::spawn_blocking(move || {
-            ops::settle_lost(&store).and_then(|()| ops::run_queued(&store))
-        })
-        .await;
+        let done = tokio::task::spawn_blocking(move || ops::run_queued(&store)).await;
         if let Ok(Err(e)) = done {
             eprintln!("brd: writes: {e}");
         }
@@ -462,8 +459,14 @@ pub fn set_priority(s: &mut Store, id: i64, p: Priority) -> store::Result<(Optio
     let d = s.detail(id)?;
     let mut in_doc = false;
     if let Some(doc) = &d.doc {
-        docs::set_front(&doc.root, &doc.path, "priority", &p.name().to_lowercase())
-            .map_err(store::Error::BadRequest)?;
+        docs::set_front(
+            &doc.root,
+            &doc.path,
+            "priority",
+            &p.name().to_lowercase(),
+            true,
+        )
+        .map_err(store::Error::BadRequest)?;
         s.learn_doc(Doc {
             priority: Some(p),
             ..doc.clone()

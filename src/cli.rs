@@ -363,21 +363,7 @@ impl App {
         ops::run_queued(&self.store)?;
         let mut failed = 0;
         for q in &queued {
-            // A running server may have taken it, or one that died may hold the ticket.
-            let started = std::time::Instant::now();
-            let mut op = self.s().op(q.id)?;
-            while matches!(op.state, OpState::Queued | OpState::Sending) {
-                if started.elapsed() > Duration::from_secs(60) {
-                    bail!(
-                        "op {} is still on its way; `brd show` says how it ends",
-                        q.id
-                    );
-                }
-                std::thread::sleep(Duration::from_millis(200));
-                ops::settle_lost(&self.store)?;
-                ops::run_queued(&self.store)?;
-                op = self.s().op(q.id)?;
-            }
+            let op = self.s().op(q.id)?;
             let name = self.name(op.item_id)?;
             let text = match &op.write {
                 Write::Comment(_) => "commented".into(),
@@ -726,7 +712,6 @@ impl App {
             }
             Cmd::Sync => {
                 let slug = self.slug()?;
-                ops::settle_lost(&self.store)?;
                 sync::run(&self.store, &slug)?;
                 let v = self.s().view(&slug, false)?;
                 let mut failed = false;

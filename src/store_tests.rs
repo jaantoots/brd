@@ -415,33 +415,6 @@ fn a_write_keeps_its_ticket_when_the_doc_changes_its() {
 }
 
 #[test]
-fn one_write_at_a_time_per_ticket_across_boards() {
-    let mut s = store();
-    sync(&mut s, vec![], vec![ticket("PA-1", Phase::Todo)], vec![]);
-    s.create_board(NewBoard {
-        slug: "again".into(),
-        name: None,
-    })
-    .unwrap();
-    let b = s.set_sources("again", sources()).unwrap();
-    s.apply(
-        &b,
-        Fetched {
-            tickets: Some(vec![ticket("PA-1", Phase::Todo)]),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let ids = s.find(None, "PA-1").unwrap();
-    assert_eq!(ids.len(), 2);
-    for id in ids {
-        s.enqueue(id, Write::Comment(format!("from {id}"))).unwrap();
-    }
-    assert!(s.next_op().unwrap().is_some());
-    assert!(s.next_op().unwrap().is_none());
-}
-
-#[test]
 fn a_pr_given_a_ticket_and_a_deleted_ticket_leave_no_rows_behind() {
     let mut s = store();
     sync(
@@ -543,10 +516,9 @@ fn writes_queue_replace_and_undo() {
     assert_eq!(op.from, Some(Write::Status(Phase::Todo)));
     let sent = s.next_op().unwrap().unwrap();
     assert_eq!(sent.id, op.id);
-    // One at a time per ticket; what is on its way is what the next one starts from.
+    // What is on its way is what the next one starts from.
     let next = s.enqueue(id, Write::Status(Phase::Done)).unwrap().unwrap();
     assert_eq!(next.from, Some(Write::Status(Phase::Review)));
-    assert!(s.next_op().unwrap().is_none());
     s.finish_op(&sent, Ok(OpDone::Wrote(ticket("PA-1", Phase::Review))))
         .unwrap();
     assert!(s.undo_op(next.id).unwrap().is_none());
@@ -870,4 +842,72 @@ fn your_close_settles_older_news_and_opening_it_again_undoes_that() {
     s.patch_item(id, open).unwrap();
     let r = s.row(id).unwrap();
     assert_eq!((r.next[0].verb, r.quiet), (Verb::PickUp, false));
+}
+
+#[test]
+fn docs_that_swap_tickets_keep_their_items() {
+    let mut s = store();
+    let t = || vec![ticket("PA-1", Phase::Todo), ticket("PA-2", Phase::Todo)];
+    sync(
+        &mut s,
+        vec![doc("a", Some("PA-1")), doc("b", Some("PA-2"))],
+        t(),
+        vec![],
+    );
+    let of = |s: &Store, r: &str| s.find(None, r).unwrap();
+    let (a, b) = (of(&s, "a"), of(&s, "b"));
+    sync(
+        &mut s,
+        vec![doc("a", Some("PA-2")), doc("b", Some("PA-1"))],
+        t(),
+        vec![],
+    );
+    assert_eq!(
+        (of(&s, "a"), of(&s, "b"), names(&s).len()),
+        (a.clone(), b.clone(), 2)
+    );
+    assert_eq!((of(&s, "PA-2"), of(&s, "PA-1")), (a, b));
+}
+
+#[test]
+fn a_claim_moves_with_its_item() {
+    let mut s = store();
+    sync(
+        &mut s,
+        vec![doc("a", None)],
+        vec![ticket("PA-1", Phase::Todo)],
+        vec![],
+    );
+    let idea = s.find(None, "a").unwrap()[0];
+    s.claim(idea, "one", "wt", false).unwrap();
+    sync(
+        &mut s,
+        vec![doc("a", Some("PA-1"))],
+        vec![ticket("PA-1", Phase::Todo)],
+        vec![],
+    );
+    let kept = s.find(None, "PA-1").unwrap()[0];
+    assert!(matches!(
+        s.claim(kept, "two", "wt", false),
+        Err(Error::Conflict(_))
+    ));
+    // By either id, it is the same item.
+    s.release(idea).unwrap();
+    assert!(s.row(kept).unwrap().claim.is_none());
+}
+
+#[test]
+fn an_undo_is_for_the_ticket_it_wrote() {
+    let mut s = store();
+    let t = || vec![ticket("PA-1", Phase::Todo), ticket("PA-2", Phase::Todo)];
+    sync(&mut s, vec![doc("a", Some("PA-1"))], t(), vec![]);
+    let id = s.find(None, "a").unwrap()[0];
+    s.enqueue(id, Write::Status(Phase::Progress)).unwrap();
+    let op = s.next_op().unwrap().unwrap();
+    sync(&mut s, vec![doc("a", Some("PA-2"))], t(), vec![]);
+    // What is on its way to the old ticket doesn't show on the new one.
+    assert_eq!(s.row(id).unwrap().phase, Some(Phase::Todo));
+    s.finish_op(&op, Ok(OpDone::Wrote(ticket("PA-1", Phase::Progress))))
+        .unwrap();
+    assert!(matches!(s.undo_op(op.id), Err(Error::Conflict(_))));
 }

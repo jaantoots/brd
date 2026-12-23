@@ -11,11 +11,27 @@ use crate::store::{self, OpDone, Store};
 use brd_model::derive::hash;
 use brd_model::*;
 
-/// How long a sender may take before its op counts as lost.
-pub const LOST_SECS: i64 = 300;
-
-/// Send everything queued. Safe to call from several processes at once.
+/// Settle what an earlier sender left open, then send everything queued.
+///
+/// One process sends at a time, holding a file lock that goes with it if it dies. So an op found
+/// `sending` here was abandoned, however long ago, and nobody else will finish it.
 pub fn run_queued(store: &Mutex<Store>) -> store::Result<usize> {
+    let lock = {
+        let s = store.lock().expect("store lock");
+        if !s.has_ops()? {
+            return Ok(0);
+        }
+        s.sender_lock()?
+    };
+    if let Some(f) = &lock {
+        f.lock()
+            .map_err(|e| store::Error::BadRequest(format!("cannot lock for sending: {e}")))?;
+    }
+    let abandoned = store.lock().expect("store lock").sending_ops()?;
+    for op in abandoned {
+        let result = settle(store, &op);
+        store.lock().expect("store lock").finish_op(&op, result)?;
+    }
     let mut n = 0;
     loop {
         let op = store.lock().expect("store lock").next_op()?;
@@ -26,23 +42,29 @@ pub fn run_queued(store: &Mutex<Store>) -> store::Result<usize> {
     }
 }
 
-/// Settle ops whose process died mid-send: see what Jira says.
-pub fn settle_lost(store: &Mutex<Store>) -> store::Result<()> {
-    let lost = store.lock().expect("store lock").lost_ops(LOST_SECS)?;
-    for op in lost {
-        let why = "brd stopped before Jira confirmed this".to_string();
-        let result = (|| {
-            let (api, item, board) = context(store, &op)?;
-            if let Write::Create(new) = &op.write {
-                let t = api.created_since(project(&board)?, &new.title, &op.at)?;
-                return t.map(|t| adopt(&item, &board, t)).ok_or(why);
-            }
-            let t = api.read(op.target.as_deref().ok_or(why.clone())?)?;
-            landed(&op, None, &t).then_some(OpDone::Wrote(t)).ok_or(why)
-        })();
-        store.lock().expect("store lock").finish_op(&op, result)?;
+/// What Jira says became of a write whose sender died.
+fn settle(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
+    let why = "brd stopped before Jira confirmed this";
+    let (api, item, board) = context(store, op)?;
+    if matches!(op.write, Write::Create(_)) {
+        let t = api.created_by(&marker(op))?;
+        return t.map(|t| adopt(&item, &board, t)).ok_or(why.into());
     }
-    Ok(())
+    let t = api.read(op.target.as_deref().ok_or(why)?)?;
+    if landed(op, me(store).as_ref(), None, &t) {
+        Ok(OpDone::Wrote(t))
+    } else {
+        Err(why.into())
+    }
+}
+
+fn me(store: &Mutex<Store>) -> Option<Person> {
+    store.lock().expect("store lock").me().ok()?.jira
+}
+
+/// Put on a ticket as it is created, so that it can be recognised.
+fn marker(op: &Op) -> String {
+    format!("{} {}", op.at, op.id)
 }
 
 fn context(store: &Mutex<Store>, op: &Op) -> Result<(Jira, Item, Board), String> {
@@ -67,7 +89,10 @@ fn attempt(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
     let key = op.target.clone().ok_or("the write names no ticket")?;
     let before = api.read(&key)?;
     // An earlier attempt may have got through after all.
-    if op.tries > 1 && matches!(op.write, Write::Comment(_)) && landed(op, None, &before) {
+    if op.tries > 1
+        && matches!(op.write, Write::Comment(_))
+        && landed(op, me(store).as_ref(), None, &before)
+    {
         return Ok(OpDone::Wrote(before));
     }
     if !matches!(op.write, Write::Comment(_)) {
@@ -97,7 +122,7 @@ fn attempt(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
             for pause in [1, 4, 10] {
                 std::thread::sleep(Duration::from_secs(pause));
                 if let Ok(t) = api.read(&key)
-                    && landed(op, Some(&before), &t)
+                    && landed(op, me(store).as_ref(), Some(&before), &t)
                 {
                     return Ok(OpDone::Wrote(t));
                 }
@@ -109,7 +134,6 @@ fn attempt(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
     Ok(OpDone::Wrote(api.read(&key).unwrap_or_else(|_| {
         let mut t = before;
         op.write.apply(&mut t);
-        t.updated_at = store::now();
         t
     })))
 }
@@ -135,7 +159,7 @@ fn create(
     let made = |t| adopt(item, board, t);
     // An earlier attempt may have got through after all.
     if op.tries > 1
-        && let Some(t) = api.created_since(project, &new.title, &op.at)?
+        && let Some(t) = api.created_by(&marker(op))?
     {
         return Ok(made(t));
     }
@@ -145,17 +169,19 @@ fn create(
         .expect("store lock")
         .me()
         .map_err(|e| e.to_string())?;
-    let key = match api.create(new, project, &src.labels, me.jira.as_ref()) {
+    let key = match api.create(new, project, &src.labels, me.jira.as_ref(), &marker(op)) {
         Ok(k) => k,
         Err(Failed::Refused(e)) => return Err(e),
         Err(Failed::Lost(e)) => {
             for pause in [2, 6, 12] {
                 std::thread::sleep(Duration::from_secs(pause));
-                if let Ok(Some(t)) = api.created_since(project, &new.title, &op.at) {
+                if let Ok(Some(t)) = api.created_by(&marker(op)) {
                     return Ok(made(t));
                 }
             }
-            return Err(e);
+            return Err(format!(
+                "{e}. Jira may have it all the same; a retry looks first"
+            ));
         }
     };
     // From here the ticket exists, so nothing may fail the op.
@@ -182,7 +208,7 @@ fn adopt(item: &Item, board: &Board, t: Ticket) -> OpDone {
         let doc = docs::read(&d.root)
             .ok()
             .and_then(|all| all.into_iter().find(|x| x.name == *name));
-        let wrote = doc.map(|doc| docs::set_front(&d.root, &doc.path, "jira", &t.key));
+        let wrote = doc.map(|doc| docs::set_front(&d.root, &doc.path, "jira", &t.key, false));
         if !matches!(wrote, Some(Ok(()))) {
             eprintln!(
                 "brd: {} was created; add `jira: {0}` to {name}'s frontmatter",
@@ -210,7 +236,7 @@ fn same(a: &Write, b: &Write) -> bool {
 
 /// Whether the ticket shows that the op got through. A comment counts only if it wasn't there
 /// `before`, or, not knowing that, if it is newer than the op.
-fn landed(op: &Op, before: Option<&Ticket>, t: &Ticket) -> bool {
+fn landed(op: &Op, me: Option<&Person>, before: Option<&Ticket>, t: &Ticket) -> bool {
     let Write::Comment(text) = &op.write else {
         return op.write.current(t).is_some_and(|now| same(&now, &op.write));
     };
@@ -224,7 +250,7 @@ fn landed(op: &Op, before: Option<&Ticket>, t: &Ticket) -> bool {
             Some(b) => !b.comments.iter().any(|x| x.id == c.id),
             None => c.at >= since,
         };
-        new && settled(&c.body) == sent
+        new && settled(&c.body) == sent && me.is_none_or(|m| m.name == c.author)
     })
 }
 

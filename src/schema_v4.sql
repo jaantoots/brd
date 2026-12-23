@@ -82,8 +82,7 @@ CREATE TABLE ops (
   target  TEXT,                             -- ticket key, fixed when asked for; none for a create
   actor   TEXT NOT NULL,
   at      TEXT NOT NULL,                    -- when asked for
-  sent_at TEXT,                             -- when last attempted
-  tries   INTEGER NOT NULL DEFAULT 0,       -- also tells one attempt from the next
+  tries   INTEGER NOT NULL DEFAULT 0,       -- attempts begun
   write   TEXT NOT NULL,                    -- JSON Write
   prior   TEXT,                             -- JSON Write: what the field held
   state   TEXT NOT NULL,
@@ -91,7 +90,7 @@ CREATE TABLE ops (
   done_at TEXT
 );
 CREATE INDEX ops_item ON ops(item_id);
--- Items found to be the same work as another, which now shows what was said on them.
+-- Items found to be the same work as another, which shows the entries made on them.
 CREATE TABLE aliases (item_id INTEGER PRIMARY KEY REFERENCES items(id), into_id INTEGER NOT NULL REFERENCES items(id));
 -- Bumped by every write, so open pages notice changes that make no txn.
 CREATE TABLE pulse (n INTEGER NOT NULL);

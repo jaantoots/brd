@@ -217,7 +217,9 @@ impl<'a> World<'a> {
         // A write shows at once; a failed one shows as failed, over what Jira still says.
         if let Some(t) = &mut ticket {
             for op in &local.ops {
-                if matches!(op.state, OpState::Queued | OpState::Sending) {
+                if matches!(op.state, OpState::Queued | OpState::Sending)
+                    && op.target.as_ref() == Some(&t.key)
+                {
                     op.write.apply(t);
                 }
             }

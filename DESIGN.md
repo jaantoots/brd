@@ -85,12 +85,16 @@ is `{turn, verb, target, count, since}`; the first is the row's headline.
 ## Writing to Jira
 
 A write is an **op**, kept in the database until Jira confirms it: `queued → sending → done | failed`.
-Its ticket is fixed when it is asked for. Ops on one ticket run one at a time, across boards and processes.
-Before writing, the ticket is read; if the field no longer holds the value the op started from, nothing
-is written and the op fails saying so. If the answer is lost, the ticket is read again, and a new ticket is looked
-for by its title; nothing is resent without you. `z` undoes the last field change, unless someone has changed the
-field since. Jira offers no conditional update, so an edit in the moment between that read and the write can still
-be lost; its history keeps it. A description isn't undone from here, as markdown can't hold all it may have had; Jira's history can.
+Its ticket is fixed when it is asked for. One process sends at a time, holding a file lock that ends with it, so an op
+left `sending` was abandoned and the next sender settles it by what Jira shows. Before writing, the ticket is read; if the
+field no longer holds the value the op started from, nothing is written and the op fails saying so. If the answer is lost, the
+ticket is read again, and a new ticket is recognised by a property it was created with; nothing is resent without you. `z`
+undoes a field change, unless someone has changed the field since. A description isn't undone from here, as markdown can't hold
+all it may have had; Jira's history can.
+
+Two limits. Jira offers no conditional update, so an edit in the moment between that read and the write can be lost; its history
+keeps it. And brd knows five states: where a workflow has several statuses in one, it moves a ticket only to the one
+named so, and a colleague's move between them is not seen as a change.
 
 **Projection.** A ticket's wanted state follows from its doc and PRs: a track in `feature/` with a PR
 in review is In Review, otherwise In Progress; an epic with a started ticket is In Progress; priority is

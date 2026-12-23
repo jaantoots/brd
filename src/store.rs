@@ -2,7 +2,8 @@
 //! revision rows. What came from a source is a cache (see DESIGN.md "Storage").
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Row as SqlRow, TransactionBehavior, params};
 use serde::de::DeserializeOwned;
@@ -31,6 +32,7 @@ const SCHEMA_VERSION: i64 = 4;
 pub struct Store {
     conn: Connection,
     actor: String,
+    path: Option<PathBuf>,
 }
 
 /// A write in progress. The `txns` row is created lazily so no-op edits leave no trace.
@@ -158,7 +160,11 @@ impl Store {
             txn_id: None,
         }
         .migrate(version)?;
-        Ok(Self { conn, actor })
+        Ok(Self {
+            conn,
+            actor,
+            path: path.map(Path::to_path_buf),
+        })
     }
 
     /// One transaction, which also tells open pages that something changed.
@@ -309,6 +315,7 @@ impl Store {
     }
 
     pub fn patch_item(&mut self, id: i64, patch: ItemPatch) -> Result<Item> {
+        let id = canonical(&self.conn, id)?;
         self.write(|tx| {
             let cur = item_by_id(&tx.tx, id)?;
             check_rev("item", &format!("#{id}"), cur.rev, patch.base_rev)?;
@@ -344,6 +351,7 @@ impl Store {
     // ---- links ----
 
     pub fn add_link(&mut self, item_id: i64, url: &str, label: Option<String>) -> Result<Link> {
+        let item_id = canonical(&self.conn, item_id)?;
         self.write(|tx| {
             item_by_id(&tx.tx, item_id)?;
             add_link(tx, item_id, url, label)
@@ -429,6 +437,7 @@ impl Store {
 
     /// Put `session` on an item. Fails while another session's claim is live, unless `take`.
     pub fn claim(&mut self, item_id: i64, session: &str, place: &str, take: bool) -> Result<Claim> {
+        let item_id = canonical(&self.conn, item_id)?;
         self.write(|tx| {
             item_by_id(&tx.tx, item_id)?;
             if let Some(c) = claims(&tx.tx)?.remove(&item_id)
@@ -456,6 +465,7 @@ impl Store {
     }
 
     pub fn release(&mut self, item_id: i64) -> Result<()> {
+        let item_id = canonical(&self.conn, item_id)?;
         self.write(|tx| {
             tx.tx
                 .execute("DELETE FROM claims WHERE item_id = ?1", [item_id])?;
@@ -485,6 +495,7 @@ impl Store {
 
     /// Acknowledge an item, or with `None` forget that you did. Returns the previous mark, for undo.
     pub fn mark(&mut self, item_id: i64, at: Option<&str>) -> Result<Option<String>> {
+        let item_id = canonical(&self.conn, item_id)?;
         self.write(|tx| {
             item_by_id(&tx.tx, item_id)?;
             let prior = marks(&tx.tx)?.remove(&item_id);
@@ -503,6 +514,7 @@ impl Store {
     }
 
     pub fn add_occurrence(&mut self, item_id: i64, o: Occurrence) -> Result<()> {
+        let item_id = canonical(&self.conn, item_id)?;
         let o = Occurrence {
             at: Some(o.at.filter(|a| !a.is_empty()).unwrap_or_else(now)),
             place: o.place.filter(|p| !p.trim().is_empty()),
@@ -516,6 +528,7 @@ impl Store {
     }
 
     pub fn ask(&mut self, item_id: i64, a: NewAsk) -> Result<Ask> {
+        let item_id = canonical(&self.conn, item_id)?;
         let question = short("question", &a.question)?;
         if question.is_empty() {
             return Err(Error::BadRequest("the question is empty".into()));
@@ -578,6 +591,7 @@ impl Store {
         write: Write,
         over: Option<Write>,
     ) -> Result<Option<Op>> {
+        let item_id = canonical(&self.conn, item_id)?;
         if let Write::Comment(t) = &write
             && t.trim().is_empty()
         {
@@ -635,40 +649,47 @@ impl Store {
         op_by_id(&self.conn, id)
     }
 
-    /// Take the oldest queued op whose ticket has nothing on its way, from any board.
+    pub fn has_ops(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM ops WHERE state IN ('queued', 'sending'))",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The file whose lock a sender holds; none for a database in memory.
+    pub fn sender_lock(&self) -> Result<Option<File>> {
+        let open = |p: &PathBuf| {
+            let p = p.with_extension("sending");
+            let f = File::options().create(true).append(true).open(&p);
+            f.map_err(|e| Error::BadRequest(format!("cannot open {}: {e}", p.display())))
+        };
+        self.path.as_ref().map(open).transpose()
+    }
+
+    /// Take the oldest queued op. Only for the holder of the sender lock, like the rest of sending.
     pub fn next_op(&mut self) -> Result<Option<Op>> {
         self.write(|tx| {
-            let id: Option<i64> = tx
-                .tx
-                .query_row(
-                    "SELECT id FROM ops o WHERE state = 'queued' AND NOT EXISTS
-                       (SELECT 1 FROM ops s WHERE s.state = 'sending' AND s.target IS o.target
-                          AND (o.target IS NOT NULL OR s.item_id = o.item_id))
-                     ORDER BY id LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
+            let id: Option<i64> =
+                tx.tx
+                    .query_row("SELECT MIN(id) FROM ops WHERE state = 'queued'", [], |r| {
+                        r.get(0)
+                    })?;
             let Some(id) = id else { return Ok(None) };
             tx.tx.execute(
-                "UPDATE ops SET state = 'sending', sent_at = ?2, tries = tries + 1 WHERE id = ?1",
-                params![id, now()],
+                "UPDATE ops SET state = 'sending', tries = tries + 1 WHERE id = ?1",
+                [id],
             )?;
             Ok(Some(op_by_id(&tx.tx, id)?))
         })
     }
 
-    /// Ops whose sender stopped before hearing back.
-    pub fn lost_ops(&self, secs: i64) -> Result<Vec<Op>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {OP_COLS} FROM ops WHERE state = 'sending' AND sent_at < ?1 ORDER BY id"
-        ))?;
-        let rows = stmt.query_map([ago(secs)], op_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    pub fn sending_ops(&self) -> Result<Vec<Op>> {
+        ops_where(&self.conn, "state = 'sending' AND ?1 > 0", 1)
     }
 
-    /// Record how an attempt ended, unless the op has moved on without it. A confirmed write updates
-    /// the cached ticket, which is news to you only when an agent made it.
+    /// Record how an attempt ended. A confirmed write updates the cached ticket, which is news to
+    /// you only when an agent made it.
     pub fn finish_op(
         &mut self,
         op: &Op,
@@ -676,10 +697,6 @@ impl Store {
     ) -> Result<()> {
         let news = !is_you(&op.actor);
         self.write_as(&op.actor, |tx| {
-            let current = op_by_id(&tx.tx, op.id)?;
-            if (current.state, current.tries) != (OpState::Sending, op.tries) {
-                return Ok(());
-            }
             let done = match result {
                 Err(e) => return set_op(&tx.tx, op.id, OpState::Failed, Some(&e)),
                 Ok(d) => d,
@@ -687,9 +704,9 @@ impl Store {
             set_op(&tx.tx, op.id, OpState::Done, None)?;
             match done {
                 OpDone::Created(t) => {
-                    let item = item_by_id(&tx.tx, op.item_id)?;
+                    let item = item_by_id(&tx.tx, canonical(&tx.tx, op.item_id)?)?;
                     let board = board_by_id(&tx.tx, item.board_id)?;
-                    save_remote(&tx.tx, &Remote::Ticket(t.clone()), news)?;
+                    save_ticket(&tx.tx, &t, news)?;
                     if board.sources.synced() {
                         // A sync may have seen the ticket first and made an item for it.
                         let twin = (board_items(&tx.tx, board.id)?.into_iter())
@@ -711,19 +728,21 @@ impl Store {
                     tx.tx
                         .execute("UPDATE ops SET prior = NULL WHERE id = ?1", [op.id])?;
                     note_push(&tx.tx, op)?;
-                    save_remote(&tx.tx, &Remote::Ticket(t), news)?;
+                    save_ticket(&tx.tx, &t, true)?;
                 }
                 OpDone::Wrote(t) => {
                     note_push(&tx.tx, op)?;
+                    let holds = item_by_id(&tx.tx, op.item_id)?.ticket == op.target;
                     if let Write::Status(to) = &op.write
                         && is_you(&op.actor)
+                        && holds
                     {
                         let was = matches!(op.from, Some(Write::Status(p)) if p.closed());
                         if to.closed() || was {
                             look(&tx.tx, op.item_id, to.closed())?;
                         }
                     }
-                    save_remote(&tx.tx, &Remote::Ticket(t), news)?;
+                    save_ticket(&tx.tx, &t, news)?;
                 }
             }
             Ok(())
@@ -735,6 +754,11 @@ impl Store {
             let op = op_by_id(&tx.tx, id)?;
             if op.state != OpState::Failed {
                 return Err(Error::Conflict(format!("op {id} hasn't failed")));
+            }
+            if matches!(op.write, Write::Description(_)) {
+                return Err(Error::Conflict(
+                    "look at the difference and push the description again".into(),
+                ));
             }
             // Start from what the ticket holds now: the failure showed you that.
             if let Some(key) = &op.target
@@ -768,14 +792,22 @@ impl Store {
                 self.drop_op(id)?;
                 Ok(None)
             }
-            _ => match op.from {
+            OpState::Sending | OpState::Dropped => {
+                Err(Error::Conflict(format!("op {id} has nothing to undo")))
+            }
+            OpState::Done => match op.from {
                 // Only over the value this op wrote: a later change isn't this one's to undo.
                 // brd reads descriptions as markdown, which can't hold all of what was there.
                 Some(Write::Description(_)) => Err(Error::Conflict(
                     "a description isn't put back from here: restore it from the ticket's history in Jira"
                         .into(),
                 )),
-                Some(from) => self.enqueue_over(op.item_id, from, Some(op.write)),
+                Some(from) => {
+                    if self.item(op.item_id)?.ticket != op.target {
+                        return Err(Error::Conflict("the item has another ticket now".into()));
+                    }
+                    self.enqueue_over(op.item_id, from, Some(op.write))
+                },
                 None => Err(Error::Conflict(
                     "nothing to undo: it only added, or the ticket already said so".into(),
                 )),
@@ -785,7 +817,7 @@ impl Store {
 
     /// Update the cache with a ticket just read directly.
     pub fn learn(&mut self, t: Ticket) -> Result<()> {
-        self.write(|tx| save_remote(&tx.tx, &Remote::Ticket(t), true))
+        self.write(|tx| save_ticket(&tx.tx, &t, true))
     }
 
     /// Update the cache with a doc brd just edited.
@@ -881,14 +913,14 @@ impl Store {
             }
 
             for t in f.tickets.iter().flatten() {
-                save_ticket(c, t)?;
+                save_ticket(c, t, true)?;
             }
             for k in &f.missing {
                 c.execute("DELETE FROM remotes WHERE key = ?1", [ticket_key(k)])?;
             }
             for r in &f.referred {
                 match r {
-                    Remote::Ticket(t) => save_ticket(c, t)?,
+                    Remote::Ticket(t) => save_ticket(c, t, true)?,
                     // GitHub is still working out whether it conflicts: what was known stands.
                     Remote::Pr(p) if f.unsure.contains(&p.id()) => {
                         let mut p = p.clone();
@@ -996,6 +1028,7 @@ impl Store {
     }
 
     pub fn row(&self, id: i64) -> Result<Row> {
+        let id = canonical(&self.conn, id)?;
         let item = item_by_id(&self.conn, id)?;
         let board = board_by_id(&self.conn, item.board_id)?;
         (self.derive(&board, Some(&item))?.pop())
@@ -1060,6 +1093,7 @@ impl Store {
     }
 
     pub fn detail(&self, id: i64) -> Result<Detail> {
+        let id = canonical(&self.conn, id)?;
         let row = self.row(id)?;
         let item = self.item(id)?;
         let board = self.board_of(&item)?;
@@ -1217,10 +1251,31 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
             }
         }
     }
+    // Docs that are gone let go of their tickets.
+    if let Some((_, docs)) = &f.docs {
+        for i in &mut items {
+            let gone = |n: &String| !docs.iter().any(|d| d.name == *n);
+            if i.ticket.is_some() && i.doc.as_ref().is_some_and(gone) {
+                i.doc = None;
+            }
+        }
+    }
+    // What the docs say now decides which ticket each item has; then only an item that is just a
+    // ticket can be the same work as a doc's.
+    for i in &mut items {
+        if let Some(d) = docs.clone().find(|d| i.doc.as_ref() == Some(&d.name)) {
+            i.ticket =
+                (d.ticket.clone()).filter(|k| owner.get(k.as_str()) == Some(&d.name.as_str()));
+        }
+    }
     for d in docs {
         let names = (d.ticket.as_ref()).filter(|k| owner.get(k.as_str()) == Some(&d.name.as_str()));
         let by_doc = find(&items, &|i| i.doc.as_deref() == Some(&d.name));
-        let by_ticket = names.and_then(|k| find(&items, &|i| i.ticket.as_deref() == Some(k)));
+        let by_ticket = names.and_then(|k| {
+            find(&items, &|i| {
+                i.doc.is_none() && i.ticket.as_deref() == Some(k)
+            })
+        });
         let at = match (by_doc, by_ticket) {
             // The doc and its ticket were two items until the doc named the ticket.
             (Some(a), Some(b)) if a != b => {
@@ -1249,15 +1304,6 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
     for t in f.tickets.iter().flatten() {
         if find(&items, &|i| i.ticket.as_deref() == Some(&t.key)).is_none() {
             items.push(new_item(t.title.clone(), Some(t.key.clone()), None, None));
-        }
-    }
-    // Docs that are gone let go of their tickets.
-    if let Some((_, docs)) = &f.docs {
-        for i in &mut items {
-            let gone = |n: &String| !docs.iter().any(|d| d.name == *n);
-            if i.ticket.is_some() && i.doc.as_ref().is_some_and(gone) {
-                i.doc = None;
-            }
         }
     }
     // Open PRs of yours that belong to nothing are work too.
@@ -1348,6 +1394,21 @@ fn retire(tx: &mut Tx, from: i64, into: i64) -> Result<()> {
             add_link(tx, into, &l.url, l.label.clone())?;
         }
     }
+    // What isn't history moves; where both have it, the kept item's stands.
+    for table in ["claims", "pushes"] {
+        tx.tx.execute(
+            &format!("UPDATE OR IGNORE {table} SET item_id = ?2 WHERE item_id = ?1"),
+            [from, into],
+        )?;
+        tx.tx
+            .execute(&format!("DELETE FROM {table} WHERE item_id = ?1"), [from])?;
+    }
+    tx.tx
+        .execute("DELETE FROM marks WHERE item_id = ?1", [from])?;
+    tx.tx.execute(
+        "UPDATE ops SET item_id = ?2 WHERE item_id = ?1",
+        [from, into],
+    )?;
     tx.tx.execute(
         "UPDATE aliases SET into_id = ?2 WHERE into_id = ?1",
         [from, into],
@@ -1667,7 +1728,7 @@ fn signal_source(slug: &str, name: &str) -> String {
 
 /// Cache a fetched ticket, unless it is older than what is known: Jira's search trails its own
 /// writes. It also leaves out comments past the first few, which a direct read brought.
-fn save_ticket(c: &Connection, t: &Ticket) -> Result<()> {
+fn save_ticket(c: &Connection, t: &Ticket, news: bool) -> Result<()> {
     let mut t = t.clone();
     if let Some(Remote::Ticket(old)) = remote(c, &ticket_key(&t.key))? {
         if t.updated_at < old.updated_at {
@@ -1677,7 +1738,7 @@ fn save_ticket(c: &Connection, t: &Ticket) -> Result<()> {
             t.comments = old.comments;
         }
     }
-    save_remote(c, &Remote::Ticket(t), true)
+    save_remote(c, &Remote::Ticket(t), news)
 }
 
 fn remote(c: &Connection, key: &str) -> Result<Option<Remote>> {
@@ -1806,6 +1867,18 @@ fn news(c: &Connection) -> Result<HashMap<String, String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The item an id stands for, after any joining.
+fn canonical(c: &Connection, id: i64) -> Result<i64> {
+    let into = c
+        .query_row(
+            "SELECT into_id FROM aliases WHERE item_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(into.unwrap_or(id))
+}
+
 fn aliases(c: &Connection) -> Result<Vec<(i64, i64)>> {
     let mut stmt = c.prepare("SELECT item_id, into_id FROM aliases ORDER BY item_id")?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -1855,15 +1928,12 @@ fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
         let l = out.entry(id).or_default();
         l.news_at = l.news_at.take().max(Some(at));
     }
-    // What was said on an item that turned out to be another's shows there.
+    // Entries stay on the item they were made on, and show on the one it turned out to be.
     for (from, into) in aliases {
         if let Some(old) = out.remove(&from) {
             let l = out.entry(into).or_default();
-            l.claim = l.claim.take().or(old.claim);
             l.asks.extend(old.asks);
-            l.ops.extend(old.ops);
             l.seen.extend(old.seen);
-            l.pushed = l.pushed.take().or(old.pushed);
             l.news_at = l.news_at.take().max(old.news_at);
         }
     }

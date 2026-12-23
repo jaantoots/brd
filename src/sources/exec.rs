@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::Result;
 use brd_model::*;
@@ -28,13 +28,24 @@ pub fn run(src: &ExecSource, cwd: Option<&str>) -> Result<Vec<Signal>> {
         let mut s = String::new();
         let _ = tx.send(pipe.read_to_string(&mut s).map(|_| s));
     });
-    // Output ends when everything holding it has exited, not just the shell.
+    // One deadline for the output, which ends when everything holding it has exited, and the exit.
+    let deadline = Instant::now() + TIMEOUT;
     let out = rx.recv_timeout(TIMEOUT);
-    if out.is_err() {
-        let group = format!("-{}", child.id());
-        let _ = Command::new("kill").args(["-9", "--", &group]).status();
-    }
-    let status = child.wait().map_err(|e| format!("{}: {e}", src.name))?;
+    let status = loop {
+        match child.try_wait().map_err(|e| format!("{}: {e}", src.name))? {
+            Some(s) if out.is_ok() => break Some(s),
+            _ if out.is_err() || Instant::now() >= deadline => {
+                let group = format!("-{}", child.id());
+                let _ = Command::new("kill").args(["-9", "--", &group]).status();
+                let _ = child.wait();
+                break None;
+            }
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let Some(status) = status else {
+        return Err(format!("{}: took over {}s", src.name, TIMEOUT.as_secs()));
+    };
     let out = out
         .map_err(|_| format!("{}: took over {}s", src.name, TIMEOUT.as_secs()))?
         .map_err(|e| format!("{}: {e}", src.name))?;
@@ -87,5 +98,7 @@ mod tests {
         // A child left behind holding the output doesn't hold us.
         let slow = run(&src("sleep 30 & exit 0"), None).unwrap_err();
         assert!(slow.contains("took over"), "{slow}");
+        let quiet = run(&src("exec >&-; sleep 30"), None).unwrap_err();
+        assert!(quiet.contains("took over"), "{quiet}");
     }
 }
