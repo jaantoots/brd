@@ -305,7 +305,9 @@ impl<'a> World<'a> {
             signals: self
                 .signals
                 .iter()
-                .filter(|s| names(&s.item, item))
+                .filter(|s| {
+                    names(&s.item, item) || prs.iter().any(|p| p.state.live() && p.head == s.item)
+                })
                 .map(|s| (*s).clone())
                 .collect(),
             links: item.links.clone(),

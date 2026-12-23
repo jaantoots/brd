@@ -976,6 +976,9 @@ impl App {
                     let text = std::io::read_to_string(std::io::stdin())?;
                     let mut new: Sources = serde_json::from_str(&text).context("sources")?;
                     if let Some(d) = &mut new.docs {
+                        if let (Some(rest), Some(home)) = (d.root.strip_prefix("~/"), env("HOME")) {
+                            d.root = format!("{home}/{rest}");
+                        }
                         let root = std::fs::canonicalize(&d.root)
                             .with_context(|| format!("docs root {}", d.root))?;
                         d.root = root.to_string_lossy().into_owned();

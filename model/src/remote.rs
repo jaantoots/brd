@@ -366,7 +366,7 @@ pub enum SignalState {
 pub struct Signal {
     #[serde(default)]
     pub source: String,
-    /// An item reference: a ticket key, a doc name, `repo#n`, or an item id.
+    /// An item reference: a ticket key, a doc name, `repo#n`, an item id, or a PR's branch.
     pub item: String,
     pub name: String,
     pub state: SignalState,
