@@ -976,8 +976,10 @@ fn a_board_has_its_own_items_or_its_sources_and_only_its_own_are_numbered() {
 
     // Given sources, it keeps what stands for one ticket there, and lets go of the rest.
     let ticketed = add(&mut s, "three", &["https://j.example/browse/PA-7"]);
+    close(&mut s, ticketed.id, Outcome::Answered, None).unwrap();
     s.set_sources("local", sources()).unwrap();
     let left = s.rows(&s.board("local").unwrap()).unwrap();
     assert_eq!(left.iter().map(|r| r.id).collect::<Vec<_>>(), [ticketed.id]);
+    assert_eq!(left[0].closed, None, "its ticket says whether it is over");
     assert_eq!(s.numbered(2).unwrap(), second.id, "kept in history");
 }

@@ -24,7 +24,8 @@ Single binary (Rust): CLI, HTTP server and embedded Leptos web UI over one SQLit
 
 A **board** either holds its own items (on call) or takes them all from its **sources** (checkout redesign). Own items are
 numbered, in one sequence over all boards; the others go by their ticket, doc or PR and have no number. A board that is
-given sources keeps the items that link one ticket there, and lets go of the rest. An item joins, by key:
+given sources keeps the items that link one ticket there, without the outcome they were closed with, and lets go of
+the rest. An item joins, by key:
 
 | source | read | supplies | brd writes |
 |---|---|---|---|
@@ -39,6 +40,10 @@ stack gives, in the order the rules say; an open PR of yours
 with no key at all is an item itself, because not everything is a ticket. The doc wins over Jira for
 title and priority, because Jira is its projection. An existing item with a single Jira link on a
 synced board adopts that ticket.
+
+The Jira search brings the label's open tickets and those resolved in the last 14 days; a board can set its own JQL.
+Tickets that docs name are read however old they are. A ticket that has been on the board stays, and is read on every
+sync. PRs closed longer ago than 14 days are read only when a doc or link names them.
 
 A source implements one trait (`fetch(&Config, &[Ref]) -> Vec<Remote>`), and every remote has a
 normalised shape in `brd-model`. Derivation reads only those shapes, never a source.

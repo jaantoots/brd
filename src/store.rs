@@ -258,17 +258,16 @@ impl Store {
         if board.sources.synced() {
             self.write(|tx| {
                 for i in board_items(&tx.tx, board.id)? {
-                    if i.ticket.is_none()
-                        && i.doc.is_none()
-                        && i.pr.is_none()
-                        && adopts(&board, &i).is_none()
-                    {
-                        let gone = ItemState {
-                            deleted: true,
-                            ..ItemState::of(&i)
-                        };
-                        revise_item(tx, &i, &gone)?;
-                    }
+                    let next = ItemState {
+                        deleted: i.ticket.is_none()
+                            && i.doc.is_none()
+                            && i.pr.is_none()
+                            && adopts(&board, &i).is_none(),
+                        // How it ended is for its source to say.
+                        closed: None,
+                        ..ItemState::of(&i)
+                    };
+                    revise_item(tx, &i, &next)?;
                 }
                 Ok(())
             })?;
