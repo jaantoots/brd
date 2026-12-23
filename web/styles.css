@@ -423,7 +423,7 @@ svg {
   background-color: light-dark(#e9ebeb, #17191a);
   color: var(--dim);
 }
-#list.focus .row.on .turn.agent {
+#list.focus .row.agents.on .turn:not(.mine) {
   color: var(--agent);
 }
 #list.focus .row.on .turn.mine.soft,
