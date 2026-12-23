@@ -661,3 +661,37 @@ fn columns_become_state() {
     drop(s);
     assert_eq!(Store::open(&path, "web").unwrap().item(1).unwrap().rev, rev);
 }
+
+#[test]
+fn notes_say_how_an_item_ended() {
+    for (note, ticket, want) in [
+        (
+            "Recorded as PA-1 for the team; self-healed by the repair.",
+            true,
+            Outcome::Recorded,
+        ),
+        (
+            "No action: self-healed; nothing lost.",
+            true,
+            Outcome::NoAction,
+        ),
+        (
+            "Fixed by PA-1 (#1090), deployed 15 Dec.",
+            true,
+            Outcome::Fixed,
+        ),
+        (
+            "Redirected to #support_platform; not ours.",
+            false,
+            Outcome::HandedOff,
+        ),
+        ("Won't do", false, Outcome::WontDo),
+        (
+            "Supported via the template; requester told.",
+            false,
+            Outcome::Answered,
+        ),
+    ] {
+        assert_eq!(outcome_of_note(note, ticket), want, "{note}");
+    }
+}

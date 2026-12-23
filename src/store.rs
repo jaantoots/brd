@@ -1387,7 +1387,9 @@ fn first_clause(note: &str) -> String {
 fn outcome_of_note(note: &str, has_ticket: bool) -> Outcome {
     let n = note.to_lowercase();
     let says = |words: &[&str]| words.iter().any(|w| n.contains(w));
-    if says(&[
+    if has_ticket && says(&["recorded", "filed as"]) {
+        Outcome::Recorded
+    } else if says(&[
         "no action",
         "self-heal",
         "recovered",
