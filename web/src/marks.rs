@@ -299,8 +299,13 @@ pub fn strip(r: &Row) -> Option<String> {
             );
         }
     }
+    let past = past(r);
+    if n == 0 {
+        let to = past.len() as f64 * 5.0;
+        let _ = write!(s, r#"<path class="ground" d="M0 {}H{to}"/>"#, ground + 0.5);
+    }
     let mut x = 1.0;
-    for p in past(r) {
+    for p in past {
         s.push_str(&pip(p, x, ground + 2.0, 3.0));
         x += 5.0;
         if x > STRIP_W {

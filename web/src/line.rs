@@ -157,7 +157,7 @@ fn State() -> impl IntoView {
             .view
             .with(|v| v.as_ref().map(|v| v.sync.clone()))
             .unwrap_or_default();
-        let oldest = sources.iter().filter_map(|s| s.at.clone()).min();
+        let newest = sources.iter().filter_map(|s| s.at.clone()).max();
         let mut title: Vec<String> = (sources.iter())
             .map(|s| {
                 let at = s.at.as_deref().map_or("never".into(), time::stamp_of);
@@ -172,7 +172,7 @@ fn State() -> impl IntoView {
                 Some(view! { <span class="bad" title=why>{icon} {s.source.clone()}</span> })
             })
             .collect();
-        let age = move || oldest.as_deref().map(|t| time::ago(app.now.get(), t));
+        let age = move || newest.as_deref().map(|t| time::ago(app.now.get(), t));
         let read = move |_| app.run(Act::Sync, "r");
         let button = (!sources.is_empty()).then(|| {
             view! {

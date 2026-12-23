@@ -103,7 +103,7 @@ fn diff(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
 
 /// Both texts in one. Link targets shrink to an arrow, with the address on hover.
 fn both(p: &Projection) -> impl IntoView + use<> {
-    (words::diff(p.have.trim(), p.want.trim()).into_iter())
+    (words::diff(&words::plain(&p.have), &words::plain(&p.want)).into_iter())
         .map(|(side, s)| {
             let body = unlinked(&s);
             match side {
@@ -121,7 +121,7 @@ fn unlinked(s: &str) -> Vec<AnyView> {
     while let Some(i) = rest.find("](") {
         let end = rest[i..].find(')').map_or(rest.len(), |e| i + e + 1);
         let url = rest[i + 2..end].trim_end_matches(')').to_string();
-        out.push(format!("{}]", &rest[..i]).into_any());
+        out.push(rest[..i].to_string().into_any());
         out.push(view! { <span class="href" title=url>"↗"</span> }.into_any());
         rest = &rest[end..];
     }
@@ -135,12 +135,22 @@ fn activity(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
             let at = a.at.clone();
             let changes: Vec<_> = (a.changes.iter())
                 .map(|c| {
-                    let (from, to) = (say(&c.from), say(&c.to));
-                    let from = (!from.is_empty()).then(|| view! { <del>{from}</del> " " });
-                    view! { <p><span class="field">{c.field.clone()}</span> " " {from} {to}</p> }
+                    let what = match (&c.from, &c.to) {
+                        (Value::String(a), Value::String(b)) if a.len().min(b.len()) > 60 => {
+                            around(a, b).into_any()
+                        }
+                        (from, to) => {
+                            let from = say(from);
+                            let from = (!from.is_empty()).then(|| view! { <del>{from}</del> " " });
+                            view! { {from} {say(to)} }.into_any()
+                        }
+                    };
+                    let field = (c.field != a.on)
+                        .then(|| view! { <span class="field">{c.field.clone()}</span> " " });
+                    view! { <p>{field} {what}</p> }
                 })
                 .collect();
-            let on = (a.on != "item").then(|| view! { <b>{a.on.clone()}</b> });
+            let on = (a.on != "item").then(|| view! { <span class="field">{a.on.clone()}</span> });
             view! {
                 <div class="event">
                     <span class="age" title=time::stamp_of(&a.at)>
@@ -156,11 +166,36 @@ fn activity(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
         <header>
             <span class="gutter">{ic(icons::CLOCK, "activity")}</span>
             <div>
-                <h2>{d.row.title.clone()}</h2>
+                <h2>{d.row.name()} " " {d.row.title.clone()}</h2>
             </div>
         </header>
         <div class="sec">{all}</div>
     }
+}
+
+/// Only what changed in a long text, with a few words around it.
+fn around(from: &str, to: &str) -> impl IntoView + use<> {
+    const KEEP: usize = 24;
+    let parts = words::diff(from, to);
+    let last = parts.len().saturating_sub(1);
+    (parts.into_iter().enumerate())
+        .map(|(i, (side, s))| match side {
+            In::Old => view! { <del>{s}</del> }.into_any(),
+            In::New => view! { <ins>{s}</ins> }.into_any(),
+            In::Both => {
+                let chars: Vec<char> = s.chars().collect();
+                let head: String = chars.iter().take(KEEP).collect();
+                let tail: String = chars[chars.len().saturating_sub(KEEP)..].iter().collect();
+                match (i, chars.len() > KEEP * 2) {
+                    (0, true) => format!("…{tail}"),
+                    (i, true) if i == last => format!("{head}…"),
+                    (_, true) => format!("{head} … {tail}"),
+                    _ => s,
+                }
+                .into_any()
+            }
+        })
+        .collect::<Vec<_>>()
 }
 
 /// A changed value in a few words.
@@ -175,7 +210,7 @@ fn say(v: &Value) -> String {
         }
         v => v.to_string(),
     };
-    match s.char_indices().nth(160) {
+    match s.char_indices().nth(120) {
         Some((i, _)) => format!("{}…", &s[..i]),
         None => s,
     }

@@ -119,8 +119,8 @@ pub async fn write(id: i64, w: &Write) -> Result<Option<Op>> {
 }
 
 /// Set where it is stated: the doc when there is one, and the ticket.
-pub async fn priority(id: i64, p: Priority) -> Result<Option<Op>> {
-    part(post(format!("/items/{id}/priority"), &p).await?, "op")
+pub async fn priority(id: i64, p: Priority) -> Result<Value> {
+    post(format!("/items/{id}/priority"), &p).await
 }
 
 pub async fn push(id: i64, p: &PushRequest) -> Result<Vec<Op>> {

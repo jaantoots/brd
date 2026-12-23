@@ -98,15 +98,19 @@ pub fn of(r: &Row, n: &Next) -> Move {
                 .iter()
                 .map(|o| match &o.write {
                     Write::Comment(_) => "the comment".into(),
-                    Write::Description(_) => "the description".into(),
                     Write::Create(_) => "creating the ticket".into(),
                     w => format!("{} {}", w.field(), w.text()),
                 })
                 .collect();
-            (
-                Do::Retry(ops.iter().map(|o| o.id).collect()),
-                format!("retry {}", what.join(", ")),
-            )
+            // Trying a description again could overwrite what was written there since.
+            if ops.iter().any(|o| matches!(o.write, Write::Description(_))) {
+                (Do::Diff, "look at the description again".into())
+            } else {
+                (
+                    Do::Retry(ops.iter().map(|o| o.id).collect()),
+                    format!("retry {}", what.join(", ")),
+                )
+            }
         }
         Verb::Recurred => (link(), format!("open {on} in Sentry{more}: it fired again")),
         Verb::Merge => (link(), format!("open {on} to merge it{more}")),
@@ -137,7 +141,7 @@ pub fn of(r: &Row, n: &Next) -> Move {
         Verb::PickUp => (Do::Show, "look into it".into()),
         Verb::Sync => {
             let set: Vec<String> = (fields(r))
-                .map(|d| format!("{} {} → {}", d.field, d.have.to_lowercase(), d.want))
+                .map(|d| format!("{} {} → {}", d.field, d.have, d.want).to_lowercase())
                 .collect();
             if set.is_empty() {
                 (Do::Diff, "see what the doc changes in Jira".into())
@@ -284,7 +288,28 @@ pub mod tests {
         });
         let m = of(&r, &n);
         assert_eq!(m.act, Do::Push);
-        assert_eq!(m.words, "set status to do → In progress in Jira");
+        assert_eq!(m.words, "set status to do → in progress in Jira");
+    }
+
+    #[test]
+    fn space_never_retries_a_description() {
+        let mut r = row(1);
+        r.ops = vec![Op {
+            id: 3,
+            item_id: 1,
+            target: r.key.clone(),
+            tries: 1,
+            actor: "web".into(),
+            at: String::new(),
+            write: Write::Description("x".into()),
+            from: None,
+            state: OpState::Failed,
+            error: Some("edited".into()),
+        }];
+        let n = next(Turn::You, Verb::Retry, "description");
+        assert_eq!(of(&r, &n).act, Do::Diff);
+        r.ops[0].write = Write::Status(Phase::Done);
+        assert_eq!(of(&r, &n).act, Do::Retry(vec![3]));
     }
 
     #[test]

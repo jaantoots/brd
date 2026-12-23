@@ -43,6 +43,7 @@ fn main() {
 fn Page() -> impl IntoView {
     let app = app::App::provide();
     input::listen(app);
+    dom::focus_pane(app::Pane::List);
     let item = Memo::new(move |_| app.place.with(|p| p.item.is_some()));
     let side = Memo::new(move |_| item.get() && app.beside.with(Option::is_some));
     Effect::new(move || {

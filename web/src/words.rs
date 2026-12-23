@@ -30,6 +30,41 @@ fn tokens(s: &str) -> Vec<&str> {
     out
 }
 
+/// Markdown as it reads: paragraphs on one line, no emphasis marks, a link as its text and then
+/// `](address)`. What this drops, a round trip through Jira drops or adds too.
+pub fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut before = "";
+    for line in s.trim().lines().map(str::trim_end) {
+        let text = line.trim_start();
+        let begins = text.is_empty()
+            || text.starts_with(['-', '*', '+', '#', '|', '>'])
+            || text.starts_with(|c: char| c.is_ascii_digit()) && text.contains(". ");
+        if !out.is_empty() {
+            out.push(if begins || before.is_empty() {
+                '\n'
+            } else {
+                ' '
+            });
+        }
+        out.push_str(if begins { line } else { text });
+        before = line;
+    }
+    let mut out = out.replace("**", "").replace('`', "");
+    // Each `](` drops the bracket that opened it.
+    let mut from = 0;
+    while let Some(i) = out[from..].find("](").map(|i| i + from) {
+        match out[..i].rfind('[') {
+            Some(open) if open >= from => {
+                out.remove(open);
+                from = i + 1;
+            }
+            _ => from = i + 2,
+        }
+    }
+    out
+}
+
 /// Runs of text that both have, only `old` has, or only `new` has, in reading order.
 pub fn diff(old: &str, new: &str) -> Vec<(Side, String)> {
     let (a, b) = (tokens(old), tokens(new));
@@ -149,6 +184,14 @@ mod tests {
             tokens("a [b c](http://x/ y).\n"),
             ["a", " ", "[b", " ", "c", "](http://x/ y)", ".", "\n"]
         );
+    }
+
+    #[test]
+    fn markdown_as_it_reads() {
+        let s = "**A** `b` [c](http://d)\ne [f\ng](h).\n\n- one\n- two\nstill two\n";
+        let want = "A b c](http://d) e f g](h).\n\n- one\n- two still two";
+        assert_eq!(plain(s), want);
+        assert_eq!(plain("a](b) c"), "a](b) c");
     }
 
     #[test]

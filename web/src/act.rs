@@ -92,7 +92,8 @@ impl App {
             Act::Ack => self.ack(id),
             Act::Diff => self.diff(id),
             Act::Ticket => self.write(id, "creating its ticket".into(), async move {
-                Ok(Back::ops(api::ticket(id).await?))
+                api::ticket(id).await?;
+                Ok(Back::No("the ticket is in Jira; close it there"))
             }),
             Act::Release => self.write(id, "claim released".into(), async move {
                 api::release(id).await?;
@@ -156,7 +157,7 @@ impl App {
             Do::Ack => self.ack(id),
             Do::Chase => self.hold(r),
             Do::Push => self.push(id, PushRequest::default()),
-            Do::Diff => self.diff(id),
+            Do::Diff => self.show_diff(id),
             Do::Show => self.open(Some(id)),
             Do::Nothing => {}
         }
@@ -196,9 +197,9 @@ impl App {
 
     fn push(self, id: i64, p: PushRequest) {
         let what = if p.description {
-            "description written to Jira"
+            "description sent to Jira"
         } else {
-            "fields written to Jira"
+            "fields sent to Jira"
         };
         self.write(id, what.into(), async move {
             let ops = api::push(id, &p).await?;
@@ -210,12 +211,16 @@ impl App {
         });
     }
 
+    fn show_diff(self, id: i64) {
+        self.armed.set(false);
+        self.open(Some(id));
+        self.beside.set(Some(Beside::Diff));
+    }
+
     /// `=`: first shows what would change, then writes it.
     pub fn diff(self, id: i64) {
         if self.beside.get_untracked() != Some(Beside::Diff) {
-            self.armed.set(false);
-            self.open(Some(id));
-            return self.beside.set(Some(Beside::Diff));
+            return self.show_diff(id);
         }
         let Some(d) = untrack(|| self.detail(id)) else {
             return;
@@ -376,12 +381,14 @@ impl App {
 
     fn side(self) {
         let Some(id) = self.at_now() else { return };
-        let doc = untrack(|| self.detail(id)).is_some_and(|d| d.projection.is_some());
+        let differs = untrack(|| self.detail(id)).is_some_and(|d| {
+            moves::fields(&d.row).count() > 0 || d.projection.as_ref().is_some_and(changes)
+        });
         self.open(Some(id));
         self.armed.set(false);
         self.beside.update(|b| {
             *b = Some(match b {
-                None | Some(Beside::Activity) if doc => Beside::Diff,
+                None | Some(Beside::Activity) if differs => Beside::Diff,
                 _ => Beside::Activity,
             })
         });
@@ -429,6 +436,7 @@ impl App {
                 c.on = self.applies(keys::of(act).applies);
             }
         }
+        out.sort_by_key(|c| !c.on);
         out
     }
 
@@ -497,13 +505,13 @@ impl App {
                 self.set_field(id, Write::Assignee(p), format!("→ {who}"));
             }
             Pick::Priority(p) => {
-                let prior = row.and_then(|r| r.priority);
+                let was = row.and_then(|r| r.priority);
+                if was == Some(p) {
+                    return self.say(format!("already {}", p.name().to_lowercase()));
+                }
                 self.write(id, format!("→ {} priority", p.name()), async move {
-                    let op = api::priority(id, p).await?;
-                    Ok(match prior {
-                        Some(prior) if prior != p => Back::Priority(prior),
-                        _ => Back::ops(op),
-                    })
+                    api::priority(id, p).await?;
+                    Ok(was.map_or(Back::No("it had no priority to go back to"), Back::Priority))
                 });
             }
             Pick::Outcome(o) => {
@@ -604,7 +612,10 @@ impl App {
             }
             Mode::Comment(id) if !typed.is_empty() => {
                 self.finish();
-                self.set_field(id, Write::Comment(typed), "commented".into());
+                self.write(id, "commented".into(), async move {
+                    api::write(id, &Write::Comment(typed)).await?;
+                    Ok(Back::No("the comment is on the ticket; delete it there"))
+                });
             }
             Mode::Reply(id) if !typed.is_empty() => {
                 self.finish();

@@ -212,20 +212,16 @@ fn flags(r: &Row) -> impl IntoView + use<> {
     view! { {bad} {failed} {sending} {drift} }
 }
 
+/// PRs, or on call, once none is open, when it happened.
 fn strip(app: App, r: &Arc<Row>) -> AnyView {
-    if let Some(s) = marks::strip(r) {
-        return view! { <svg class="marks" width="128" height="26" inner_html=s></svg> }.into_any();
-    }
-    if marks::events(r).is_empty() {
-        return ().into_any();
+    let draw = |s: String| view! { <svg class="marks" width="128" height="26" inner_html=s></svg> };
+    let open = r.prs.iter().any(|p| p.pr.state.live());
+    if open || r.kind != "local" || marks::events(r).is_empty() {
+        return marks::strip(r).map(draw).into_any();
     }
     let r = r.clone();
     let minute = Memo::new(move |_| (app.now.get() / 60_000.0).floor());
-    (move || {
-        marks::timeline(&r, minute.get() * 60_000.0)
-            .map(|s| view! { <svg class="marks" width="128" height="26" inner_html=s></svg> })
-    })
-    .into_any()
+    (move || marks::timeline(&r, minute.get() * 60_000.0).map(draw)).into_any()
 }
 
 fn more(n: u32) -> impl IntoView {
