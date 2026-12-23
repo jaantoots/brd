@@ -400,9 +400,10 @@ impl App {
         self.said.set(None);
         let draft = (m.draft()).and_then(|d| self.drafts.with_value(|all| all.get(&d).cloned()));
         self.text.set(draft.unwrap_or_default());
+        let over = m == Mode::Filter;
         self.mode.set(Some(m));
         self.warm(|c| c.now);
-        dom::focus_prompt();
+        dom::focus_prompt(over);
     }
 
     /// Highlight the first choice that fits.
@@ -464,7 +465,11 @@ impl App {
     pub fn typed(self, text: String) {
         self.hot.set(0);
         match self.mode.get_untracked() {
-            Some(Mode::Filter) => self.set_filter(text.clone()),
+            Some(Mode::Filter) => {
+                self.set_filter(text.clone());
+                // The best match, not whichever row still happens to match.
+                self.go(groups::step(&self.lines.get_untracked(), None, 0));
+            }
             Some(Mode::Assign(_)) => self.look_up(text.clone()),
             _ => {}
         }
@@ -603,8 +608,9 @@ impl App {
             return;
         };
         let typed = self.text.with_untracked(|t| t.trim().to_string());
-        let at = self.hot.get_untracked();
-        let hot = untrack(|| self.choices()).into_iter().nth(at);
+        let hot = untrack(|| self.choices())
+            .into_iter()
+            .nth(self.hot.get_untracked());
         match m {
             Mode::Filter => {
                 self.mode.set(None);
@@ -624,22 +630,6 @@ impl App {
                     self.answer(id, a.id, typed);
                 }
             }
-            // What is typed wins over a name that only contains it.
-            Mode::HoldOn(id) => match hot {
-                Some(c) if typed.is_empty() || at > 0 => self.choose(c.pick),
-                _ if typed.is_empty() => {}
-                _ => {
-                    self.finish();
-                    self.ask(Mode::HoldUntil(id, typed));
-                }
-            },
-            Mode::HoldUntil(..) => match crate::time::until(self.now.get_untracked(), &typed) {
-                Some(d) => self.choose(Pick::Until(Some(d))),
-                None => match hot {
-                    Some(c) => self.choose(c.pick),
-                    None => self.complain("a date: 12-28, mon, tomorrow or +3"),
-                },
-            },
             Mode::Went(id, o) => {
                 let site = untrack(|| self.site());
                 match o {
@@ -678,11 +668,13 @@ impl App {
                 }
                 self.ask(Mode::NewMore(new));
             }
-            _ => {
-                if let Some(c) = hot {
-                    self.choose(c.pick);
+            m => match hot {
+                Some(c) => self.choose(c.pick),
+                None if matches!(m, Mode::HoldUntil(..)) => {
+                    self.complain("a date: 12-28, mon, tomorrow or +3");
                 }
-            }
+                None => {}
+            },
         }
     }
 

@@ -46,6 +46,13 @@ fn Page() -> impl IntoView {
     dom::focus_pane(app::Pane::List);
     let item = Memo::new(move |_| app.place.with(|p| p.item.is_some()));
     let side = Memo::new(move |_| item.get() && app.beside.with(Option::is_some));
+    // Redrawing the part that has the focus drops it; give it back.
+    Effect::new(move || {
+        app.track_drawn();
+        if app.mode.with_untracked(Option::is_none) {
+            dom::keep_focus(app.pane.get_untracked());
+        }
+    });
     Effect::new(move || {
         let here = app.place.with(|p| p.slug.clone());
         let title = app.boards.with(|all| {

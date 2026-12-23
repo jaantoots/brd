@@ -258,7 +258,9 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
             out
         }
         Mode::HoldOn(_) => {
-            let mut who: Vec<String> = vec![];
+            // What is typed comes first, then those it could be short for.
+            let raw = k.text.trim().to_string();
+            let mut who: Vec<String> = Some(raw).into_iter().filter(|t| !t.is_empty()).collect();
             let waited = (k.rows.iter())
                 .filter_map(|r| r.waiting.as_ref()?.on.clone())
                 .chain(k.people.iter().skip(1).map(|p| p.name.clone()));
@@ -270,30 +272,35 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
             let mut out: Vec<Choice> = (who.into_iter())
                 .map(|w| Choice::new("", Some(icons::PERSON), &w, Pick::Who(w.clone())))
                 .collect();
-            if typed.is_empty() && k.row.is_some_and(|r| r.waiting.is_some()) {
-                out.insert(
-                    0,
-                    Choice::new("", Some(icons::START), "Stop waiting", Pick::Resume),
-                );
+            if k.row.is_some_and(|r| r.waiting.is_some()) {
+                out.push(Choice::new(
+                    "",
+                    Some(icons::START),
+                    "Stop waiting",
+                    Pick::Resume,
+                ));
             }
             out
         }
-        Mode::HoldUntil(..) => [
-            ("no date", ""),
-            ("tomorrow", "tomorrow"),
-            ("Monday", "mon"),
-            ("in a week", "+7"),
-        ]
-        .into_iter()
-        .filter(|(w, _)| w.to_lowercase().contains(&typed))
-        .map(|(words, date)| {
-            let date = time::until(k.now, date);
-            Choice {
-                note: date.clone().unwrap_or_default(),
-                ..Choice::new("", Some(icons::CLOCK), words, Pick::Until(date))
-            }
-        })
-        .collect(),
+        Mode::HoldUntil(..) => {
+            let named = [
+                ("No date", ""),
+                ("Tomorrow", "tomorrow"),
+                ("Monday", "mon"),
+                ("In a week", "+7"),
+            ];
+            let date = time::until(k.now, k.text);
+            let exact = date.map(|d| (d.clone(), Some(d)));
+            let named = (named.into_iter())
+                .filter(|(w, _)| w.to_lowercase().contains(&typed))
+                .map(|(w, date)| (w.to_string(), time::until(k.now, date)));
+            (exact.into_iter().chain(named))
+                .map(|(words, date)| Choice {
+                    note: date.clone().filter(|d| *d != words).unwrap_or_default(),
+                    ..Choice::new("", Some(icons::CLOCK), words, Pick::Until(date))
+                })
+                .collect()
+        }
         Mode::Command => {
             let mut out: Vec<(usize, Choice)> = KEYS
                 .iter()
@@ -387,6 +394,21 @@ mod tests {
         assert_eq!(names(""), ["Ada Byron", "Bo Ek", "Unassigned"]);
         assert_eq!(names("ek"), ["Bo Ek"]);
         assert_eq!(names("una"), ["Unassigned"]);
+    }
+
+    #[test]
+    fn what_is_typed_is_the_first_answer() {
+        let people = [("1", "Me"), ("2", "Annika Tamm")].map(|(id, name)| Person {
+            id: id.into(),
+            name: name.into(),
+        });
+        let first = |m: &Mode, text| choices(m, &known(None, &people, text)).remove(0).pick;
+        assert_eq!(first(&Mode::HoldOn(1), "Ann"), Pick::Who("Ann".into()));
+        assert_eq!(first(&Mode::HoldOn(1), ""), Pick::Who("Annika Tamm".into()));
+        let until = Mode::HoldUntil(1, "Ann".into());
+        assert_eq!(first(&until, ""), Pick::Until(None));
+        assert_eq!(first(&until, "+2"), Pick::Until(Some("2026-12-25".into())));
+        assert!(choices(&until, &known(None, &[], "someday")).is_empty());
     }
 
     #[test]

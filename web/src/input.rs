@@ -122,7 +122,7 @@ fn prompt(app: App, m: &Mode, e: &ev::KeyboardEvent) -> bool {
     // The prompt lost the focus to a click: give it back rather than drop the letter.
     if !dom::prompt_focused() && key.chars().count() == 1 {
         app.typed(app.text.get_untracked() + &key);
-        dom::focus_prompt();
+        dom::focus_prompt(false);
         return true;
     }
     false

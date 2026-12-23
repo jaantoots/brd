@@ -210,7 +210,7 @@ fn State() -> impl IntoView {
                 let class = if slug == here { "board here" } else { "board" };
                 let place = Place { slug, item: None };
                 view! {
-                    <a class=class href=place.path() tabindex="-1" title=title>
+                    <a class=class href=place.path() tabindex="-1" title=title on:click=app.follow(place)>
                         <span class="name">{b.board.name.clone()}</span>
                         <span class="count" class:some=b.you != 0>{b.you}</span>
                     </a>

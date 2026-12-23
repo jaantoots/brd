@@ -129,7 +129,7 @@ fn cells(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
     let priority = priority.map(|p| ic(icons::priority(p), format!("{} priority", p.name())));
     view! {
         {turn_cell(app, r)}
-        <a class="rest" href=place.path() tabindex="-1">
+        <a class="rest" href=place.path() tabindex="-1" on:click=app.follow(place)>
             <span class="key" title=r.name()>{key}</span>
             <span class="prio">{priority}</span>
             <span class="title" title=r.title.clone()>{r.title.clone()}</span>

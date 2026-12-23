@@ -34,13 +34,13 @@ pub fn focus_pane(p: Pane) {
     });
 }
 
-/// With the caret after what is already there.
-pub fn focus_prompt() {
-    request_animation_frame(|| {
+/// With the caret after what is already there, or all of it selected to be typed over.
+pub fn focus_prompt(over: bool) {
+    request_animation_frame(move || {
         if let Some(t) = by_id("prompt").and_then(|e| e.dyn_into::<HtmlTextAreaElement>().ok()) {
             let _ = t.focus();
             let end = t.value().encode_utf16().count() as u32;
-            let _ = t.set_selection_range(end, end);
+            let _ = t.set_selection_range(if over { 0 } else { end }, end);
         }
     });
 }

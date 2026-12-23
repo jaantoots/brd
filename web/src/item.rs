@@ -24,14 +24,6 @@ pub fn Item() -> impl IntoView {
         id.track();
         crate::dom::to_top("item");
     });
-    // A redrawn move or PR takes the focus with it.
-    Effect::new(move || {
-        row.track();
-        detail.track();
-        if app.pane.get_untracked() == Pane::Item && app.mode.with_untracked(Option::is_none) {
-            crate::dom::keep_focus(Pane::Item);
-        }
-    });
     let name = move || row.with(|r| r.as_ref().map(|r| r.title.clone()));
     view! {
         <section
@@ -118,7 +110,9 @@ fn facts(app: App, r: &Row) -> impl IntoView + use<> {
             Some(id) => {
                 let item = Some(id);
                 let place = Place { slug, item };
-                view! { <a href=place.path() tabindex="-1" title=title>{text}</a> }.into_any()
+                let open = app.follow(place.clone());
+                view! { <a href=place.path() tabindex="-1" title=title on:click=open>{text}</a> }
+                    .into_any()
             }
             None => view! { <span title=title>{text}</span> }.into_any(),
         }

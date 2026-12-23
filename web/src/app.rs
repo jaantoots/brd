@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brd_model::*;
+use leptos::ev::MouseEvent;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::NavigateOptions;
@@ -213,6 +214,16 @@ impl App {
         self.navigate.with_value(|go| go(&to.path(), options));
     }
 
+    /// Follows a link in place; with a modifier it stays the browser's.
+    pub fn follow(self, to: Place) -> impl Fn(MouseEvent) + Clone + 'static {
+        move |e| {
+            if !(e.meta_key() || e.ctrl_key() || e.shift_key() || e.alt_key()) {
+                e.prevent_default();
+                self.navigate(&to, false);
+            }
+        }
+    }
+
     /// The URL says which board and item; `/` is the board used last.
     fn follow_url(self) {
         Effect::new(move |before: Option<Place>| {
@@ -332,6 +343,13 @@ impl App {
                 }
             }
         });
+    }
+
+    /// Everything whose change redraws part of a panel.
+    pub fn track_drawn(self) {
+        self.view.track();
+        self.sel.track();
+        self.details.track();
     }
 
     pub fn detail(self, id: i64) -> Option<Arc<Detail>> {
