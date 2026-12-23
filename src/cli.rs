@@ -1,17 +1,23 @@
-//! Command-line interface. Writes go straight to the SQLite store; no server needed.
+//! Command-line interface. Works on the SQLite store directly; no server needed.
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 
-use crate::store::Store;
+use crate::sources::jira::Jira;
+use crate::sources::{docs, sentry};
+use crate::store::{self, Store};
+use crate::{ops, server, sync};
 use brd_model::*;
 
 #[derive(Parser)]
-#[command(name = "brd", version, about = "Local kanban board: CLI + web UI", after_help = FIELDS_HELP)]
+#[command(name = "brd", version, about = "Whose turn is it: work across docs, Jira and GitHub", after_help = HELP)]
 pub struct Cli {
     /// SQLite database path [default: $XDG_DATA_HOME/brd/brd.db]
     #[arg(long, env = "BRD_DB", global = true)]
@@ -20,25 +26,188 @@ pub struct Cli {
     #[arg(short, long, env = "BRD_BOARD", global = true)]
     board: Option<String>,
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
-const FIELDS_HELP: &str = "\
-Item fields:
-  title        Short name of the work.
-  description  Context for the work: goal, scope, acceptance criteria, pointers (markdown).
-  status       The column the item is in. Hidden columns (e.g. Archived) are left out of
-               the board and `brd ls` unless shown (`brd ls --all`).
-  note         The current state: progress, blocker, next step (markdown).
-  links        Slack messages, Jira issues, GitHub PRs, Sentry issues/alerts, other URLs.
-  deleted      Removed from the board and lists (`brd rm`); kept in history and restorable
-               with `brd restore`. Listed by `brd ls --deleted`.
+const HELP: &str = "\
+<REF> is an item id (86), a ticket key (PA-1068), a PR (storefront#1177), a doc's name, a Sentry
+id, or `.` for the item the current git branch belongs to.
 
-History: every edit, including a delete, is stored as a new revision; nothing is overwritten.
-`brd log <id>` lists each field change with its time and actor ($BRD_ACTOR).";
+State is derived from docs, Jira, GitHub and Sentry; there is no status to set on a local item.
+Say who is on it (`claim`), what you need decided (`ask`), who it waits on (`hold`), that it
+happened again (`seen`), and how it ended (`close`). `set`, `comment`, `ticket` and `push` write to
+Jira. $BRD_ACTOR names an agent.";
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// List items, your turn first (the default command)
+    Ls {
+        /// Words to match, or turn:you, is:epic, who:ana
+        filter: Vec<String>,
+        /// Include closed items and those set aside
+        #[arg(short, long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one item: every move, its PRs, drift, questions and occurrences
+    Show {
+        reference: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What an agent session should know: this branch's item, your claims, answers, what is open
+    Brief,
+    /// Show what happened to an item, here and at its sources
+    Log {
+        reference: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open an item's ticket, doc or PR in the browser
+    Open { reference: String },
+    /// Add a local item: work with no ticket or doc
+    Add {
+        /// The problem or the ask, in a few words
+        title: String,
+        /// What happens, in at most 280 characters
+        #[arg(long)]
+        brief: Option<String>,
+        /// Slack, Jira, GitHub PR, Sentry or any other URL; repeatable
+        #[arg(short, long = "link")]
+        links: Vec<String>,
+    },
+    /// Change a local item's title or brief
+    Edit {
+        reference: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        brief: Option<String>,
+    },
+    /// Link a Slack message, Jira issue, GitHub PR, Sentry issue or URL
+    Link {
+        reference: String,
+        url: String,
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Remove a link, by the id `brd show` gives
+    Unlink { link: i64 },
+    /// Say this session is working on an item
+    Claim {
+        reference: String,
+        /// Take it over from another live session
+        #[arg(long)]
+        take: bool,
+    },
+    /// Stop working on an item
+    Release { reference: String },
+    /// Put a question to the user; carry on with the default until it is answered
+    Ask {
+        reference: String,
+        question: String,
+        /// An answer to choose from; repeatable
+        #[arg(short, long = "option")]
+        options: Vec<String>,
+        /// What you do meanwhile: an option, or its number
+        #[arg(long)]
+        default: Option<String>,
+        /// Block until answered, and print the answer
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Answer a question, in words or by an option's number
+    Answer { ask: i64, answer: String },
+    /// Block until a question is answered, and print the answer
+    Wait {
+        ask: i64,
+        /// Give up after this many seconds, with exit code 2
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+    /// Record that it happened again
+    Seen {
+        reference: String,
+        #[arg(default_value = "")]
+        text: String,
+        /// RFC 3339 [default: now]
+        #[arg(long)]
+        at: Option<String>,
+        /// Region, workspace or service
+        #[arg(long = "where")]
+        place: Option<String>,
+    },
+    /// Wait on someone, until a date, or both
+    Hold {
+        reference: String,
+        who: Option<String>,
+        /// YYYY-MM-DD; from then on it is your turn to chase
+        #[arg(long)]
+        until: Option<String>,
+    },
+    /// Stop waiting
+    Resume { reference: String },
+    /// Close a local item: fixed, recorded, answered, handed_off, no_action or wont_do
+    Close {
+        reference: String,
+        outcome: String,
+        /// recorded: the Jira key or URL. fixed: the PR. handed_off: who took it
+        to: Option<String>,
+    },
+    /// Open a closed local item again
+    Reopen { reference: String },
+    /// Acknowledge: quiet until something changes that you didn't do
+    Ack { reference: String },
+    /// Delete a local item (kept in history)
+    Rm { reference: String },
+    /// Bring a deleted item back
+    Restore { id: i64 },
+    /// Write a field to Jira: status, priority or assignee
+    Set {
+        reference: String,
+        field: String,
+        /// A status, a priority, or a name ("me", "none")
+        value: String,
+    },
+    /// Comment on the ticket (markdown)
+    Comment { reference: String, text: String },
+    /// Create the Jira ticket an item lacks, from its doc or brief
+    Ticket {
+        reference: String,
+        /// The epic it belongs to
+        #[arg(long)]
+        epic: Option<String>,
+    },
+    /// Compare the ticket with what its doc and PRs say it should be
+    Diff { reference: String },
+    /// Settle what `drift` reports: write the ticket fields that disagree
+    Push {
+        /// [default: every item on the board that disagrees]
+        references: Vec<String>,
+        /// Also write the description from the doc
+        #[arg(long)]
+        description: bool,
+        /// Replace a description edited in Jira
+        #[arg(long)]
+        force: bool,
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+    },
+    /// List disagreements between docs, tickets and PRs; exit 1 when there are any
+    Drift,
+    /// Read the sources now
+    Sync,
+    /// List Slack channels in use, or name one (links carry only the channel ID)
+    Channel {
+        #[arg(requires = "name")]
+        id: Option<String>,
+        /// Display name ("" forgets it)
+        name: Option<String>,
+    },
+    /// Manage boards
+    #[command(subcommand)]
+    Board(BoardCmd),
     /// Run the web UI + HTTP API on 127.0.0.1
     Serve {
         #[arg(long, default_value_t = 7777)]
@@ -46,116 +215,14 @@ enum Cmd {
         /// Open the UI in a browser
         #[arg(long)]
         open: bool,
-    },
-    /// Manage boards
-    #[command(subcommand)]
-    Board(BoardCmd),
-    /// Add an item to the board
-    #[command(after_help = FIELDS_HELP)]
-    Add {
-        /// Short name of the work
-        title: String,
-        /// Column key or name [default: first column]
-        #[arg(short, long)]
-        status: Option<String>,
-        /// Context: goal, scope, acceptance criteria (markdown)
-        #[arg(short, long = "desc")]
-        description: Option<String>,
-        /// Current state: progress, blocker, next step
-        #[arg(short, long)]
-        note: Option<String>,
-        /// Link URL (Slack, Jira, GitHub PR, Sentry, any URL); repeatable
-        #[arg(short, long = "link")]
-        links: Vec<String>,
-    },
-    /// List items grouped by column
-    Ls {
-        /// Only this column (key or name; hidden columns too)
-        #[arg(short, long)]
-        status: Option<String>,
-        /// Include hidden columns
-        #[arg(short, long)]
-        all: bool,
-        /// Include deleted items
+        /// Don't read sources or send writes
         #[arg(long)]
-        deleted: bool,
-        #[arg(long)]
-        json: bool,
+        offline: bool,
     },
-    /// Show one item
-    Show {
-        #[arg(value_parser = item_id)]
-        id: i64,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Edit title, description or note (previous values stay in `brd log`)
-    #[command(after_help = FIELDS_HELP)]
-    Edit {
-        #[arg(value_parser = item_id)]
-        id: i64,
-        /// Short name of the work
-        #[arg(long)]
-        title: Option<String>,
-        /// Context: goal, scope, acceptance criteria (markdown)
-        #[arg(short, long = "desc", conflicts_with = "edit")]
-        description: Option<String>,
-        /// Edit the description in $EDITOR
-        #[arg(short, long)]
-        edit: bool,
-        /// Current state: progress, blocker, next step
-        #[arg(short, long)]
-        note: Option<String>,
-    },
-    /// Move an item to a column (to the end, or before another item)
-    Mv {
-        #[arg(value_parser = item_id)]
-        id: i64,
-        status: String,
-        #[arg(long, value_parser = item_id)]
-        before: Option<i64>,
-    },
-    /// Set an item's note (current state; previous notes stay in `brd log`)
-    Note {
-        #[arg(value_parser = item_id)]
-        id: i64,
-        text: String,
-    },
-    /// Link a Slack message, Jira issue, GitHub PR, Sentry issue/alert or URL
-    Link {
-        #[arg(value_parser = item_id)]
-        id: i64,
-        url: String,
-        #[arg(long)]
-        label: Option<String>,
-    },
-    /// Remove a link (by link id, see `brd show`)
-    Unlink { link_id: i64 },
-    /// List Slack channels in use, or name one (links carry only the channel ID)
-    Channel {
-        /// Channel ID, e.g. C0123ABCDEF
-        #[arg(requires = "name")]
-        id: Option<String>,
-        /// Display name, e.g. alerts_storefront_production ("" forgets it)
-        name: Option<String>,
-    },
-    /// Delete an item (soft: kept in history; `brd restore` undoes it)
-    Rm {
-        #[arg(value_parser = item_id)]
-        id: i64,
-    },
-    /// Restore a deleted item
-    Restore {
-        #[arg(value_parser = item_id)]
-        id: i64,
-    },
-    /// Show an item's history: every field change with its time and actor
-    Log {
-        #[arg(value_parser = item_id)]
-        id: i64,
-        #[arg(long)]
-        json: bool,
-    },
+    #[command(hide = true)]
+    Mv { _args: Vec<String> },
+    #[command(hide = true)]
+    Note { _args: Vec<String> },
 }
 
 #[derive(Subcommand)]
@@ -165,29 +232,27 @@ enum BoardCmd {
         slug: String,
         #[arg(long)]
         name: Option<String>,
-        /// Columns as "key:Name,key2:Name 2"; a ":hidden" suffix hides a column from the board
-        #[arg(long, default_value = "todo:To do,doing:Doing,review:Review,done:Done")]
-        columns: String,
     },
-    /// List boards
+    /// List boards, with whose turn it is
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Show a board's columns and item counts
-    Show { slug: Option<String> },
-    /// Replace the column config ("key:Name[:hidden],..."); colors/WIP limits of kept keys are preserved
-    Columns { slug: String, spec: String },
-    /// Rename a board
-    Rename { slug: String, name: String },
-    /// Show a board's config history
-    History { slug: String },
-}
-
-fn item_id(s: &str) -> Result<i64, String> {
-    s.trim_start_matches('#')
-        .parse()
-        .map_err(|_| format!("'{s}' is not an item id"))
+    /// Show where a board's items come from, or set it from JSON on stdin
+    Sources {
+        slug: String,
+        /// Read the new sources from stdin
+        #[arg(long)]
+        set: bool,
+    },
+    Rename {
+        slug: String,
+        name: String,
+    },
+    /// Hide a board
+    Archive {
+        slug: String,
+    },
 }
 
 fn db_path(flag: Option<PathBuf>) -> Result<PathBuf> {
@@ -203,278 +268,752 @@ fn db_path(flag: Option<PathBuf>) -> Result<PathBuf> {
     Ok(data.join("brd/brd.db"))
 }
 
+fn env(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// A working directory as people name it: its last component.
+fn place() -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|d| Some(d.file_name()?.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+struct App {
+    store: Mutex<Store>,
+    board: Option<String>,
+    out: Out,
+    /// Tells apart sessions of one agent.
+    session: String,
+}
+
 pub fn run(cli: Cli) -> Result<()> {
     let db = db_path(cli.db)?;
-    // BRD_ACTOR lets agent sessions (e.g. claude, codex) sign their changes.
-    let actor = std::env::var("BRD_ACTOR")
-        .ok()
-        .filter(|a| !a.trim().is_empty())
-        .unwrap_or_else(|| "cli".into());
-    if let Cmd::Serve { port, open } = cli.cmd {
+    if let Some(Cmd::Serve {
+        port,
+        open,
+        offline,
+    }) = cli.cmd
+    {
         let store = Store::open(&db, "web")?;
-        return tokio::runtime::Runtime::new()?.block_on(crate::server::serve(store, port, open));
+        return tokio::runtime::Runtime::new()?.block_on(server::serve(store, port, open, offline));
     }
+    let actor = env("BRD_ACTOR").unwrap_or_else(|| "cli".into());
+    let session = env("BRD_SESSION")
+        .or_else(|| env("CLAUDE_CODE_SESSION_ID"))
+        .unwrap_or_else(|| format!("{actor}@{}", place()));
     let mut store = Store::open(&db, actor)?;
-    let s = &mut store;
-    let out = Out::new();
-    match cli.cmd {
-        Cmd::Serve { .. } => unreachable!(),
-        Cmd::Board(cmd) => board_cmd(s, &out, cmd, cli.board)?,
-        Cmd::Add {
-            title,
-            status,
-            description,
-            note,
-            links,
-        } => {
-            let slug = resolve_board(s, cli.board)?;
-            let item = s.create_item(
-                &slug,
-                NewItem {
-                    title,
-                    description,
-                    status,
-                    note,
-                    links: links.iter().map(|l| crate::resolve::upgrade(l)).collect(),
-                },
-            )?;
-            println!("Created #{} in {slug}/{}", item.id, item.status);
+    store.beat(&session)?;
+    App {
+        store: Mutex::new(store),
+        board: cli.board,
+        out: Out::new(),
+        session,
+    }
+    .run(cli.cmd.unwrap_or(Cmd::Ls {
+        filter: vec![],
+        all: false,
+        json: false,
+    }))
+}
+
+impl App {
+    fn s(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store.lock().expect("store lock")
+    }
+
+    fn slug(&self) -> Result<String> {
+        resolve_board(&self.s(), self.board.clone())
+    }
+
+    /// The one item a reference means: on the current board if it is there, else on any.
+    fn item(&self, reference: &str) -> Result<i64> {
+        let r = if reference == "." {
+            branch().context("`.` needs a git branch")?
+        } else {
+            reference.to_string()
+        };
+        let board = self.slug().ok().and_then(|b| self.s().board(&b).ok());
+        let mut hits = self.s().find(board.as_ref(), &r)?;
+        if hits.is_empty() && board.is_some() {
+            hits = self.s().find(None, &r)?;
         }
-        Cmd::Ls {
-            status,
-            all,
-            deleted,
-            json,
-        } => {
-            let slug = resolve_board(s, cli.board)?;
-            let mut data = s.board_with_items(&slug, deleted)?;
-            if let Some(st) = &status {
-                let key = data
-                    .board
-                    .columns
-                    .iter()
-                    .find(|c| &c.key == st || c.name.eq_ignore_ascii_case(st))
-                    .map(|c| c.key.clone())
-                    .or_else(|| {
-                        // a removed column's key, still held by deleted items
-                        data.items
-                            .iter()
-                            .any(|i| &i.status == st)
-                            .then(|| st.clone())
-                    })
-                    .with_context(|| format!("unknown status '{st}'"))?;
-                data.items.retain(|i| i.status == key);
-            } else if !all {
-                let hidden: Vec<String> = (data.board.columns.iter())
-                    .filter(|c| c.hidden)
-                    .map(|c| c.key.clone())
-                    .collect();
-                data.board.columns.retain(|c| !c.hidden);
-                data.items.retain(|i| !hidden.contains(&i.status));
-            }
-            if json {
-                print_json(&data.items)?;
-            } else {
-                print_board(&out, &data, status.is_some());
+        match hits.as_slice() {
+            [one] => Ok(*one),
+            [] => bail!("nothing matches '{r}'"),
+            many => {
+                let ids: Vec<String> = many.iter().map(|i| format!("#{i}")).collect();
+                bail!("'{r}' could be {}", ids.join(" or "))
             }
         }
-        Cmd::Show { id, json } => {
-            let item = s.item(id)?;
-            if json {
-                print_json(&item)?;
-            } else {
-                print_item(&out, s, &item)?;
+    }
+
+    fn name(&self, id: i64) -> Result<String> {
+        Ok(self.s().row(id)?.name())
+    }
+
+    fn patch(&self, id: i64, p: ItemPatch) -> Result<()> {
+        self.s().patch_item(id, p)?;
+        Ok(())
+    }
+
+    /// Send what was just queued, and say how each went.
+    fn send(&self, queued: Vec<Op>) -> Result<()> {
+        ops::run_queued(&self.store)?;
+        let mut failed = 0;
+        for q in &queued {
+            // A running server may have taken it.
+            let mut op = self.s().op(q.id)?;
+            while matches!(op.state, OpState::Queued | OpState::Sending) {
+                std::thread::sleep(Duration::from_millis(200));
+                op = self.s().op(q.id)?;
             }
-        }
-        Cmd::Edit {
-            id,
-            title,
-            description,
-            edit,
-            note,
-        } => {
-            let description = if edit {
-                Some(edit_in_editor(&s.item(id)?.description, id)?)
-            } else {
-                description
+            let name = self.name(op.item_id)?;
+            let text = match &op.write {
+                Write::Comment(_) => "commented".into(),
+                Write::Description(_) => "description written".into(),
+                Write::Create(_) => format!("created {name}"),
+                w => format!("{} → {}", w.field(), w.text()),
             };
-            let item = s.patch_item(
-                id,
-                ItemPatch {
-                    title,
-                    description,
-                    note,
-                    ..Default::default()
-                },
-            )?;
-            println!("#{} is at rev {}", item.id, item.rev);
-        }
-        Cmd::Mv { id, status, before } => {
-            let item = s.patch_item(
-                id,
-                ItemPatch {
-                    mv: Some(Move {
-                        status,
-                        before_id: before,
-                    }),
-                    ..Default::default()
-                },
-            )?;
-            println!("Moved #{} to {}", item.id, item.status);
-        }
-        Cmd::Note { id, text } => {
-            let item = s.patch_item(
-                id,
-                ItemPatch {
-                    note: Some(text),
-                    ..Default::default()
-                },
-            )?;
-            println!("#{} is at rev {}", item.id, item.rev);
-        }
-        Cmd::Link { id, url, label } => {
-            let link = s.add_link(id, &crate::resolve::upgrade(&url), label)?;
-            println!("Linked #{id}: [{}] {}", link.id, link_summary(&link));
-        }
-        Cmd::Channel { id: Some(id), name } => {
-            let name = name.unwrap_or_default();
-            s.set_slack_channel(&id, &name)?;
-            match name.trim().trim_start_matches('#').trim() {
-                "" => println!("Forgot the name of {}", id.trim()),
-                n => println!("{} is #{n}", id.trim()),
+            match op.state {
+                OpState::Failed => {
+                    failed += 1;
+                    let why = op.error.unwrap_or_default();
+                    eprintln!("{name}: {} not written. {why}", op.write.field());
+                }
+                _ => println!("{name}: {text}"),
             }
         }
-        Cmd::Channel { id: None, .. } => {
-            for c in s.slack_channels()? {
-                let name = c
-                    .name
-                    .map_or_else(|| out.dim("(unnamed)"), |n| format!("#{n}"));
-                println!(
-                    "{:<12} {name}  {}",
-                    c.channel,
-                    out.dim(&format!("({} links)", c.links))
-                );
+        if failed > 0 {
+            bail!("{failed} of {} writes failed", queued.len());
+        }
+        Ok(())
+    }
+
+    fn write(&self, id: i64, w: Write) -> Result<()> {
+        let op = self.s().enqueue(id, w)?;
+        match op {
+            Some(op) => self.send(vec![op]),
+            None => {
+                println!("{}: already so", self.name(id)?);
+                Ok(())
             }
         }
-        Cmd::Unlink { link_id } => {
-            let link = s.remove_link(link_id)?;
-            println!(
-                "Unlinked [{}] {} from #{}",
-                link.id,
-                link_summary(&link),
-                link.item_id
-            );
+    }
+
+    fn wait(&self, ask: i64, timeout: Option<u64>) -> Result<()> {
+        let started = std::time::Instant::now();
+        loop {
+            let a = self.s().ask_by_id(ask)?;
+            if let Some(answer) = a.answer {
+                println!("{answer}");
+                return Ok(());
+            }
+            if timeout.is_some_and(|t| started.elapsed().as_secs() >= t) {
+                eprintln!("ask {ask} is still open");
+                std::process::exit(2);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            // Waiting is working: the claim stays live.
+            self.s().beat(&self.session)?;
         }
-        Cmd::Rm { id } => set_deleted(s, id, true)?,
-        Cmd::Restore { id } => set_deleted(s, id, false)?,
-        Cmd::Log { id, json } => {
-            let history = s.item_history(id)?;
-            if json {
-                print_json(&history)?;
-            } else {
-                for e in &history {
-                    print_history_entry(&out, e);
+    }
+
+    fn run(&self, cmd: Cmd) -> Result<()> {
+        let out = &self.out;
+        match cmd {
+            Cmd::Serve { .. } => unreachable!("handled before the store opens"),
+            Cmd::Mv { .. } => bail!(
+                "items have no columns: their state is derived. Use `brd claim`, `brd hold <ref> <who>` \
+                 or `brd close <ref> <outcome>`"
+            ),
+            Cmd::Note { .. } => bail!(
+                "items have no note: link the PR or ticket and their state shows. Use `brd hold <ref> <who>` \
+                 for who it waits on, `brd close <ref> <outcome>` for how it ended, `brd ask` for a decision"
+            ),
+            Cmd::Ls { filter, all, json } => {
+                let slug = self.slug()?;
+                let view = self.s().view(&slug, all)?;
+                let f = Filter::parse(&filter.join(" "));
+                let rows: Vec<&Row> = (view.rows.iter())
+                    .filter(|r| (all || !r.quiet || !f.is_empty()) && f.matches(r))
+                    .collect();
+                if json {
+                    return print_json(&rows);
+                }
+                out.list(&rows, all || !f.is_empty());
+                let aside = view.rows.iter().filter(|r| r.quiet).count();
+                if aside > 0 && !all && f.is_empty() {
+                    println!("{}", out.dim(&format!("{aside} set aside (--all)")));
+                }
+                for s in view.sync.iter().filter(|s| s.error.is_some()) {
+                    eprintln!("{}: {}", s.source, s.error.as_deref().unwrap_or_default());
                 }
             }
-        }
-    }
-    Ok(())
-}
-
-fn set_deleted(s: &mut Store, id: i64, deleted: bool) -> Result<()> {
-    let item = s.patch_item(
-        id,
-        ItemPatch {
-            deleted: Some(deleted),
-            ..Default::default()
-        },
-    )?;
-    if item.deleted {
-        println!("#{} deleted (undo: brd restore {})", item.id, item.id);
-    } else {
-        println!("#{} restored", item.id);
-    }
-    Ok(())
-}
-
-fn board_cmd(s: &mut Store, out: &Out, cmd: BoardCmd, flag: Option<String>) -> Result<()> {
-    match cmd {
-        BoardCmd::New {
-            slug,
-            name,
-            columns,
-        } => {
-            let b = s.create_board(NewBoard {
-                slug,
-                name,
-                columns: Some(parse_columns(&columns)),
-            })?;
-            let keys: Vec<&str> = b.columns.iter().map(|c| c.key.as_str()).collect();
-            println!("Created board {} ({})", b.slug, keys.join(", "));
-        }
-        BoardCmd::Ls { json } => {
-            let boards = s.list_boards(false)?;
-            if json {
-                return print_json(&boards);
+            Cmd::Show { reference, json } => {
+                let id = self.item(&reference)?;
+                let d = self.s().detail(id)?;
+                if json {
+                    return print_json(&d);
+                }
+                out.item(&d);
             }
-            for b in boards {
-                let n = s.board_with_items(&b.slug, false)?.items.len();
-                println!("{:<20} {}  ({n} items)", out.bold(&b.slug), b.name);
+            Cmd::Brief => self.brief()?,
+            Cmd::Log { reference, json } => {
+                let id = self.item(&reference)?;
+                let d = self.s().detail(id)?;
+                if json {
+                    return print_json(&d.activity);
+                }
+                for a in d.activity.iter().rev() {
+                    out.activity(a);
+                }
             }
-        }
-        BoardCmd::Show { slug } => {
-            let slug = match slug {
-                Some(s) => s,
-                None => resolve_board(s, flag)?,
-            };
-            let data = s.board_with_items(&slug, false)?;
-            let b = &data.board;
-            println!("{} ({}), rev {}", out.bold(&b.name), b.slug, b.rev);
-            for c in &b.columns {
-                let n = data.items.iter().filter(|i| i.status == c.key).count();
-                let wip = c.wip_limit.map(|w| format!("/{w}")).unwrap_or_default();
-                let hidden = if c.hidden { " (hidden)" } else { "" };
-                println!("  {:<12} {:<20} {n}{wip}{hidden}", c.key, c.name);
+            Cmd::Open { reference } => {
+                let id = self.item(&reference)?;
+                let row = self.s().row(id)?;
+                let url = (row.url.clone())
+                    .or_else(|| row.links.first().map(|l| l.url.clone()))
+                    .with_context(|| format!("{} has nothing to open", row.name()))?;
+                let opener = if cfg!(target_os = "macos") {
+                    "open"
+                } else {
+                    "xdg-open"
+                };
+                Command::new(opener).arg(url).status()?;
             }
-        }
-        BoardCmd::Columns { slug, spec } => {
-            let cur = s.board(&slug)?;
-            let columns = parse_columns(&spec)
-                .into_iter()
-                .map(|mut c| {
-                    if let Some(old) = cur.columns.iter().find(|o| o.key == c.key) {
-                        c.color = old.color.clone();
-                        c.wip_limit = old.wip_limit;
+            Cmd::Add {
+                title,
+                brief,
+                links,
+            } => {
+                let slug = self.slug()?;
+                let links = links.iter().map(|l| sentry::upgrade(l)).collect();
+                let item = self.s().create_item(
+                    &slug,
+                    NewItem {
+                        title,
+                        brief,
+                        links,
+                    },
+                )?;
+                println!("#{} added to {slug}", item.id);
+            }
+            Cmd::Edit {
+                reference,
+                title,
+                brief,
+            } => {
+                let id = self.item(&reference)?;
+                self.patch(
+                    id,
+                    ItemPatch {
+                        title,
+                        brief,
+                        ..Default::default()
+                    },
+                )?;
+                println!("#{id} edited");
+            }
+            Cmd::Link {
+                reference,
+                url,
+                label,
+            } => {
+                let id = self.item(&reference)?;
+                let url = self.as_url(&url)?;
+                let l = self.s().add_link(id, &url, label)?;
+                println!("#{id} links [{}] {}", l.id, l.text());
+            }
+            Cmd::Unlink { link } => {
+                let l = self.s().remove_link(link)?;
+                println!("#{} no longer links {}", l.item_id, l.text());
+            }
+            Cmd::Claim { reference, take } => {
+                let id = self.item(&reference)?;
+                let c = self.s().claim(id, &self.session, &place(), take)?;
+                println!(
+                    "{} is claimed by {} in {}",
+                    self.name(id)?,
+                    c.actor,
+                    c.place
+                );
+            }
+            Cmd::Release { reference } => {
+                let id = self.item(&reference)?;
+                self.s().release(id)?;
+                println!("{} is released", self.name(id)?);
+            }
+            Cmd::Ask {
+                reference,
+                question,
+                options,
+                default,
+                wait,
+            } => {
+                let id = self.item(&reference)?;
+                let a = self.s().ask(
+                    id,
+                    NewAsk {
+                        question,
+                        options,
+                        default,
+                    },
+                )?;
+                if wait {
+                    eprintln!("ask {} on {}", a.id, self.name(id)?);
+                    return self.wait(a.id, None);
+                }
+                println!(
+                    "ask {} on {}; `brd wait {}` blocks for the answer",
+                    a.id,
+                    self.name(id)?,
+                    a.id
+                );
+            }
+            Cmd::Answer { ask, answer } => {
+                let a = self.s().answer(ask, &answer)?;
+                println!("ask {ask}: {}", a.answer.unwrap_or_default());
+            }
+            Cmd::Wait { ask, timeout } => self.wait(ask, timeout)?,
+            Cmd::Seen {
+                reference,
+                text,
+                at,
+                place,
+            } => {
+                let id = self.item(&reference)?;
+                let at = at
+                    .map(|a| {
+                        chrono::DateTime::parse_from_rfc3339(&a)
+                            .map(|d| d.to_utc())
+                            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                            .with_context(|| format!("'{a}' is not like 2026-12-18T14:11:00Z"))
+                    })
+                    .transpose()?;
+                self.s()
+                    .add_occurrence(id, Occurrence { at, place, text })?;
+                println!("{} seen again", self.name(id)?);
+            }
+            Cmd::Hold {
+                reference,
+                who,
+                until,
+            } => {
+                let id = self.item(&reference)?;
+                let waiting = Some(Some(Waiting { on: who, until }));
+                self.patch(
+                    id,
+                    ItemPatch {
+                        waiting,
+                        ..Default::default()
+                    },
+                )?;
+                println!("{} waits", self.name(id)?);
+            }
+            Cmd::Resume { reference } => {
+                let id = self.item(&reference)?;
+                self.patch(
+                    id,
+                    ItemPatch {
+                        waiting: Some(None),
+                        ..Default::default()
+                    },
+                )?;
+                println!("{} no longer waits", self.name(id)?);
+            }
+            Cmd::Close {
+                reference,
+                outcome,
+                to,
+            } => self.close(&reference, &outcome, to)?,
+            Cmd::Reopen { reference } => {
+                let id = self.item(&reference)?;
+                self.patch(
+                    id,
+                    ItemPatch {
+                        closed: Some(None),
+                        ..Default::default()
+                    },
+                )?;
+                println!("#{id} is open again");
+            }
+            Cmd::Ack { reference } => {
+                let id = self.item(&reference)?;
+                self.s().mark(id, Some(&store::now()))?;
+                println!("{} is quiet until it changes", self.name(id)?);
+            }
+            Cmd::Rm { reference } => {
+                let id = self.item(&reference)?;
+                if self.s().row(id)?.kind != "local" {
+                    bail!("#{id} follows its source; it goes when that does");
+                }
+                self.patch(
+                    id,
+                    ItemPatch {
+                        deleted: Some(true),
+                        ..Default::default()
+                    },
+                )?;
+                println!("#{id} deleted (undo: brd restore {id})");
+            }
+            Cmd::Restore { id } => {
+                self.patch(
+                    id,
+                    ItemPatch {
+                        deleted: Some(false),
+                        ..Default::default()
+                    },
+                )?;
+                println!("#{id} restored");
+            }
+            Cmd::Set {
+                reference,
+                field,
+                value,
+            } => self.set(&reference, &field, &value)?,
+            Cmd::Comment { reference, text } => {
+                self.write(self.item(&reference)?, Write::Comment(text))?;
+            }
+            Cmd::Ticket { reference, epic } => {
+                let id = self.item(&reference)?;
+                let op = server::new_ticket(&mut self.s(), id, epic)?;
+                self.send(op.into_iter().collect())?;
+            }
+            Cmd::Diff { reference } => {
+                let id = self.item(&reference)?;
+                let d = self.s().detail(id)?;
+                out.diff(&d);
+            }
+            Cmd::Push {
+                references,
+                description,
+                force,
+                dry_run,
+            } => self.push(&references, PushRequest { description, force }, dry_run)?,
+            Cmd::Drift => {
+                let slug = self.slug()?;
+                let mut n = 0;
+                for r in self.s().view(&slug, true)?.rows {
+                    for d in &r.drift {
+                        n += 1;
+                        let how = if d.fix.is_some() { "  (brd push)" } else { "" };
+                        println!(
+                            "{}: {} is {}, not {}{how}",
+                            r.name(),
+                            d.field,
+                            d.have,
+                            d.want
+                        );
                     }
-                    c
-                })
-                .collect();
-            let b = s.patch_board(
-                &slug,
-                BoardPatch {
-                    columns: Some(columns),
-                    ..Default::default()
-                },
-            )?;
-            println!("Board {} is at rev {}", b.slug, b.rev);
+                }
+                if n > 0 {
+                    std::process::exit(1);
+                }
+            }
+            Cmd::Sync => {
+                let slug = self.slug()?;
+                ops::settle_lost(&self.store)?;
+                sync::run(&self.store, &slug)?;
+                let v = self.s().view(&slug, false)?;
+                let mut failed = false;
+                for s in &v.sync {
+                    match &s.error {
+                        Some(e) => {
+                            failed = true;
+                            eprintln!("{}: {e}", s.source);
+                        }
+                        None => println!("{}: read", s.source),
+                    }
+                }
+                let you = v
+                    .rows
+                    .iter()
+                    .filter(|r| r.turn() == Turn::You && !r.quiet)
+                    .count();
+                println!("{} open, {you} on you", v.rows.len());
+                if failed {
+                    bail!("some sources couldn't be read; their last state stands");
+                }
+            }
+            Cmd::Channel { id: Some(id), name } => {
+                let name = name.unwrap_or_default();
+                self.s().set_slack_channel(&id, &name)?;
+                match name.trim().trim_start_matches('#').trim() {
+                    "" => println!("Forgot the name of {}", id.trim()),
+                    n => println!("{} is #{n}", id.trim()),
+                }
+            }
+            Cmd::Channel { id: None, .. } => {
+                for c in self.s().slack_channels()? {
+                    let name = (c.name).map_or_else(|| out.dim("(unnamed)"), |n| format!("#{n}"));
+                    let links = out.dim(&format!("({} links)", c.links));
+                    println!("{:<12} {name}  {links}", c.channel);
+                }
+            }
+            Cmd::Board(cmd) => self.board_cmd(cmd)?,
         }
-        BoardCmd::Rename { slug, name } => {
-            let b = s.patch_board(
-                &slug,
-                BoardPatch {
+        Ok(())
+    }
+
+    /// A bare ticket key or `repo#n` as the URL it stands for on this board.
+    fn as_url(&self, s: &str) -> Result<String> {
+        let slug = self.slug()?;
+        let sources = self.s().board(&slug)?.sources;
+        if is_ticket_key(s) {
+            let site = sources
+                .jira
+                .context("the board has no Jira source; give the URL")?
+                .site;
+            return Ok(format!("https://{site}/browse/{s}"));
+        }
+        if let (Some((repo, n)), Some(g)) = (s.split_once('#'), &sources.github)
+            && !repo.contains(['/', ':'])
+            && n.parse::<u64>().is_ok()
+        {
+            return Ok(format!("{}/{s}", g.org));
+        }
+        Ok(sentry::upgrade(s))
+    }
+
+    fn close(&self, reference: &str, outcome: &str, to: Option<String>) -> Result<()> {
+        let id = self.item(reference)?;
+        let outcome = Outcome::parse(outcome).with_context(|| {
+            let all: Vec<&str> = Outcome::ALL.iter().map(|o| o.key()).collect();
+            format!("'{outcome}' is not one of {}", all.join(", "))
+        })?;
+        let row = self.s().row(id)?;
+        if row.key.is_some() {
+            bail!(
+                "{} closes with its ticket: brd set {} status {}",
+                row.name(),
+                row.name(),
+                if outcome == Outcome::WontDo {
+                    "wont"
+                } else {
+                    "done"
+                }
+            );
+        }
+        let mut who = None;
+        match (outcome, to) {
+            (Outcome::HandedOff, to) => who = to,
+            (_, Some(t)) => {
+                let url = self.as_url(&t)?;
+                if !row
+                    .links
+                    .iter()
+                    .any(|l| l.url == url || l.short_text() == t)
+                {
+                    self.s().add_link(id, &url, None)?;
+                }
+            }
+            _ => {}
+        }
+        let closed = Some(Some(Closed {
+            outcome,
+            to: who,
+            at: None,
+        }));
+        self.patch(
+            id,
+            ItemPatch {
+                closed,
+                ..Default::default()
+            },
+        )?;
+        println!("#{id} closed: {}", outcome.name().to_lowercase());
+        Ok(())
+    }
+
+    fn set(&self, reference: &str, field: &str, value: &str) -> Result<()> {
+        let id = self.item(reference)?;
+        match field {
+            "status" => {
+                let phase = Phase::parse(value).with_context(|| {
+                    format!("'{value}' is not one of todo, progress, review, done, wont")
+                })?;
+                self.write(id, Write::Status(phase))
+            }
+            "priority" => {
+                let p = Priority::parse(value).with_context(|| {
+                    format!("'{value}' is not one of highest, high, medium, low, lowest")
+                })?;
+                let (op, in_doc) = server::set_priority(&mut self.s(), id, p)?;
+                if in_doc {
+                    println!(
+                        "{}: priority written to the doc (not committed)",
+                        self.name(id)?
+                    );
+                }
+                self.send(op.into_iter().collect())
+            }
+            "assignee" => {
+                let who = self.person(id, value)?;
+                self.write(id, Write::Assignee(who))
+            }
+            _ => bail!("'{field}' is not one of status, priority, assignee"),
+        }
+    }
+
+    fn person(&self, id: i64, name: &str) -> Result<Option<Person>> {
+        if name.eq_ignore_ascii_case("none") {
+            return Ok(None);
+        }
+        if name.eq_ignore_ascii_case("me") {
+            let me = self.s().me()?.jira;
+            return Ok(Some(
+                me.context("run `brd sync` first: Jira hasn't said who you are")?,
+            ));
+        }
+        let board = {
+            let s = self.s();
+            s.board_of(&s.item(id)?)?
+        };
+        let j = board.sources.jira.context("the board has no Jira source")?;
+        let project = j
+            .project
+            .context("the board's Jira source names no project")?;
+        let found = (Jira::new(&j.site).and_then(|api| api.people(&project, name)))
+            .map_err(anyhow::Error::msg)?;
+        match found.as_slice() {
+            [one] => Ok(Some(one.clone())),
+            [] => bail!("nobody assignable matches '{name}'"),
+            many => {
+                if let Some(p) = many.iter().find(|p| p.name.eq_ignore_ascii_case(name)) {
+                    return Ok(Some(p.clone()));
+                }
+                let names: Vec<&str> = many.iter().map(|p| p.name.as_str()).collect();
+                bail!("'{name}' could be {}", names.join(", "))
+            }
+        }
+    }
+
+    fn push(&self, references: &[String], req: PushRequest, dry_run: bool) -> Result<()> {
+        let ids: Vec<i64> = if references.is_empty() {
+            if req.description {
+                bail!("name the items whose description to write");
+            }
+            let slug = self.slug()?;
+            (self.s().view(&slug, true)?.rows.iter())
+                .filter(|r| r.drift.iter().any(|d| d.fix.is_some()))
+                .map(|r| r.id)
+                .collect()
+        } else {
+            (references.iter().map(|r| self.item(r))).collect::<Result<_>>()?
+        };
+        if dry_run {
+            for id in ids {
+                let d = self.s().detail(id)?;
+                self.out.diff(&d);
+            }
+            return Ok(());
+        }
+        let mut queued = vec![];
+        for id in ids {
+            queued.extend(server::push(&mut self.s(), id, &req)?);
+        }
+        if queued.is_empty() {
+            println!("nothing to write");
+        }
+        self.send(queued)
+    }
+
+    fn brief(&self) -> Result<()> {
+        let slug = self.slug()?;
+        let here = branch().and_then(|b| self.s().find(None, &b).ok()?.first().copied());
+        let mine = self.s().session_claims(&self.session)?;
+        let view = self.s().view(&slug, false)?;
+        println!("# brd: {}", view.board.name);
+        for (label, ids) in [
+            ("This branch's item", here.into_iter().collect::<Vec<_>>()),
+            ("Claimed by this session", mine),
+        ] {
+            for id in ids {
+                let d = self.s().detail(id)?;
+                println!("\n## {label}");
+                self.out.item(&d);
+            }
+        }
+        let on = |t| -> Vec<&Row> {
+            (view.rows.iter())
+                .filter(|r| r.turn() == t && !r.quiet)
+                .collect()
+        };
+        println!("\n## Open");
+        let mut rows = on(Turn::You);
+        rows.extend(on(Turn::Agents));
+        self.out.list(&rows, false);
+        let (others, queue) = (on(Turn::Others).len(), on(Turn::Queue).len());
+        println!("{others} with others, {queue} queued (`brd ls`)");
+        println!(
+            "\n`brd claim <ref>` before working on an item; `brd ask` for a decision; `brd --help` for the rest."
+        );
+        Ok(())
+    }
+
+    fn board_cmd(&self, cmd: BoardCmd) -> Result<()> {
+        match cmd {
+            BoardCmd::New { slug, name } => {
+                let b = self.s().create_board(NewBoard { slug, name })?;
+                println!("Created board {}", b.slug);
+            }
+            BoardCmd::Ls { json } => {
+                let all = self.s().summaries()?;
+                if json {
+                    return print_json(&all);
+                }
+                for b in all {
+                    println!(
+                        "{:<20} {:>3} you {:>3} agents {:>3} others {:>3} queued  {}",
+                        b.board.slug, b.you, b.agents, b.others, b.queue, b.board.name
+                    );
+                }
+            }
+            BoardCmd::Sources { slug, set } => {
+                if set {
+                    let text = std::io::read_to_string(std::io::stdin())?;
+                    let mut new: Sources = serde_json::from_str(&text).context("sources")?;
+                    if let Some(d) = &mut new.docs {
+                        let root = std::fs::canonicalize(&d.root)
+                            .with_context(|| format!("docs root {}", d.root))?;
+                        d.root = root.to_string_lossy().into_owned();
+                        docs::read(&d.root).map_err(anyhow::Error::msg)?;
+                    }
+                    self.s().set_sources(&slug, new)?;
+                }
+                print_json(&self.s().board(&slug)?.sources)?;
+            }
+            BoardCmd::Rename { slug, name } => {
+                let p = BoardPatch {
                     name: Some(name),
                     ..Default::default()
-                },
-            )?;
-            println!("Board {} is now '{}'", b.slug, b.name);
-        }
-        BoardCmd::History { slug } => {
-            for e in s.board_history(&slug)? {
-                print_history_entry(out, &e);
+                };
+                let b = self.s().patch_board(&slug, p)?;
+                println!("Board {} is now '{}'", b.slug, b.name);
+            }
+            BoardCmd::Archive { slug } => {
+                let p = BoardPatch {
+                    archived: Some(true),
+                    ..Default::default()
+                };
+                self.s().patch_board(&slug, p)?;
+                println!("Board {slug} is archived");
             }
         }
+        Ok(())
     }
-    Ok(())
+}
+
+/// The checked-out branch, unless it is a default one.
+fn branch() -> Option<String> {
+    let out = Command::new("git")
+        .args(["branch", "--show-current"])
+        .output()
+        .ok()?;
+    let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!matches!(b.as_str(), "" | "master" | "main")).then_some(b)
 }
 
 /// `-b`/`$BRD_BOARD` > nearest `.brd` file > the only board.
@@ -507,26 +1046,6 @@ fn resolve_board(s: &Store, flag: Option<String>) -> Result<String> {
             )
         }
     }
-}
-
-fn edit_in_editor(text: &str, id: i64) -> Result<String> {
-    let path = std::env::temp_dir().join(format!("brd-{id}-{}.md", std::process::id()));
-    std::fs::write(&path, text)?;
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".into());
-    let status = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("sh")
-        .arg(&path)
-        .status()?;
-    let result = std::fs::read_to_string(&path);
-    let _ = std::fs::remove_file(&path);
-    if !status.success() {
-        bail!("editor exited with {status}");
-    }
-    Ok(result?)
 }
 
 fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
@@ -568,195 +1087,232 @@ impl Out {
             text.to_string()
         }
     }
-}
 
-pub fn link_summary(l: &Link) -> String {
-    let r = &l.reference;
-    let s = match l.kind.as_str() {
-        "slack" => {
-            let thread = if r.get("thread_ts").is_some() {
-                " (thread)"
-            } else {
-                ""
+    fn mv(&self, n: &Next) -> String {
+        let mut s = n.verb.words().to_string();
+        if let Some(t) = &n.target {
+            let t = match &n.url {
+                Some(u) => self.link(u, t),
+                None => t.clone(),
             };
-            match &l.channel_name {
-                Some(name) => format!("slack #{name}{thread}"),
-                None => format!(
-                    "slack {}#{}{thread}",
-                    str_field(r, "workspace"),
-                    str_field(r, "channel")
-                ),
+            s.push_str(&format!(" {t}"));
+        }
+        if n.count > 1 && n.verb != Verb::Sync {
+            s.push_str(&format!(" +{}", n.count - 1));
+        }
+        s
+    }
+
+    fn list(&self, rows: &[&Row], queue: bool) {
+        for t in [
+            Turn::You,
+            Turn::Agents,
+            Turn::Others,
+            Turn::Queue,
+            Turn::Closed,
+        ] {
+            let rows: Vec<&&Row> = rows.iter().filter(|r| r.turn() == t).collect();
+            if rows.is_empty() {
+                continue;
             }
-        }
-        "jira" => format!("jira {}", str_field(r, "key")),
-        "github_pr" => format!(
-            "pr {}/{}#{}",
-            str_field(r, "owner"),
-            str_field(r, "repo"),
-            pr_number(r)
-        ),
-        "sentry" => format!(
-            "sentry {} {} {}",
-            str_field(r, "org"),
-            str_field(r, "resource"),
-            str_field(r, "id")
-        ),
-        _ => l.url.clone(),
-    };
-    match &l.label {
-        Some(label) => format!("{s} \"{label}\""),
-        None => s,
-    }
-}
-
-fn print_board(out: &Out, data: &BoardWithItems, only_nonempty: bool) {
-    // (status key, heading, wip suffix): the board's columns, then any statuses left behind
-    // by removed columns (only deleted items can have one).
-    let mut groups: Vec<(&str, String, String)> = data
-        .board
-        .columns
-        .iter()
-        .map(|c| {
-            let wip = c.wip_limit.map(|w| format!("/{w}")).unwrap_or_default();
-            (c.key.as_str(), c.name.clone(), wip)
-        })
-        .collect();
-    for i in &data.items {
-        if !groups.iter().any(|(k, ..)| *k == i.status) {
-            let heading = format!("{} (removed column)", i.status);
-            groups.push((&i.status, heading, String::new()));
-        }
-    }
-    for (key, heading, wip) in groups {
-        let items: Vec<&Item> = data.items.iter().filter(|i| i.status == key).collect();
-        if only_nonempty && items.is_empty() {
-            continue;
-        }
-        println!("{}", out.bold(&format!("{heading} ({}{wip})", items.len())));
-        for i in items {
-            let links: String = i
-                .links
-                .iter()
-                .map(|l| format!("  {}", out.dim(&out.link(&l.url, &l.short_text()))))
-                .collect();
-            let deleted = if i.deleted {
-                out.dim(" (deleted)")
-            } else {
-                String::new()
-            };
-            println!("  #{:<4} {}{deleted}{links}", i.id, i.title);
-            if let Some(line) = i.note.lines().find(|l| !l.trim().is_empty()) {
-                println!("         {}", out.dim(line.trim()));
+            let head = format!("{} {}", t.words(), rows.len());
+            if t == Turn::Queue && !queue {
+                println!("{}", self.dim(&format!("{head} (brd ls turn:queue)")));
+                continue;
+            }
+            println!("{}", self.bold(&head));
+            for r in rows {
+                let name = r.name();
+                let pad = " ".repeat(9usize.saturating_sub(name.chars().count()));
+                let name = r
+                    .url
+                    .as_deref()
+                    .map_or(name.clone(), |u| self.link(u, &name));
+                let next = r.next.first().map(|n| self.mv(n)).unwrap_or_default();
+                let more = match r.next.len() {
+                    0 | 1 => String::new(),
+                    n => format!(" (+{} more)", n - 1),
+                };
+                let new = if r.unread { "*" } else { " " };
+                println!(
+                    " {new}{name}{pad} {}  {}",
+                    r.title,
+                    self.dim(&format!("{next}{more}"))
+                );
             }
         }
     }
-}
 
-fn print_item(out: &Out, s: &Store, item: &Item) -> Result<()> {
-    let board = s
-        .list_boards(true)?
-        .into_iter()
-        .find(|b| b.id == item.board_id)
-        .context("board missing")?;
-    let status = board
-        .columns
-        .iter()
-        .find(|c| c.key == item.status)
-        .map_or(item.status.as_str(), |c| c.name.as_str());
-    println!("{}", out.bold(&format!("#{} {}", item.id, item.title)));
-    println!(
-        "{}",
-        out.dim(&format!(
-            "{} · {status}{} · rev {} · updated {} by {}",
-            board.slug,
-            if item.deleted { " (deleted)" } else { "" },
-            item.rev,
-            item.updated_at,
-            item.updated_by
-        ))
-    );
-    if !item.note.trim().is_empty() {
-        println!("\n{}", out.bold("Note"));
-        for l in item.note.lines() {
-            println!("  {l}");
+    fn item(&self, d: &Detail) {
+        let r = &d.row;
+        println!("{}", self.bold(&format!("{} {}", r.name(), r.title)));
+        let mut facts = vec![format!("#{}", r.id), r.kind.clone()];
+        facts.extend(r.phase.map(|p| p.name().to_string()));
+        facts.extend(r.priority.map(|p| p.name().to_lowercase()));
+        facts.extend(r.assignee.as_ref().map(|a| a.name.clone()));
+        facts.extend(
+            r.parent
+                .as_ref()
+                .map(|p| format!("in {} {}", p.key, p.title)),
+        );
+        facts.extend(d.doc.as_ref().map(|d| d.path.clone()));
+        println!("{}", self.dim(&facts.join(" · ")));
+        for n in &r.next {
+            println!("  {:<7} {}", n.turn.words(), self.mv(n));
+        }
+        if let Some(c) = &r.claim {
+            let stale = if c.stale { ", stale" } else { "" };
+            println!("  claimed by {} in {}{stale}", c.actor, c.place);
+        }
+        for a in &r.asks {
+            println!("\nask {} from {}: {}", a.id, a.by, a.question);
+            for (i, o) in a.options.iter().enumerate() {
+                let d = if a.default.as_ref() == Some(o) {
+                    " (default)"
+                } else {
+                    ""
+                };
+                println!("  {}. {o}{d}", i + 1);
+            }
+            if let Some(x) = &a.answer {
+                println!("  answered: {x}");
+            }
+        }
+        if let Some(doc) = &d.doc {
+            for q in &doc.rulings {
+                println!("\nopen in the doc: {q}");
+            }
+        }
+        for o in &r.ops {
+            let why = o.error.as_deref().unwrap_or("on its way");
+            println!(
+                "\n{} → {}: {why} (op {})",
+                o.write.field(),
+                o.write.text(),
+                o.id
+            );
+        }
+        if !r.brief.is_empty() {
+            println!("\n{}", r.brief);
+        }
+        if let Some(c) = &r.closed {
+            let to =
+                c.to.as_deref()
+                    .map(|t| format!(" to {t}"))
+                    .unwrap_or_default();
+            println!("\nclosed: {}{to}", c.outcome.name().to_lowercase());
+        }
+        let live: Vec<&RowPr> = r.prs.iter().filter(|p| p.pr.state.live()).collect();
+        if !live.is_empty() {
+            println!();
+        }
+        for p in live {
+            let on = p
+                .stacked_on
+                .map(|n| format!(" on #{n}"))
+                .unwrap_or_default();
+            let next = p.next.map(Verb::words).unwrap_or_default();
+            println!(
+                "  {:<22} {next}{on}  {}",
+                self.link(&p.pr.url, &p.pr.id().short()),
+                self.dim(p.pr.bare_title())
+            );
+        }
+        let over = r.prs.iter().filter(|p| !p.pr.state.live()).count();
+        if over > 0 {
+            println!("  {}", self.dim(&format!("{over} PRs merged or closed")));
+        }
+        if !r.drift.is_empty() {
+            println!();
+        }
+        for x in &r.drift {
+            println!("  {}: {} → {}", x.field, x.have, x.want);
+        }
+        if !r.sentry.is_empty() || !r.seen.is_empty() || !r.links.is_empty() {
+            println!();
+        }
+        for s in &r.sentry {
+            let last = s.last_seen.get(..16).unwrap_or(&s.last_seen);
+            println!(
+                "  {} {} ({} events, last {last}Z)",
+                self.link(&s.url, &s.id),
+                s.title,
+                s.count
+            );
+        }
+        for o in &r.seen {
+            let at = o.at.as_deref().unwrap_or_default();
+            let place = o.place.as_deref().unwrap_or_default();
+            println!("  seen {} {place} {}", at.get(..16).unwrap_or(at), o.text);
+        }
+        for l in &r.links {
+            println!("  [{}] {}  {}", l.id, l.text(), self.dim(&l.url));
         }
     }
-    if !item.description.trim().is_empty() {
-        println!("\n{}", out.bold("Description"));
-        for l in item.description.lines() {
-            println!("  {l}");
+
+    fn activity(&self, a: &Activity) {
+        let at = a.at.get(..16).unwrap_or(&a.at).replace('T', " ");
+        let on = if a.on == "item" {
+            String::new()
+        } else {
+            format!("{} ", a.on)
+        };
+        let parts: Vec<String> = (a.changes.iter())
+            .map(|c| match (&c.from, &c.to) {
+                (Value::Null, to) => format!("{}: {}", c.field, short(to)),
+                (from, to) => format!("{}: {} → {}", c.field, short(from), short(to)),
+            })
+            .collect();
+        println!(
+            "{} {on}{}",
+            self.dim(&format!("{at} {:<8}", a.by)),
+            parts.join("; ")
+        );
+    }
+
+    fn diff(&self, d: &Detail) {
+        println!(
+            "{}",
+            self.bold(&format!("{} {}", d.row.name(), d.row.title))
+        );
+        for x in &d.row.drift {
+            println!("  {}: {} → {}", x.field, x.have, x.want);
+        }
+        if let Some(p) = &d.projection {
+            if derive::hash(&p.have) == derive::hash(&p.want) {
+                println!("  description: same as the doc");
+                return;
+            }
+            let whose = if p.edited {
+                "not written by brd"
+            } else {
+                "from the doc, out of date"
+            };
+            println!("  description in Jira ({whose}):");
+            for l in p.have.lines() {
+                println!("{}", self.style("31", &format!("  - {l}")));
+            }
+            println!("  description from the doc:");
+            for l in p.want.lines() {
+                println!("{}", self.style("32", &format!("  + {l}")));
+            }
         }
     }
-    if !item.links.is_empty() {
-        println!("\n{}", out.bold("Links"));
-        for l in &item.links {
-            println!("  [{}] {}  {}", l.id, link_summary(l), out.dim(&l.url));
-        }
-    }
-    Ok(())
 }
 
 fn short(v: &Value) -> String {
-    match v {
-        Value::Null => "∅".into(),
-        Value::String(s) if s.is_empty() => "''".into(),
-        Value::String(s) if s.len() <= 60 && !s.contains('\n') => format!("'{s}'"),
-        Value::String(s) => format!("({} chars)", s.chars().count()),
-        Value::Array(a) => {
-            let keys: Vec<&str> = a.iter().map(|c| str_field(c, "key")).collect();
-            format!("[{}]", keys.join(","))
-        }
-        other => other.to_string(),
-    }
-}
-
-fn print_history_entry(out: &Out, e: &HistoryEntry) {
-    let head = |at: &str, actor: &str| out.dim(&format!("{} {actor:<12}", &at[..at.len().min(19)]));
-    match e {
-        HistoryEntry::Item {
-            at,
-            actor,
-            rev,
-            changes,
-            ..
-        }
-        | HistoryEntry::Board {
-            at,
-            actor,
-            rev,
-            changes,
-            ..
-        } => {
-            let parts: Vec<String> = changes
-                .iter()
-                .map(|c| {
-                    if c.from.is_null() {
-                        format!("{}={}", c.field, short(&c.to))
-                    } else {
-                        format!("{}: {} → {}", c.field, short(&c.from), short(&c.to))
-                    }
-                })
-                .collect();
-            println!("{} rev {rev:<3} {}", head(at, actor), parts.join("; "));
-        }
-        HistoryEntry::Link {
-            at,
-            actor,
-            action,
-            link,
-            ..
-        } => {
-            let sign = match action {
-                LinkAction::Added => "+",
-                LinkAction::Removed => "-",
-                LinkAction::Updated => "~",
-            };
-            println!(
-                "{} {sign} link [{}] {}",
-                head(at, actor),
-                link.id,
-                link_summary(link)
-            );
-        }
+    let s = match v {
+        Value::Null => return "none".into(),
+        Value::String(s) => s.replace('\n', " "),
+        Value::Object(o) => (o.values())
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        v => v.to_string(),
+    };
+    if s.chars().count() > 80 {
+        s.chars().take(79).chain(['…']).collect()
+    } else {
+        s
     }
 }

@@ -1,12 +1,15 @@
-//! SQLite persistence. Append-only: every mutation inserts one `txns` row plus revision rows.
+//! SQLite persistence. Local records are append-only: every mutation inserts one `txns` row plus
+//! revision rows. What came from a source is a cache (see DESIGN.md "Storage").
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row as SqlRow, TransactionBehavior, params};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::links;
+use brd_model::derive::{Local, Me, World, hash, project};
 use brd_model::*;
 
 #[derive(Debug, thiserror::Error)]
@@ -23,8 +26,9 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-const SCHEMA_VERSION: i64 = 3;
-const RANK_EPSILON: f64 = 1e-9;
+const SCHEMA_VERSION: i64 = 4;
+/// Jira's search trails its own writes by up to this long.
+const INDEX_LAG_SECS: i64 = 60;
 
 pub struct Store {
     conn: Connection,
@@ -53,8 +57,49 @@ impl Tx<'_> {
     }
 }
 
-fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+pub fn now() -> String {
+    ago(0)
+}
+
+/// The time `secs` seconds ago.
+fn ago(secs: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::seconds(secs))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Changes by a person at the keyboard aren't news to them.
+const YOURS: &str =
+    "(actor = 'web' OR actor = 'cli' OR actor LIKE 'cli:%' OR actor IN ('migration', 'sync'))";
+
+pub fn is_you(actor: &str) -> bool {
+    actor == "web" || actor == "cli" || actor.starts_with("cli:")
+}
+
+/// Everything one pass over a board's sources brought back. A source that failed is `None` and
+/// changes nothing.
+#[derive(Default)]
+pub struct Fetched {
+    pub docs: Option<(String, Vec<Doc>)>,
+    /// The tickets that are the board's items.
+    pub tickets: Option<Vec<Ticket>>,
+    /// Tickets, PRs and Sentry issues that items refer to.
+    pub referred: Vec<Remote>,
+    pub signals: Vec<(String, Vec<Signal>)>,
+    pub me: Me,
+    /// `(source, error)` for every source that was asked.
+    pub states: Vec<(String, Option<String>)>,
+}
+
+/// What a pass has to look up beyond the board's own searches.
+#[derive(Debug, Default)]
+pub struct Wanted {
+    pub tickets: HashSet<String>,
+    pub prs: HashSet<PrId>,
+    /// `(id, api organisation, link URL)`
+    pub sentry: Vec<(String, String)>,
+    /// PRs already stored, by key: `(updated_at, still open)`.
+    pub known: HashMap<String, (String, bool)>,
+    pub me: Me,
 }
 
 impl Store {
@@ -63,15 +108,15 @@ impl Store {
             std::fs::create_dir_all(dir)
                 .map_err(|e| Error::BadRequest(format!("cannot create {}: {e}", dir.display())))?;
         }
-        Self::init(Connection::open(path)?, actor.into())
+        Self::init(Connection::open(path)?, actor.into(), Some(path))
     }
 
     #[cfg(test)]
     pub fn open_in_memory(actor: &str) -> Result<Self> {
-        Self::init(Connection::open_in_memory()?, actor.into())
+        Self::init(Connection::open_in_memory()?, actor.into(), None)
     }
 
-    fn init(conn: Connection, actor: String) -> Result<Self> {
+    fn init(mut conn: Connection, actor: String, path: Option<&Path>) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         // Switching to WAL needs an exclusive lock and doesn't go through the busy handler,
         // so concurrent first opens of a fresh DB can get SQLITE_BUSY here; retry.
@@ -85,16 +130,26 @@ impl Store {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        // Hold the write lock while checking and migrating, so a CLI command and the
-        // server opening a fresh DB at the same time don't both run the migration.
-        let mut conn = conn;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(Error::BadRequest(format!(
                 "database schema v{version} is newer than this brd (v{SCHEMA_VERSION})"
             )));
         }
+        if (1..3).contains(&version) {
+            return Err(Error::BadRequest(format!(
+                "database schema v{version} is too old: open it once with brd 0.1"
+            )));
+        }
+        if version == 3
+            && let Some(path) = path
+        {
+            back_up(&conn, path, version)?;
+        }
+        // Hold the write lock while checking again and migrating, so a CLI command and the
+        // server opening the same DB don't both run the migration.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         Tx {
             tx,
             actor: "migration",
@@ -104,23 +159,34 @@ impl Store {
         Ok(Self { conn, actor })
     }
 
+    /// One transaction, which also tells open pages that something changed.
     fn write<T>(&mut self, f: impl FnOnce(&mut Tx) -> Result<T>) -> Result<T> {
+        let actor = self.actor.clone();
+        self.write_as(&actor, f)
+    }
+
+    fn write_as<T>(&mut self, actor: &str, f: impl FnOnce(&mut Tx) -> Result<T>) -> Result<T> {
         let mut tx = Tx {
             tx: self
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?,
-            actor: &self.actor,
+            actor,
             txn_id: None,
         };
+        let before = tx.tx.total_changes();
         let out = f(&mut tx)?;
+        if tx.tx.total_changes() != before {
+            tx.tx.execute("UPDATE pulse SET n = n + 1", [])?;
+        }
         tx.tx.commit()?;
         Ok(out)
     }
 
-    pub fn max_txn(&self) -> Result<i64> {
+    /// Changes with every write, by any process.
+    pub fn pulse(&self) -> Result<i64> {
         Ok(self
             .conn
-            .query_row("SELECT COALESCE(MAX(id), 0) FROM txns", [], |r| r.get(0))?)
+            .query_row("SELECT n FROM pulse", [], |r| r.get(0))?)
     }
 
     // ---- boards ----
@@ -137,155 +203,75 @@ impl Store {
         find_board(&self.conn, slug)
     }
 
-    pub fn board_with_items(&self, slug: &str, include_deleted: bool) -> Result<BoardWithItems> {
-        let board = find_board(&self.conn, slug)?;
-        let items = board_items(&self.conn, board.id, include_deleted)?;
-        Ok(BoardWithItems { board, items })
-    }
-
     pub fn create_board(&mut self, new: NewBoard) -> Result<Board> {
         let slug = new.slug.trim().to_string();
         validate_slug(&slug)?;
-        let name = new
-            .name
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty());
-        let name = name.unwrap_or_else(|| slug.clone());
-        let columns = new.columns.unwrap_or_else(default_columns);
-        validate_columns(&columns)?;
+        let name = (new.name.map(|n| n.trim().to_string()))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| slug.clone());
         self.write(|tx| {
             ensure_slug_free(&tx.tx, &slug, None)?;
             let txn = tx.txn()?;
             tx.tx.execute("INSERT INTO boards DEFAULT VALUES", [])?;
-            let id = tx.tx.last_insert_rowid();
-            insert_board_rev(&tx.tx, id, 1, txn, &slug, &name, &columns, false)?;
-            board_by_id(&tx.tx, id)
+            let board = Board {
+                id: tx.tx.last_insert_rowid(),
+                rev: 1,
+                slug,
+                name,
+                sources: Sources::default(),
+                archived: false,
+                updated_at: String::new(),
+            };
+            insert_board_rev(&tx.tx, txn, &board)?;
+            board_by_id(&tx.tx, board.id)
         })
     }
 
     pub fn patch_board(&mut self, slug: &str, patch: BoardPatch) -> Result<Board> {
-        self.write(|tx| {
-            let cur = find_board(&tx.tx, slug)?;
-            check_rev("board", &cur.slug, cur.rev, patch.base_rev)?;
-            let new_slug = patch.slug.map(|s| s.trim().to_string()).unwrap_or(cur.slug.clone());
-            let name = patch.name.map(|n| n.trim().to_string()).unwrap_or(cur.name.clone());
-            let columns = patch.columns.unwrap_or(cur.columns.clone());
-            let archived = patch.archived.unwrap_or(cur.archived);
-            if name.is_empty() {
-                return Err(Error::BadRequest("board name cannot be empty".into()));
+        self.revise_board(slug, patch.base_rev, |b| {
+            if let Some(s) = patch.slug {
+                b.slug = s.trim().to_string();
             }
-            validate_slug(&new_slug)?;
-            validate_columns(&columns)?;
-            if new_slug != cur.slug {
-                ensure_slug_free(&tx.tx, &new_slug, Some(cur.id))?;
+            if let Some(n) = patch.name {
+                b.name = n.trim().to_string();
             }
-            let keys: HashSet<&str> = columns.iter().map(|c| c.key.as_str()).collect();
-            let removed: Vec<&str> = cur
-                .columns
-                .iter()
-                .map(|c| c.key.as_str())
-                .filter(|k| !keys.contains(k))
-                .collect();
-            for key in removed {
-                let n: i64 = tx.tx.query_row(
-                    "SELECT COUNT(*) FROM item_current WHERE board_id = ?1 AND status = ?2 AND deleted = 0",
-                    params![cur.id, key],
-                    |r| r.get(0),
-                )?;
-                if n > 0 {
-                    return Err(Error::Conflict(format!(
-                        "column '{key}' still has {n} item(s); move or archive them first"
-                    )));
-                }
+            if let Some(a) = patch.archived {
+                b.archived = a;
             }
-            if new_slug == cur.slug
-                && name == cur.name
-                && columns == cur.columns
-                && archived == cur.archived
-            {
-                return Ok(cur);
-            }
-            let txn = tx.txn()?;
-            insert_board_rev(
-                &tx.tx,
-                cur.id,
-                cur.rev + 1,
-                txn,
-                &new_slug,
-                &name,
-                &columns,
-                archived,
-            )?;
-            board_by_id(&tx.tx, cur.id)
         })
     }
 
-    pub fn board_history(&self, slug: &str) -> Result<Vec<HistoryEntry>> {
-        let board = find_board(&self.conn, slug)?;
-        let mut stmt = self.conn.prepare(
-            "SELECT r.rev, r.txn_id, t.at, t.actor, r.slug, r.name, r.columns, r.archived
-             FROM board_revs r JOIN txns t ON t.id = r.txn_id
-             WHERE r.board_id = ?1 ORDER BY r.rev",
-        )?;
-        let rows = stmt.query_map([board.id], |r| {
-            let columns: String = r.get(6)?;
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                json!({
-                    "slug": r.get::<_, String>(4)?,
-                    "name": r.get::<_, String>(5)?,
-                    "columns": serde_json::from_str::<Value>(&columns).unwrap_or(Value::Null),
-                    "archived": r.get::<_, bool>(7)?,
-                }),
-            ))
-        })?;
-        let mut out = Vec::new();
-        let mut prev: Option<Value> = None;
-        for row in rows {
-            let (rev, txn_id, at, actor, snap) = row?;
-            let changes = diff(
-                prev.as_ref(),
-                &snap,
-                &["slug", "name", "columns", "archived"],
-            );
-            prev = Some(snap);
-            if !changes.is_empty() {
-                out.push(HistoryEntry::Board {
-                    txn_id,
-                    at,
-                    actor,
-                    rev,
-                    changes,
-                });
-            }
-        }
-        Ok(out)
+    /// Not part of `BoardPatch`: an exec source is a command, so only the CLI sets sources.
+    pub fn set_sources(&mut self, slug: &str, sources: Sources) -> Result<Board> {
+        self.revise_board(slug, None, |b| b.sources = sources)
     }
 
-    pub fn board_activity(&self, slug: &str, limit: usize) -> Result<Vec<ActivityEntry>> {
-        let board = find_board(&self.conn, slug)?;
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, title FROM item_current WHERE board_id = ?1")?;
-        let items: Vec<(i64, String)> = stmt
-            .query_map([board.id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut out = Vec::new();
-        for (item_id, item_title) in items {
-            for entry in item_history(&self.conn, item_id)? {
-                out.push(ActivityEntry {
-                    entry,
-                    item_id,
-                    item_title: item_title.clone(),
-                });
+    fn revise_board(
+        &mut self,
+        slug: &str,
+        base_rev: Option<i64>,
+        edit: impl FnOnce(&mut Board),
+    ) -> Result<Board> {
+        self.write(|tx| {
+            let cur = find_board(&tx.tx, slug)?;
+            check_rev("board", &cur.slug, cur.rev, base_rev)?;
+            let mut next = cur.clone();
+            edit(&mut next);
+            if next == cur {
+                return Ok(cur);
             }
-        }
-        out.sort_by_key(|e| std::cmp::Reverse(e.entry.txn_id()));
-        out.truncate(limit);
-        Ok(out)
+            if next.name.is_empty() {
+                return Err(Error::BadRequest("board name cannot be empty".into()));
+            }
+            validate_slug(&next.slug)?;
+            if next.slug != cur.slug {
+                ensure_slug_free(&tx.tx, &next.slug, Some(cur.id))?;
+            }
+            next.rev += 1;
+            let txn = tx.txn()?;
+            insert_board_rev(&tx.tx, txn, &next)?;
+            board_by_id(&tx.tx, cur.id)
+        })
     }
 
     // ---- items ----
@@ -294,41 +280,25 @@ impl Store {
         item_by_id(&self.conn, id)
     }
 
+    pub fn board_of(&self, item: &Item) -> Result<Board> {
+        board_by_id(&self.conn, item.board_id)
+    }
+
     pub fn create_item(&mut self, board_slug: &str, new: NewItem) -> Result<Item> {
         self.write(|tx| {
             let board = find_board(&tx.tx, board_slug)?;
             if board.archived {
-                return Err(Error::BadRequest(format!("board '{}' is archived", board.slug)));
+                return Err(Error::BadRequest(format!(
+                    "board '{}' is archived",
+                    board.slug
+                )));
             }
-            let title = new.title.trim().to_string();
-            if title.is_empty() {
-                return Err(Error::BadRequest("title cannot be empty".into()));
-            }
-            let status = match new.status {
-                Some(s) => resolve_status(&board, &s)?,
-                None => (board.columns.iter().find(|c| !c.hidden))
-                    .unwrap_or(&board.columns[0])
-                    .key
-                    .clone(),
-            };
-            let rank: f64 = tx.tx.query_row(
-                "SELECT COALESCE(MAX(rank), 0) + 1 FROM item_current WHERE board_id = ?1 AND status = ?2",
-                params![board.id, status],
-                |r| r.get(0),
-            )?;
-            let txn = tx.txn()?;
-            tx.tx
-                .execute("INSERT INTO items (board_id) VALUES (?1)", [board.id])?;
-            let id = tx.tx.last_insert_rowid();
             let state = ItemState {
-                title,
-                description: new.description.unwrap_or_default(),
-                status,
-                note: new.note.unwrap_or_default(),
-                rank,
-                deleted: false,
+                title: one_line("title", &new.title)?,
+                brief: check_brief(new.brief.as_deref().unwrap_or(""), "")?,
+                ..Default::default()
             };
-            insert_item_rev(&tx.tx, id, 1, txn, &state)?;
+            let id = insert_item(tx, board.id, &state)?;
             for url in &new.links {
                 add_link(tx, id, url, None)?;
             }
@@ -340,45 +310,29 @@ impl Store {
         self.write(|tx| {
             let cur = item_by_id(&tx.tx, id)?;
             check_rev("item", &format!("#{id}"), cur.rev, patch.base_rev)?;
-            let board = board_by_id(&tx.tx, cur.board_id)?;
             let mut next = ItemState::of(&cur);
             if let Some(t) = patch.title {
-                next.title = t.trim().to_string();
-                if next.title.is_empty() {
-                    return Err(Error::BadRequest("title cannot be empty".into()));
+                next.title = one_line("title", &t)?;
+            }
+            if let Some(b) = patch.brief {
+                next.brief = check_brief(&b, &cur.brief)?;
+            }
+            if let Some(w) = patch.waiting {
+                next.waiting = w.map(check_waiting).transpose()?;
+            }
+            if let Some(c) = patch.closed {
+                next.closed = c.map(|c| check_closed(c, &cur)).transpose()?;
+                if next.closed.is_some() {
+                    next.waiting = None;
+                    tx.tx
+                        .execute("DELETE FROM claims WHERE item_id = ?1", [id])?;
                 }
-            }
-            if let Some(d) = patch.description {
-                next.description = d;
-            }
-            if let Some(n) = patch.note {
-                next.note = n;
             }
             if let Some(d) = patch.deleted {
                 next.deleted = d;
             }
-            if let Some(mv) = patch.mv {
-                next.status = resolve_status(&board, &mv.status)?;
-                next.rank = place(tx, &cur, &next.status, mv.before_id)?;
-            }
-            if !next.deleted && !board.columns.iter().any(|c| c.key == next.status) {
-                return Err(Error::Conflict(format!(
-                    "column '{}' no longer exists on board '{}'; move the item to another column",
-                    next.status, board.slug
-                )));
-            }
-            if next == ItemState::of(&cur) {
-                return Ok(cur);
-            }
-            let txn = tx.txn()?;
-            insert_item_rev(&tx.tx, id, cur.rev + 1, txn, &next)?;
-            item_by_id(&tx.tx, id)
+            revise_item(tx, &cur, &next)
         })
-    }
-
-    pub fn item_history(&self, id: i64) -> Result<Vec<HistoryEntry>> {
-        item_by_id(&self.conn, id)?;
-        item_history(&self.conn, id)
     }
 
     // ---- links ----
@@ -387,35 +341,6 @@ impl Store {
         self.write(|tx| {
             item_by_id(&tx.tx, item_id)?;
             add_link(tx, item_id, url, label)
-        })
-    }
-
-    pub fn patch_link(&mut self, id: i64, patch: LinkPatch) -> Result<Link> {
-        self.write(|tx| {
-            let (cur, removed) = link_by_id(&tx.tx, id)?;
-            if removed {
-                return Err(Error::Conflict(format!("link {id} was removed")));
-            }
-            check_rev("link", &id.to_string(), cur.rev, patch.base_rev)?;
-            let label = clean_label(patch.label);
-            if label == cur.label {
-                return Ok(cur);
-            }
-            let txn = tx.txn()?;
-            tx.tx.execute(
-                "INSERT INTO link_revs (link_id, rev, txn_id, kind, ref, url, label, removed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
-                params![
-                    id,
-                    cur.rev + 1,
-                    txn,
-                    cur.kind,
-                    cur.reference.to_string(),
-                    cur.url,
-                    label
-                ],
-            )?;
-            Ok(link_by_id(&tx.tx, id)?.0)
         })
     }
 
@@ -442,9 +367,7 @@ impl Store {
             Ok(link_by_id(&tx.tx, id)?.0)
         })
     }
-}
 
-impl Store {
     /// Slack channels that are named or linked from a live link, with live link counts.
     pub fn slack_channels(&self) -> Result<Vec<SlackChannel>> {
         let mut stmt = self.conn.prepare(
@@ -481,106 +404,1001 @@ impl Store {
                 "channel name has control characters".into(),
             ));
         }
-        if name.is_empty() {
-            self.conn
-                .execute("DELETE FROM slack_channels WHERE channel = ?1", [channel])?;
-        } else {
-            self.conn.execute(
-                "INSERT INTO slack_channels (channel, name) VALUES (?1, ?2)
-                 ON CONFLICT (channel) DO UPDATE SET name = excluded.name",
-                [channel, name],
-            )?;
-        }
-        Ok(())
+        self.write(|tx| {
+            if name.is_empty() {
+                tx.tx
+                    .execute("DELETE FROM slack_channels WHERE channel = ?1", [channel])?;
+            } else {
+                tx.tx.execute(
+                    "INSERT INTO slack_channels (channel, name) VALUES (?1, ?2)
+                     ON CONFLICT (channel) DO UPDATE SET name = excluded.name",
+                    [channel, name],
+                )?;
+            }
+            Ok(())
+        })
     }
+
+    // ---- coordination ----
+
+    /// Put `session` on an item. Fails while another session's claim is live, unless `take`.
+    pub fn claim(&mut self, item_id: i64, session: &str, place: &str, take: bool) -> Result<Claim> {
+        self.write(|tx| {
+            item_by_id(&tx.tx, item_id)?;
+            if let Some(c) = claims(&tx.tx)?.remove(&item_id)
+                && c.session != session
+                && !c.stale
+                && !take
+            {
+                return Err(Error::Conflict(format!(
+                    "#{item_id} is claimed by {} in {} (active {}); --take takes it over",
+                    c.actor, c.place, c.beat
+                )));
+            }
+            let at = now();
+            tx.tx.execute(
+                "INSERT INTO claims (item_id, actor, session, place, at, beat)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+                 ON CONFLICT (item_id) DO UPDATE SET
+                   at = CASE WHEN session = excluded.session THEN at ELSE excluded.at END,
+                   actor = excluded.actor, session = excluded.session,
+                   place = excluded.place, beat = excluded.beat",
+                params![item_id, tx.actor, session, place, at],
+            )?;
+            Ok(claims(&tx.tx)?.remove(&item_id).expect("just claimed"))
+        })
+    }
+
+    pub fn release(&mut self, item_id: i64) -> Result<()> {
+        self.write(|tx| {
+            tx.tx
+                .execute("DELETE FROM claims WHERE item_id = ?1", [item_id])?;
+            Ok(())
+        })
+    }
+
+    /// Renew the session's claims: it is still there.
+    pub fn beat(&mut self, session: &str) -> Result<()> {
+        // At most once a minute, so a busy agent doesn't make every open page refetch.
+        self.write(|tx| {
+            tx.tx.execute(
+                "UPDATE claims SET beat = ?2 WHERE session = ?1 AND beat < ?3",
+                params![session, now(), ago(60)],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn session_claims(&self, session: &str) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT item_id FROM claims WHERE session = ?1 ORDER BY at")?;
+        let rows = stmt.query_map([session], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Acknowledge an item, or with `None` forget that you did. Returns the previous mark, for undo.
+    pub fn mark(&mut self, item_id: i64, at: Option<&str>) -> Result<Option<String>> {
+        self.write(|tx| {
+            item_by_id(&tx.tx, item_id)?;
+            let prior = marks(&tx.tx)?.remove(&item_id);
+            match at {
+                Some(at) => tx.tx.execute(
+                    "INSERT INTO marks (item_id, at) VALUES (?1, ?2)
+                     ON CONFLICT (item_id) DO UPDATE SET at = excluded.at",
+                    params![item_id, at],
+                )?,
+                None => tx
+                    .tx
+                    .execute("DELETE FROM marks WHERE item_id = ?1", [item_id])?,
+            };
+            Ok(prior)
+        })
+    }
+
+    pub fn add_occurrence(&mut self, item_id: i64, o: Occurrence) -> Result<()> {
+        let o = Occurrence {
+            at: Some(o.at.filter(|a| !a.is_empty()).unwrap_or_else(now)),
+            place: o.place.filter(|p| !p.trim().is_empty()),
+            text: short("occurrence", &o.text)?,
+        };
+        self.write(|tx| {
+            item_by_id(&tx.tx, item_id)?;
+            add_entry(tx, item_id, "seen", None, &json!(o))?;
+            Ok(())
+        })
+    }
+
+    pub fn ask(&mut self, item_id: i64, a: NewAsk) -> Result<Ask> {
+        let question = short("question", &a.question)?;
+        if question.is_empty() {
+            return Err(Error::BadRequest("the question is empty".into()));
+        }
+        if a.options.len() > 9 {
+            return Err(Error::BadRequest("at most 9 options".into()));
+        }
+        let options = (a.options.iter())
+            .map(|o| short("option", o))
+            .collect::<Result<Vec<_>>>()?;
+        let default = a.default.map(|d| pick(&options, &d));
+        self.write(|tx| {
+            item_by_id(&tx.tx, item_id)?;
+            let body = json!({"question": question, "options": options, "default": default});
+            let id = add_entry(tx, item_id, "ask", None, &body)?;
+            ask_by_id(&tx.tx, id)
+        })
+    }
+
+    pub fn ask_by_id(&self, id: i64) -> Result<Ask> {
+        ask_by_id(&self.conn, id)
+    }
+
+    /// Answer with an option's number, or in words.
+    pub fn answer(&mut self, ask_id: i64, text: &str) -> Result<Ask> {
+        self.write(|tx| {
+            let ask = ask_by_id(&tx.tx, ask_id)?;
+            if let Some(a) = &ask.answer {
+                return Err(Error::Conflict(format!(
+                    "ask {ask_id} was already answered: {a}"
+                )));
+            }
+            let answer = pick(&ask.options, &short("answer", text)?);
+            if answer.is_empty() {
+                return Err(Error::BadRequest("the answer is empty".into()));
+            }
+            add_entry(
+                tx,
+                ask.item_id,
+                "answer",
+                Some(ask_id),
+                &json!({"answer": answer}),
+            )?;
+            ask_by_id(&tx.tx, ask_id)
+        })
+    }
+
+    // ---- writes to a source ----
+
+    /// Queue a write to the item's ticket. A queued write to the same field is replaced; one that
+    /// changes nothing is not queued.
+    pub fn enqueue(&mut self, item_id: i64, write: Write) -> Result<Option<Op>> {
+        if let Write::Comment(t) = &write
+            && t.trim().is_empty()
+        {
+            return Err(Error::BadRequest("the comment is empty".into()));
+        }
+        self.write(|tx| {
+            let item = item_by_id(&tx.tx, item_id)?;
+            let creates = matches!(write, Write::Create(_));
+            let ticket: Option<Ticket> = match &item.ticket {
+                Some(_) if creates => {
+                    return Err(Error::Conflict(format!("#{item_id} already has a ticket")));
+                }
+                Some(k) => match remote(&tx.tx, &ticket_key(k))? {
+                    Some(Remote::Ticket(t)) => Some(t),
+                    _ => None,
+                },
+                None if creates => None,
+                None => {
+                    return Err(Error::BadRequest(format!(
+                        "#{item_id} has no ticket to write to"
+                    )));
+                }
+            };
+            let live = ops_where(
+                &tx.tx,
+                "item_id = ?1 AND state IN ('queued', 'sending', 'failed')",
+                item_id,
+            )?;
+            let same = |o: &&Op| o.write.field() == write.field();
+            if creates && live.iter().any(|o| same(&o) && o.state != OpState::Failed) {
+                return Err(Error::Conflict(
+                    "its ticket is already being created".into(),
+                ));
+            }
+            let adds = matches!(write, Write::Comment(_));
+            if !adds {
+                for o in live.iter().filter(same) {
+                    if matches!(o.state, OpState::Queued | OpState::Failed) {
+                        set_op(&tx.tx, o.id, OpState::Dropped, None)?;
+                    }
+                }
+            }
+            // A write still on its way is what this one starts from.
+            let sending = (live.iter().rev())
+                .find(|o| same(o) && o.state == OpState::Sending)
+                .map(|o| o.write.clone());
+            let prior = sending.or_else(|| ticket.as_ref().and_then(|t| write.current(t)));
+            if !adds && prior.as_ref() == Some(&write) {
+                return Ok(None);
+            }
+            tx.tx.execute(
+                "INSERT INTO ops (item_id, actor, at, write, prior, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'queued')",
+                params![
+                    item_id,
+                    tx.actor,
+                    now(),
+                    json!(write).to_string(),
+                    prior.map(|p| json!(p).to_string())
+                ],
+            )?;
+            let id = tx.tx.last_insert_rowid();
+            Ok(Some(op_by_id(&tx.tx, id)?))
+        })
+    }
+
+    pub fn op(&self, id: i64) -> Result<Op> {
+        op_by_id(&self.conn, id)
+    }
+
+    /// Take the oldest queued op whose ticket has nothing on its way, marking it sending.
+    pub fn next_op(&mut self) -> Result<Option<Op>> {
+        self.write(|tx| {
+            let id: Option<i64> = tx
+                .tx
+                .query_row(
+                    "SELECT id FROM ops o WHERE state = 'queued' AND NOT EXISTS
+                       (SELECT 1 FROM ops s WHERE s.item_id = o.item_id AND s.state = 'sending')
+                     ORDER BY id LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(id) = id else { return Ok(None) };
+            tx.tx.execute(
+                "UPDATE ops SET state = 'sending', at = ?2 WHERE id = ?1",
+                params![id, now()],
+            )?;
+            Ok(Some(op_by_id(&tx.tx, id)?))
+        })
+    }
+
+    /// Ops whose sender stopped before hearing back.
+    pub fn lost_ops(&self, secs: i64) -> Result<Vec<Op>> {
+        let cutoff = ago(secs);
+        let ops = ops_where(&self.conn, "state = 'sending' AND ?1 > 0", 1)?;
+        Ok(ops.into_iter().filter(|o| o.at < cutoff).collect())
+    }
+
+    /// Record how an op ended. A confirmed one updates the cached
+    /// ticket, which is news to you only when an agent made it.
+    pub fn finish_op(
+        &mut self,
+        op: &Op,
+        result: std::result::Result<OpDone, String>,
+    ) -> Result<()> {
+        let news = !is_you(&op.actor);
+        self.write_as(&op.actor, |tx| {
+            let done = match result {
+                Err(e) => return set_op(&tx.tx, op.id, OpState::Failed, Some(&e)),
+                Ok(d) => d,
+            };
+            set_op(&tx.tx, op.id, OpState::Done, None)?;
+            let item = item_by_id(&tx.tx, op.item_id)?;
+            match done {
+                OpDone::Created(t) => {
+                    let board = board_by_id(&tx.tx, item.board_id)?;
+                    save_remote(&tx.tx, &Remote::Ticket(t.clone()), news)?;
+                    if board.sources.synced() {
+                        let next = ItemState {
+                            ticket: Some(t.key.clone()),
+                            ..ItemState::of(&item)
+                        };
+                        revise_item(tx, &item, &next)?;
+                    } else if !item.links.iter().any(|l| l.url == t.url) {
+                        add_link(tx, item.id, &t.url, None)?;
+                    }
+                }
+                OpDone::Wrote(t) => {
+                    if let Write::Description(want) = &op.write {
+                        tx.tx.execute(
+                            "INSERT INTO pushes (item_id, wanted, left) VALUES (?1, ?2, ?3)
+                             ON CONFLICT (item_id) DO UPDATE SET
+                               wanted = excluded.wanted, left = excluded.left",
+                            params![item.id, hash(want), hash(&t.description)],
+                        )?;
+                    }
+                    save_remote(&tx.tx, &Remote::Ticket(t), news)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn retry_op(&mut self, id: i64) -> Result<Op> {
+        self.write(|tx| {
+            let op = op_by_id(&tx.tx, id)?;
+            if op.state != OpState::Failed {
+                return Err(Error::Conflict(format!("op {id} hasn't failed")));
+            }
+            // Start from what the ticket holds now: the failure showed you that.
+            let item = item_by_id(&tx.tx, op.item_id)?;
+            if let Some(Remote::Ticket(t)) = item
+                .ticket
+                .as_deref()
+                .map(|k| remote(&tx.tx, &ticket_key(k)))
+                .transpose()?
+                .flatten()
+            {
+                tx.tx.execute(
+                    "UPDATE ops SET prior = ?2 WHERE id = ?1",
+                    params![id, op.write.current(&t).map(|p| json!(p).to_string())],
+                )?;
+            }
+            set_op(&tx.tx, id, OpState::Queued, None)?;
+            op_by_id(&tx.tx, id)
+        })
+    }
+
+    pub fn drop_op(&mut self, id: i64) -> Result<()> {
+        self.write(|tx| {
+            let op = op_by_id(&tx.tx, id)?;
+            if !matches!(op.state, OpState::Failed | OpState::Queued) {
+                return Err(Error::Conflict(format!("op {id} is already on its way")));
+            }
+            set_op(&tx.tx, id, OpState::Dropped, None)
+        })
+    }
+
+    /// Put back what a write replaced: unsent, it is dropped; sent, the reverse is queued.
+    pub fn undo_op(&mut self, id: i64) -> Result<Option<Op>> {
+        let op = self.op(id)?;
+        match op.state {
+            OpState::Queued | OpState::Failed => {
+                self.drop_op(id)?;
+                Ok(None)
+            }
+            _ => match op.from {
+                Some(from) => self.enqueue(op.item_id, from),
+                None => Err(Error::Conflict(
+                    "a comment or a new ticket can't be taken back from here".into(),
+                )),
+            },
+        }
+    }
+
+    /// Update the cache with a ticket just read directly.
+    pub fn learn(&mut self, t: Ticket) -> Result<()> {
+        self.write(|tx| save_remote(&tx.tx, &Remote::Ticket(t), true))
+    }
+
+    /// Update the cache with a doc brd just edited.
+    pub fn learn_doc(&mut self, d: Doc) -> Result<()> {
+        self.write(|tx| save_remote(&tx.tx, &Remote::Doc(d), false))
+    }
+
+    // ---- sync ----
+
+    pub fn me(&self) -> Result<Me> {
+        me(&self.conn)
+    }
+
+    /// What the board's items refer to, for the next pass to look up.
+    pub fn wanted(&self, board: &Board) -> Result<Wanted> {
+        let mut w = Wanted {
+            me: self.me()?,
+            ..Default::default()
+        };
+        let recent = ago(30 * 86400);
+        for item in board_items(&self.conn, board.id)? {
+            if item.closed.is_some() && item.updated_at < recent {
+                continue;
+            }
+            w.tickets.extend(item.ticket.clone());
+            for l in &item.links {
+                match l.kind.as_str() {
+                    "jira" => _ = w.tickets.insert(str_field(&l.reference, "key").into()),
+                    "github_pr" => w.prs.extend(derive::link_pr(l)),
+                    "sentry" if str_field(&l.reference, "resource") == "issue" => w
+                        .sentry
+                        .push((str_field(&l.reference, "id").into(), l.url.clone())),
+                    _ => {}
+                }
+            }
+        }
+        for r in remotes(&self.conn)?.values() {
+            if let Remote::Pr(p) = r {
+                w.known
+                    .insert(p.id().key(), (p.updated_at.clone(), p.state.live()));
+                if p.state.live() {
+                    w.prs.insert(p.id());
+                }
+            }
+        }
+        Ok(w)
+    }
+
+    /// Store what a pass brought back, and bring the board's items in line with it.
+    pub fn apply(&mut self, board: &Board, f: Fetched) -> Result<()> {
+        self.write_as("sync", |tx| {
+            let c = &tx.tx;
+            for (source, error) in &f.states {
+                c.execute(
+                    "INSERT INTO source_state (board_id, source, at, error)
+                     VALUES (?1, ?2, CASE WHEN ?4 IS NULL THEN ?3 END, ?4)
+                     ON CONFLICT (board_id, source) DO UPDATE SET
+                       at = COALESCE(excluded.at, at), error = excluded.error",
+                    params![board.id, source, now(), error],
+                )?;
+            }
+            if let Some(p) = &f.me.jira {
+                set_me(c, "jira", &p.id, &p.name)?;
+            }
+            if let Some(l) = &f.me.github {
+                set_me(c, "github", l, l)?;
+            }
+            let lag = recent_writes(c)?;
+            for t in f.tickets.iter().flatten() {
+                save_remote(c, &Remote::Ticket(caught_up(t, &lag)), true)?;
+            }
+            for r in &f.referred {
+                match r {
+                    Remote::Ticket(t) => {
+                        save_remote(c, &Remote::Ticket(caught_up(t, &lag)), true)?;
+                    }
+                    r => save_remote(c, r, true)?,
+                }
+            }
+            if let Some((root, docs)) = &f.docs {
+                let prefix = doc_key(root, "");
+                let keep: HashSet<String> = docs.iter().map(|d| doc_key(root, &d.name)).collect();
+                for key in remotes(c)?.into_keys() {
+                    if key.starts_with(&prefix) && !keep.contains(&key) {
+                        c.execute("DELETE FROM remotes WHERE key = ?1", [&key])?;
+                    }
+                }
+                for d in docs {
+                    save_remote(c, &Remote::Doc(d.clone()), true)?;
+                }
+            }
+            for (source, signals) in &f.signals {
+                let prefix = format!("signal:{source}/");
+                let keep: HashSet<String> =
+                    (signals.iter().map(|s| Remote::Signal(s.clone()).key())).collect();
+                for key in remotes(c)?.into_keys() {
+                    if key.starts_with(&prefix) && !keep.contains(&key) {
+                        c.execute("DELETE FROM remotes WHERE key = ?1", [&key])?;
+                    }
+                }
+                for s in signals {
+                    save_remote(c, &Remote::Signal(s.clone()), true)?;
+                }
+            }
+            if board.sources.synced() {
+                join(tx, board, &f)?;
+            }
+            Ok(())
+        })
+    }
+
+    // ---- the derived view ----
+
+    pub fn view(&self, slug: &str, all: bool) -> Result<BoardView> {
+        let board = find_board(&self.conn, slug)?;
+        let mut rows = self.rows(&board)?;
+        if !all {
+            rows.retain(|r| r.turn() != Turn::Closed);
+        }
+        let me = self.me()?;
+        let mut people: Vec<Person> = vec![];
+        for p in rows.iter().filter_map(|r| r.assignee.clone()) {
+            if !people.contains(&p) && me.jira.as_ref() != Some(&p) {
+                people.push(p);
+            }
+        }
+        people.sort_by(|a, b| a.name.cmp(&b.name));
+        people.splice(0..0, me.jira);
+        let mut stmt = self.conn.prepare(
+            "SELECT source, at, error FROM source_state WHERE board_id = ?1 ORDER BY source",
+        )?;
+        let sync = stmt
+            .query_map([board.id], |r| {
+                Ok(SourceState {
+                    source: r.get(0)?,
+                    at: r.get(1)?,
+                    error: r.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(BoardView {
+            board,
+            rows,
+            sync,
+            people,
+        })
+    }
+
+    pub fn summaries(&self) -> Result<Vec<BoardSummary>> {
+        self.list_boards(false)?
+            .into_iter()
+            .map(|board| {
+                let rows = self.rows(&board)?;
+                let n = |t| rows.iter().filter(|r| r.turn() == t && !r.quiet).count() as u32;
+                Ok(BoardSummary {
+                    you: n(Turn::You),
+                    agents: n(Turn::Agents),
+                    others: n(Turn::Others),
+                    queue: n(Turn::Queue),
+                    board,
+                })
+            })
+            .collect()
+    }
+
+    pub fn row(&self, id: i64) -> Result<Row> {
+        let item = item_by_id(&self.conn, id)?;
+        let board = board_by_id(&self.conn, item.board_id)?;
+        (self.derive(&board, Some(&item))?.pop())
+            .ok_or_else(|| Error::NotFound(format!("item #{id} not found")))
+    }
+
+    /// Every item of the board, most pressing first.
+    pub fn rows(&self, board: &Board) -> Result<Vec<Row>> {
+        self.derive(board, None)
+    }
+
+    fn derive(&self, board: &Board, only: Option<&Item>) -> Result<Vec<Row>> {
+        let c = &self.conn;
+        let (me, now) = (self.me()?, now());
+        let remotes = remotes(c)?;
+        let synced = board.sources.synced();
+        let mut world = World::new(&me, synced, remotes.values(), &now);
+        world.news = news(c)?;
+        let started: HashSet<&str> = (world.tickets.values())
+            .filter(|t| !matches!(t.phase, Phase::Todo | Phase::Wont))
+            .filter_map(|t| t.parent.as_ref().map(|p| p.key.as_str()))
+            .collect();
+        let mut locals = locals(c)?;
+        let items = match only {
+            Some(i) => vec![i.clone()],
+            None => board_items(c, board.id)?,
+        };
+        let mut rows: Vec<Row> = items
+            .iter()
+            .map(|i| {
+                let kids = i.ticket.as_deref().is_some_and(|k| started.contains(k));
+                world.row(i, locals.remove(&i.id).unwrap_or_default(), kids)
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            let key = |r: &Row| {
+                (
+                    r.turn(),
+                    r.next.first().map(|n| n.verb),
+                    r.priority.unwrap_or(Priority::Medium),
+                )
+            };
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        Ok(rows)
+    }
+
+    pub fn detail(&self, id: i64) -> Result<Detail> {
+        let row = self.row(id)?;
+        let item = self.item(id)?;
+        let board = self.board_of(&item)?;
+        let ticket = match &item.ticket {
+            Some(k) => match remote(&self.conn, &ticket_key(k))? {
+                Some(Remote::Ticket(t)) => Some(t),
+                _ => None,
+            },
+            None => None,
+        };
+        let doc = match (&item.doc, &board.sources.docs) {
+            (Some(n), Some(src)) => match remote(&self.conn, &doc_key(&src.root, n))? {
+                Some(Remote::Doc(d)) => Some(d),
+                _ => None,
+            },
+            _ => None,
+        };
+        let projection = match (&doc, &ticket) {
+            (Some(d), Some(t)) => {
+                let left: Option<String> = self
+                    .conn
+                    .query_row("SELECT left FROM pushes WHERE item_id = ?1", [id], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                Some(Projection {
+                    want: project(d),
+                    have: t.description.clone(),
+                    edited: !t.description.trim().is_empty() && left != Some(hash(&t.description)),
+                })
+            }
+            _ => None,
+        };
+        let mut keys: Vec<(String, String)> =
+            (row.prs.iter().map(|p| (p.pr.id().key(), p.pr.id().short()))).collect();
+        keys.extend(item.ticket.iter().map(|k| (ticket_key(k), k.clone())));
+        keys.extend(
+            doc.iter()
+                .map(|d| (doc_key(&d.root, &d.name), d.name.clone())),
+        );
+        Ok(Detail {
+            activity: self.activity(id, &keys)?,
+            description: ticket
+                .as_ref()
+                .map(|t| t.description.clone())
+                .unwrap_or_default(),
+            comments: ticket.map(|t| t.comments).unwrap_or_default(),
+            row,
+            doc,
+            projection,
+        })
+    }
+
+    /// Local history of an item and changes at its `(key, name)` sources, newest first.
+    fn activity(&self, id: i64, keys: &[(String, String)]) -> Result<Vec<Activity>> {
+        let mut out = item_history(&self.conn, id)?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT at, changes FROM remote_revs WHERE key = ?1")?;
+        for (key, name) in keys {
+            let source = key.split(':').next().unwrap_or_default();
+            for r in stmt.query_map([key], |r| Ok((r.get::<_, String>(0)?, json_col(r, 1)?)))? {
+                let (at, changes) = r?;
+                out.push(Activity {
+                    at,
+                    by: source.into(),
+                    on: name.clone(),
+                    changes,
+                });
+            }
+        }
+        out.sort_by(|a, b| b.at.cmp(&a.at));
+        out.truncate(200);
+        Ok(out)
+    }
+
+    /// Items a reference could mean, on one board or on any: an id, a ticket key, a doc's name,
+    /// `repo#n`, or a branch.
+    pub fn find(&self, board: Option<&Board>, reference: &str) -> Result<Vec<i64>> {
+        let r = reference.trim();
+        if let Ok(id) = r.trim_start_matches('#').parse::<i64>() {
+            return Ok(vec![item_by_id(&self.conn, id)?.id]);
+        }
+        let name = r.rsplit('/').next().unwrap_or(r).trim_end_matches(".md");
+        let mut out = vec![];
+        for b in self.list_boards(false)? {
+            if board.is_some_and(|x| x.id != b.id) {
+                continue;
+            }
+            for row in self.rows(&b)? {
+                let item = self.item(row.id)?;
+                let hit = item
+                    .ticket
+                    .as_deref()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(r))
+                    || item.doc.as_deref() == Some(name)
+                    || row.prs.iter().any(|p| {
+                        p.pr.id().short() == name || (p.pr.head == r && p.pr.state.live())
+                    })
+                    || item.links.iter().any(|l| {
+                        l.short_text().eq_ignore_ascii_case(r)
+                            && matches!(l.kind.as_str(), "jira" | "github_pr" | "sentry")
+                    });
+                if hit {
+                    out.push(row.id);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+pub enum OpDone {
+    /// The ticket as it reads after the write.
+    Wrote(Ticket),
+    Created(Ticket),
+}
+
+/// Bring a synced board's items in line with its docs, tickets and PRs.
+fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
+    let mut items = board_items(&tx.tx, board.id)?;
+    // An item from before the board had sources stands for the one ticket it links.
+    for i in &mut items {
+        let mut keys = i.links.iter().filter(|l| l.kind == "jira");
+        if i.ticket.is_none()
+            && i.doc.is_none()
+            && i.pr.is_none()
+            && let (Some(l), None) = (keys.next(), keys.next())
+        {
+            i.ticket = Some(str_field(&l.reference, "key").into());
+        }
+    }
+    let find = |items: &[Item], f: &dyn Fn(&Item) -> bool| items.iter().position(f);
+
+    for d in f.docs.iter().flat_map(|(_, docs)| docs) {
+        let by_doc = find(&items, &|i| i.doc.as_deref() == Some(&d.name));
+        let by_ticket =
+            (d.ticket.as_deref()).and_then(|k| find(&items, &|i| i.ticket.as_deref() == Some(k)));
+        let at = match (by_doc, by_ticket) {
+            // The doc and its ticket were two items until the doc named the ticket.
+            (Some(a), Some(b)) if a != b => {
+                let used: bool = tx.tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM entries WHERE item_id = ?1)
+                         OR EXISTS (SELECT 1 FROM claims WHERE item_id = ?1)",
+                    [items[a].id],
+                    |r| r.get(0),
+                )?;
+                let (keep, drop) = if used { (a, b) } else { (b, a) };
+                let gone = ItemState {
+                    deleted: true,
+                    ticket: None,
+                    doc: None,
+                    ..ItemState::of(&items[drop])
+                };
+                let cur = item_by_id(&tx.tx, items[drop].id)?;
+                revise_item(tx, &cur, &gone)?;
+                items[keep].ticket.clone_from(&d.ticket);
+                items[keep].doc = Some(d.name.clone());
+                items.remove(drop);
+                continue;
+            }
+            (a, b) => a.or(b),
+        };
+        match at {
+            Some(n) => {
+                items[n].doc = Some(d.name.clone());
+                if d.ticket.is_some() {
+                    items[n].ticket.clone_from(&d.ticket);
+                }
+            }
+            None => items.push(new_item(
+                d.title.clone(),
+                d.ticket.clone(),
+                Some(d.name.clone()),
+                None,
+            )),
+        }
+    }
+    for t in f.tickets.iter().flatten() {
+        if find(&items, &|i| i.ticket.as_deref() == Some(&t.key)).is_none() {
+            items.push(new_item(t.title.clone(), Some(t.key.clone()), None, None));
+        }
+    }
+    // Open PRs of yours that belong to nothing are work too.
+    let all = remotes(&tx.tx)?;
+    let me = me(&tx.tx)?;
+    let now = now();
+    let world = World::new(&me, true, all.values(), &now);
+    let claimed: HashSet<String> = (items.iter())
+        .flat_map(|i| i.links.iter().filter_map(derive::link_pr))
+        .chain(world.docs.values().flat_map(|d| d.prs.iter().cloned()))
+        .map(|p| p.key())
+        .collect();
+    if let Some(src) = &board.sources.github {
+        // One left untouched this long isn't being worked on.
+        let recent = ago(30 * 86400);
+        for p in &world.prs {
+            let root = world.root(p);
+            let key = root.id().key();
+            if p.state.live()
+                && src.repos.contains(&p.repo)
+                && p.updated_at > recent
+                && Some(&p.author) == me.github.as_ref()
+                && root.ticket().is_none()
+                && !claimed.contains(&key)
+                && !claimed.contains(&p.id().key())
+                && find(&items, &|i| i.pr.as_deref() == Some(&key)).is_none()
+            {
+                items.push(new_item(root.title.clone(), None, None, Some(key)));
+            }
+        }
+    }
+    for i in items {
+        let state = ItemState::of(&i);
+        if i.id == 0 {
+            insert_item(tx, board.id, &state)?;
+        } else {
+            let cur = item_by_id(&tx.tx, i.id)?;
+            revise_item(tx, &cur, &state)?;
+            // Taking on a ticket that is long over is not news.
+            let over = |k: &str| world.tickets.get(k).is_some_and(|t| t.phase.closed());
+            if cur.ticket.is_none() && i.ticket.as_deref().is_some_and(over) {
+                tx.tx.execute(
+                    "INSERT OR IGNORE INTO marks (item_id, at) VALUES (?1, ?2)",
+                    params![i.id, now],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn new_item(
+    title: String,
+    ticket: Option<String>,
+    doc: Option<String>,
+    pr: Option<String>,
+) -> Item {
+    Item {
+        id: 0,
+        rev: 0,
+        board_id: 0,
+        title,
+        brief: String::new(),
+        waiting: None,
+        closed: None,
+        ticket,
+        doc,
+        pr,
+        deleted: false,
+        created_at: String::new(),
+        updated_at: String::new(),
+        updated_by: String::new(),
+        links: vec![],
+    }
+}
+
+// ---- migration ----
+
+fn back_up(conn: &Connection, path: &Path, version: i64) -> Result<()> {
+    let to = path.with_extension(format!("v{version}-backup.db"));
+    if to.exists() {
+        return Ok(());
+    }
+    conn.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+    Ok(())
 }
 
 impl Tx<'_> {
     fn migrate(mut self, version: i64) -> Result<()> {
-        if version < 1 {
-            self.tx.execute_batch(&format!(
-                "{} PRAGMA user_version = 1;",
-                include_str!("schema.sql")
-            ))?;
+        for (n, sql) in [
+            (1, include_str!("schema.sql")),
+            (2, include_str!("schema_v2.sql")),
+            (3, include_str!("schema_v3.sql")),
+            (4, include_str!("schema_v4.sql")),
+        ] {
+            if version < n {
+                self.tx
+                    .execute_batch(&format!("{sql} PRAGMA user_version = {n};"))?;
+            }
         }
-        if version < 2 {
-            self.tx.execute_batch(&format!(
-                "{} PRAGMA user_version = 2;",
-                include_str!("schema_v2.sql")
-            ))?;
-        }
-        if version < 3 {
-            self.tx.execute_batch(&format!(
-                "{} PRAGMA user_version = 3;",
-                include_str!("schema_v3.sql")
-            ))?;
-        }
-        // Data migrations read through the current queries, so they run on the final schema.
-        if version < 2 {
-            migrate_archived_to_hidden_column(&mut self)?;
+        if version == 3 {
+            columns_to_state(&mut self)?;
         }
         self.tx.commit()?;
         Ok(())
     }
 }
 
-pub fn parse_link(url: &str) -> Result<ParsedLink> {
-    let p = links::parse(url).map_err(Error::BadRequest)?;
-    Ok(ParsedLink {
-        kind: p.kind.to_string(),
-        reference: p.reference,
-        url: p.url,
-    })
+/// v4 data step: a column says whether the item is closed or waiting, and its note how it ended.
+fn columns_to_state(tx: &mut Tx) -> Result<()> {
+    type Old = (i64, String, String, String, bool);
+    let old: Vec<Old> = tx
+        .tx
+        .prepare(
+            "SELECT i.id, i.status, i.note, b.columns, i.deleted
+             FROM item_current i JOIN board_current b ON b.id = i.board_id",
+        )?
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, status, note, columns, deleted) in old {
+        let columns: Value = serde_json::from_str(&columns).unwrap_or_default();
+        let hidden = (columns.as_array().into_iter().flatten())
+            .any(|c| c["key"] == status.as_str() && c["hidden"] == true);
+        let cur = item_by_id(&tx.tx, id)?;
+        let mut next = ItemState::of(&cur);
+        if hidden || status == "done" {
+            let ticket = cur.links.iter().any(|l| l.kind == "jira");
+            next.closed = Some(Closed {
+                outcome: outcome_of_note(&note, ticket),
+                to: None,
+                at: Some(cur.updated_at.clone()),
+            });
+        } else if status == "waiting" {
+            let first = note.split(['.', ';', '\n']).next().unwrap_or("").trim();
+            let on: String = first.chars().take(80).collect();
+            next.waiting = Some(Waiting {
+                on: Some(on).filter(|o| !o.is_empty()),
+                until: None,
+            });
+        }
+        // Written even when nothing else changes: it takes the note off the item.
+        let txn = tx.txn()?;
+        insert_item_rev(&tx.tx, id, cur.rev + 1, txn, &next)?;
+        if hidden && !deleted {
+            tx.tx.execute(
+                "INSERT INTO marks (item_id, at) VALUES (?1, ?2)",
+                params![id, now()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn outcome_of_note(note: &str, has_ticket: bool) -> Outcome {
+    let n = note.to_lowercase();
+    let says = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    if says(&[
+        "no action",
+        "self-heal",
+        "recovered",
+        "nothing needed",
+        "no user impact",
+    ]) {
+        Outcome::NoAction
+    } else if n.starts_with("fix") || says(&["deployed", "corrected", "fixed by"]) {
+        Outcome::Fixed
+    } else if has_ticket && says(&["recorded", "filed", "pa-", "raises"]) {
+        Outcome::Recorded
+    } else if says(&[
+        "redirected",
+        "outside",
+        "handled by",
+        "with robert",
+        "owners",
+    ]) {
+        Outcome::HandedOff
+    } else {
+        Outcome::Answered
+    }
 }
 
 // ---- helpers ----
 
-const BOARD_COLS: &str = "id, rev, slug, name, columns, archived, created_at, updated_at";
-const ITEM_COLS: &str = "id, rev, board_id, title, description, status, note, rank, deleted, created_at, updated_at, updated_by";
+const BOARD_COLS: &str = "id, rev, slug, name, sources, archived, updated_at";
+const ITEM_COLS: &str = "id, rev, board_id, title, description, waiting, closed, ticket, doc, pr, \
+     deleted, created_at, updated_at, updated_by";
 const LINK_COLS: &str = "id, item_id, rev, kind, ref, url, label, created_at, removed, \
      (SELECT name FROM slack_channels WHERE kind = 'slack' AND channel = json_extract(ref, '$.channel'))";
+const OP_COLS: &str = "id, item_id, actor, at, write, prior, state, error";
 
-fn json_col(r: &Row, idx: usize) -> rusqlite::Result<Value> {
+fn json_col<T: DeserializeOwned>(r: &SqlRow, idx: usize) -> rusqlite::Result<T> {
     let s: String = r.get(idx)?;
-    serde_json::from_str(&s).map_err(|e| {
+    parse_col(idx, &s)
+}
+
+fn json_opt<T: DeserializeOwned>(r: &SqlRow, idx: usize) -> rusqlite::Result<Option<T>> {
+    let s: Option<String> = r.get(idx)?;
+    s.map(|s| parse_col(idx, &s)).transpose()
+}
+
+fn parse_col<T: DeserializeOwned>(idx: usize, s: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(s).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Text, Box::new(e))
     })
 }
 
-fn board_from_row(r: &Row) -> rusqlite::Result<Board> {
+fn board_from_row(r: &SqlRow) -> rusqlite::Result<Board> {
     Ok(Board {
         id: r.get(0)?,
         rev: r.get(1)?,
         slug: r.get(2)?,
         name: r.get(3)?,
-        columns: serde_json::from_value(json_col(r, 4)?).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e))
-        })?,
+        sources: json_col(r, 4)?,
         archived: r.get(5)?,
-        created_at: r.get(6)?,
-        updated_at: r.get(7)?,
+        updated_at: r.get(6)?,
     })
 }
 
-fn item_from_row(r: &Row) -> rusqlite::Result<Item> {
+fn item_from_row(r: &SqlRow) -> rusqlite::Result<Item> {
     Ok(Item {
         id: r.get(0)?,
         rev: r.get(1)?,
         board_id: r.get(2)?,
         title: r.get(3)?,
-        description: r.get(4)?,
-        status: r.get(5)?,
-        note: r.get(6)?,
-        rank: r.get(7)?,
-        deleted: r.get(8)?,
-        created_at: r.get(9)?,
-        updated_at: r.get(10)?,
-        updated_by: r.get(11)?,
+        brief: r.get(4)?,
+        waiting: json_opt(r, 5)?,
+        closed: json_opt(r, 6)?,
+        ticket: r.get(7)?,
+        doc: r.get(8)?,
+        pr: r.get(9)?,
+        deleted: r.get(10)?,
+        created_at: r.get(11)?,
+        updated_at: r.get(12)?,
+        updated_by: r.get(13)?,
         links: Vec::new(),
     })
 }
 
-fn link_from_row(r: &Row) -> rusqlite::Result<(Link, bool)> {
+fn link_from_row(r: &SqlRow) -> rusqlite::Result<(Link, bool)> {
     Ok((
         Link {
             id: r.get(0)?,
@@ -595,6 +1413,269 @@ fn link_from_row(r: &Row) -> rusqlite::Result<(Link, bool)> {
         },
         r.get(8)?,
     ))
+}
+
+fn op_from_row(r: &SqlRow) -> rusqlite::Result<Op> {
+    let state: String = r.get(6)?;
+    Ok(Op {
+        id: r.get(0)?,
+        item_id: r.get(1)?,
+        actor: r.get(2)?,
+        at: r.get(3)?,
+        write: json_col(r, 4)?,
+        from: json_opt(r, 5)?,
+        state: parse_col(6, &format!("\"{state}\""))?,
+        error: r.get(7)?,
+    })
+}
+
+fn ops_where(c: &Connection, clause: &str, arg: i64) -> Result<Vec<Op>> {
+    let mut stmt = c.prepare(&format!(
+        "SELECT {OP_COLS} FROM ops WHERE {clause} ORDER BY id"
+    ))?;
+    let rows = stmt.query_map([arg], op_from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn op_by_id(c: &Connection, id: i64) -> Result<Op> {
+    ops_where(c, "id = ?1", id)?
+        .pop()
+        .ok_or_else(|| Error::NotFound(format!("op {id} not found")))
+}
+
+fn set_op(c: &Connection, id: i64, state: OpState, error: Option<&str>) -> Result<()> {
+    let state = json!(state);
+    c.execute(
+        "UPDATE ops SET state = ?2, error = ?3, done_at = ?4 WHERE id = ?1",
+        params![id, state.as_str(), error, now()],
+    )?;
+    Ok(())
+}
+
+/// Confirmed writes that Jira's search may not show yet, by ticket.
+fn recent_writes(c: &Connection) -> Result<HashMap<String, Vec<Write>>> {
+    let mut stmt = c.prepare(
+        "SELECT i.ticket, o.write FROM ops o JOIN item_current i ON i.id = o.item_id
+         WHERE o.state = 'done' AND o.done_at > ?1 AND i.ticket IS NOT NULL ORDER BY o.id",
+    )?;
+    let mut out: HashMap<String, Vec<Write>> = HashMap::new();
+    for r in stmt.query_map([ago(INDEX_LAG_SECS)], |r| {
+        Ok((r.get::<_, String>(0)?, json_col(r, 1)?))
+    })? {
+        let (key, write) = r?;
+        out.entry(key).or_default().push(write);
+    }
+    Ok(out)
+}
+
+fn caught_up(t: &Ticket, lag: &HashMap<String, Vec<Write>>) -> Ticket {
+    let mut t = t.clone();
+    for w in lag.get(&t.key).into_iter().flatten() {
+        // A description reads back differently from what was sent; the search will catch up.
+        if !matches!(w, Write::Description(_)) {
+            w.apply(&mut t);
+        }
+    }
+    t
+}
+
+fn remote(c: &Connection, key: &str) -> Result<Option<Remote>> {
+    Ok(
+        c.query_row("SELECT data FROM remotes WHERE key = ?1", [key], |r| {
+            json_col(r, 0)
+        })
+        .optional()?,
+    )
+}
+
+fn remotes(c: &Connection) -> Result<HashMap<String, Remote>> {
+    let mut stmt = c.prepare("SELECT key, data FROM remotes")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, json_col(r, 1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Cache a remote. A change to what it was before is logged when it is `news`: when someone or
+/// something other than brd made it.
+fn save_remote(c: &Connection, r: &Remote, news: bool) -> Result<()> {
+    let key = r.key();
+    let old = remote(c, &key)?;
+    if old.as_ref() == Some(r) {
+        return Ok(());
+    }
+    if let Some(old) = old.filter(|_| news) {
+        let changes: Vec<Change> = (old.telling().into_iter().zip(r.telling()))
+            .filter(|(a, b)| a.1 != b.1)
+            .map(|((field, from), (_, to))| Change {
+                field: field.into(),
+                from: from.into(),
+                to: to.into(),
+            })
+            .collect();
+        if !changes.is_empty() {
+            c.execute(
+                "INSERT INTO remote_revs (key, at, changes) VALUES (?1, ?2, ?3)",
+                params![key, now(), json!(changes).to_string()],
+            )?;
+        }
+    }
+    c.execute(
+        "INSERT INTO remotes (key, data, at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (key) DO UPDATE SET data = excluded.data, at = excluded.at",
+        params![key, json!(r).to_string(), now()],
+    )?;
+    Ok(())
+}
+
+fn me(c: &Connection) -> Result<Me> {
+    let get = |source: &str| {
+        c.query_row("SELECT id, name FROM me WHERE source = ?1", [source], |r| {
+            Ok(Person {
+                id: r.get(0)?,
+                name: r.get(1)?,
+            })
+        })
+        .optional()
+    };
+    Ok(Me {
+        jira: get("jira")?,
+        github: get("github")?.map(|p| p.id),
+    })
+}
+
+fn set_me(c: &Connection, source: &str, id: &str, name: &str) -> Result<()> {
+    c.execute(
+        "INSERT INTO me (source, id, name) VALUES (?1, ?2, ?3)
+         ON CONFLICT (source) DO UPDATE SET id = excluded.id, name = excluded.name
+         WHERE id != excluded.id OR name != excluded.name",
+        [source, id, name],
+    )?;
+    Ok(())
+}
+
+fn claims(c: &Connection) -> Result<HashMap<i64, Claim>> {
+    let stale = ago(CLAIM_MINUTES * 60);
+    let mut stmt = c.prepare("SELECT item_id, actor, session, place, at, beat FROM claims")?;
+    let rows = stmt.query_map([], |r| {
+        let beat: String = r.get(5)?;
+        Ok((
+            r.get(0)?,
+            Claim {
+                actor: r.get(1)?,
+                session: r.get(2)?,
+                place: r.get(3)?,
+                at: r.get(4)?,
+                stale: beat < stale,
+                beat,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn marks(c: &Connection) -> Result<HashMap<i64, String>> {
+    let mut stmt = c.prepare("SELECT item_id, at FROM marks")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// When each remote last changed.
+fn news(c: &Connection) -> Result<HashMap<String, String>> {
+    let mut stmt = c.prepare("SELECT key, MAX(at) FROM remote_revs GROUP BY key")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Local state of every item, by id.
+fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
+    let mut out: HashMap<i64, Local> = HashMap::new();
+    for (id, claim) in claims(c)? {
+        out.entry(id).or_default().claim = Some(claim);
+    }
+    for (id, at) in marks(c)? {
+        out.entry(id).or_default().acked_at = Some(at);
+    }
+    for op in ops_where(c, "state IN ('queued', 'sending', 'failed') AND ?1 > 0", 1)? {
+        out.entry(op.item_id).or_default().ops.push(op);
+    }
+    let mut stmt = c.prepare("SELECT item_id, wanted FROM pushes")?;
+    for r in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (id, wanted): (i64, String) = r?;
+        out.entry(id).or_default().pushed = Some(wanted);
+    }
+    let mut stmt = c.prepare("SELECT item_id, body FROM entries WHERE kind = 'seen'")?;
+    for r in stmt.query_map([], |r| Ok((r.get(0)?, json_col(r, 1)?)))? {
+        let (id, o): (i64, Occurrence) = r?;
+        out.entry(id).or_default().seen.push(o);
+    }
+    for l in out.values_mut() {
+        l.seen.sort_by(|a, b| b.at.cmp(&a.at));
+    }
+    for ask in asks(c, "1 = ?1", 1)? {
+        out.entry(ask.item_id).or_default().asks.push(ask);
+    }
+    let mut stmt = c.prepare(&format!(
+        "SELECT item_id, MAX(t.at) FROM (
+           SELECT item_id, txn_id FROM item_revs
+           UNION ALL SELECT l.item_id, r.txn_id FROM link_revs r JOIN links l ON l.id = r.link_id
+           UNION ALL SELECT item_id, txn_id FROM entries
+         ) x JOIN txns t ON t.id = x.txn_id WHERE NOT {YOURS} GROUP BY item_id"
+    ))?;
+    for r in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (id, at): (i64, String) = r?;
+        out.entry(id).or_default().news_at = Some(at);
+    }
+    Ok(out)
+}
+
+fn add_entry(tx: &mut Tx, item: i64, kind: &str, ask: Option<i64>, body: &Value) -> Result<i64> {
+    let txn = tx.txn()?;
+    tx.tx.execute(
+        "INSERT INTO entries (item_id, txn_id, kind, ask_id, body) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![item, txn, kind, ask, body.to_string()],
+    )?;
+    Ok(tx.tx.last_insert_rowid())
+}
+
+fn asks(c: &Connection, clause: &str, arg: i64) -> Result<Vec<Ask>> {
+    let mut stmt = c.prepare(&format!(
+        "SELECT e.id, e.item_id, t.at, t.actor, e.body, a.body, at.at
+         FROM entries e JOIN txns t ON t.id = e.txn_id
+         LEFT JOIN entries a ON a.ask_id = e.id AND a.kind = 'answer'
+         LEFT JOIN txns at ON at.id = a.txn_id
+         WHERE e.kind = 'ask' AND {clause} ORDER BY e.id"
+    ))?;
+    let rows = stmt.query_map([arg], |r| {
+        let q: NewAsk = json_col(r, 4)?;
+        let a: Option<Value> = json_opt(r, 5)?;
+        Ok(Ask {
+            id: r.get(0)?,
+            item_id: r.get(1)?,
+            at: r.get(2)?,
+            by: r.get(3)?,
+            question: q.question,
+            options: q.options,
+            default: q.default,
+            answer: a.and_then(|a| Some(a["answer"].as_str()?.to_string())),
+            answered_at: r.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn ask_by_id(c: &Connection, id: i64) -> Result<Ask> {
+    asks(c, "e.id = ?1", id)?
+        .pop()
+        .ok_or_else(|| Error::NotFound(format!("ask {id} not found")))
+}
+
+/// An option by its number or its words; anything else is the answer itself.
+fn pick(options: &[String], text: &str) -> String {
+    let t = text.trim();
+    t.parse::<usize>()
+        .ok()
+        .and_then(|n| options.get(n.checked_sub(1)?))
+        .or_else(|| options.iter().find(|o| o.eq_ignore_ascii_case(t)))
+        .map_or_else(|| t.to_string(), String::clone)
 }
 
 fn find_board(c: &Connection, slug: &str) -> Result<Board> {
@@ -629,154 +1710,32 @@ fn ensure_slug_free(c: &Connection, slug: &str, except: Option<i64>) -> Result<(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn insert_board_rev(
-    c: &Connection,
-    id: i64,
-    rev: i64,
-    txn: i64,
-    slug: &str,
-    name: &str,
-    columns: &[Column],
-    archived: bool,
-) -> Result<()> {
+fn insert_board_rev(c: &Connection, txn: i64, b: &Board) -> Result<()> {
     c.execute(
-        "INSERT INTO board_revs (board_id, rev, txn_id, slug, name, columns, archived)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO board_revs (board_id, rev, txn_id, slug, name, columns, sources, archived)
+         VALUES (?1, ?2, ?3, ?4, ?5, '[]', ?6, ?7)",
         params![
-            id,
-            rev,
+            b.id,
+            b.rev,
             txn,
-            slug,
-            name,
-            serde_json::to_string(columns).expect("columns serialize"),
-            archived
+            b.slug,
+            b.name,
+            json!(b.sources).to_string(),
+            b.archived
         ],
     )?;
     Ok(())
 }
 
-fn validate_key(what: &str, s: &str) -> Result<()> {
+fn validate_slug(s: &str) -> Result<()> {
     let ok = !s.is_empty()
         && s.len() <= 64
         && s.chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
     if !ok {
         return Err(Error::BadRequest(format!(
-            "invalid {what} '{s}': use lowercase letters, digits, '-' or '_'"
+            "invalid board slug '{s}': use lowercase letters, digits, '-' or '_'"
         )));
-    }
-    Ok(())
-}
-
-fn validate_slug(slug: &str) -> Result<()> {
-    validate_key("board slug", slug)
-}
-
-fn validate_columns(columns: &[Column]) -> Result<()> {
-    if columns.is_empty() {
-        return Err(Error::BadRequest(
-            "a board needs at least one column".into(),
-        ));
-    }
-    let mut seen = HashSet::new();
-    for c in columns {
-        validate_key("column key", &c.key)?;
-        if c.name.trim().is_empty() {
-            return Err(Error::BadRequest(format!(
-                "column '{}' needs a name",
-                c.key
-            )));
-        }
-        if !seen.insert(&c.key) {
-            return Err(Error::BadRequest(format!(
-                "duplicate column key '{}'",
-                c.key
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Accept a column key, or a column name case-insensitively.
-fn resolve_status(board: &Board, s: &str) -> Result<String> {
-    let s = s.trim();
-    board
-        .columns
-        .iter()
-        .find(|c| c.key == s)
-        .or_else(|| {
-            board
-                .columns
-                .iter()
-                .find(|c| c.name.eq_ignore_ascii_case(s))
-        })
-        .map(|c| c.key.clone())
-        .ok_or_else(|| {
-            let keys: Vec<&str> = board.columns.iter().map(|c| c.key.as_str()).collect();
-            Error::BadRequest(format!(
-                "unknown status '{s}' on board '{}' (columns: {})",
-                board.slug,
-                keys.join(", ")
-            ))
-        })
-}
-
-/// v2 data step: v1 used `archived` both for lifecycle and junk. Each currently archived item
-/// moves to a hidden "archived" column on its board (added if missing), in rank order.
-fn migrate_archived_to_hidden_column(tx: &mut Tx) -> Result<()> {
-    let archived: Vec<(i64, i64)> = tx
-        .tx
-        .prepare(
-            "SELECT board_id, id FROM item_current WHERE archived = 1 ORDER BY board_id, rank, id",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    let mut board_ids: Vec<i64> = archived.iter().map(|&(b, _)| b).collect();
-    board_ids.dedup();
-    for board_id in board_ids {
-        let board = board_by_id(&tx.tx, board_id)?;
-        let mut columns = board.columns.clone();
-        match columns.iter_mut().find(|c| c.key == "archived") {
-            Some(c) => c.hidden = true,
-            None => columns.push(Column {
-                key: "archived".into(),
-                name: "Archived".into(),
-                color: None,
-                wip_limit: None,
-                hidden: true,
-            }),
-        }
-        let txn = tx.txn()?;
-        if columns != board.columns {
-            insert_board_rev(
-                &tx.tx,
-                board.id,
-                board.rev + 1,
-                txn,
-                &board.slug,
-                &board.name,
-                &columns,
-                board.archived,
-            )?;
-        }
-        let mut rank: f64 = tx.tx.query_row(
-            "SELECT COALESCE(MAX(rank), 0) FROM item_current
-             WHERE board_id = ?1 AND status = 'archived' AND archived = 0",
-            [board_id],
-            |r| r.get(0),
-        )?;
-        for &(_, id) in archived.iter().filter(|&&(b, _)| b == board_id) {
-            let cur = item_by_id(&tx.tx, id)?;
-            rank += 1.0;
-            let state = ItemState {
-                status: "archived".into(),
-                rank,
-                deleted: false,
-                ..ItemState::of(&cur)
-            };
-            insert_item_rev(&tx.tx, id, cur.rev + 1, txn, &state)?;
-        }
     }
     Ok(())
 }
@@ -790,13 +1749,79 @@ fn check_rev(what: &str, name: &str, current: i64, base: Option<i64>) -> Result<
     }
 }
 
-fn board_items(c: &Connection, board_id: i64, include_deleted: bool) -> Result<Vec<Item>> {
+fn one_line(what: &str, s: &str) -> Result<String> {
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.is_empty() {
+        return Err(Error::BadRequest(format!("{what} cannot be empty")));
+    }
+    Ok(s)
+}
+
+fn short(what: &str, s: &str) -> Result<String> {
+    let s = s.trim();
+    let n = s.chars().count();
+    if n > ENTRY_MAX {
+        return Err(Error::BadRequest(format!(
+            "{what} is {n} characters; at most {ENTRY_MAX}"
+        )));
+    }
+    Ok(s.to_string())
+}
+
+/// A brief stays brief. One from before the limit may be edited as long as it gets no longer.
+fn check_brief(new: &str, old: &str) -> Result<String> {
+    let new = new.trim();
+    let n = new.chars().count();
+    if n > BRIEF_MAX.max(old.chars().count()) {
+        return Err(Error::BadRequest(format!(
+            "the brief is {n} characters; at most {BRIEF_MAX}. Say what happens; evidence goes on \
+             the ticket, and each recurrence is a `brd seen`"
+        )));
+    }
+    Ok(new.to_string())
+}
+
+fn check_waiting(w: Waiting) -> Result<Waiting> {
+    let on = (w.on.map(|o| short("who it waits on", &o)).transpose()?).filter(|o| !o.is_empty());
+    let until = w.until.filter(|u| !u.trim().is_empty());
+    if let Some(u) = &until
+        && chrono::NaiveDate::parse_from_str(u, "%Y-%m-%d").is_err()
+    {
+        return Err(Error::BadRequest(format!("'{u}' is not a YYYY-MM-DD date")));
+    }
+    if on.is_none() && until.is_none() {
+        return Err(Error::BadRequest(
+            "waiting needs someone, a date, or both".into(),
+        ));
+    }
+    Ok(Waiting { on, until })
+}
+
+/// The close says where the work went.
+fn check_closed(c: Closed, item: &Item) -> Result<Closed> {
+    let to = c.to.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    match c.outcome {
+        Outcome::Recorded if !item.links.iter().any(|l| l.kind == "jira") => {
+            Err(Error::BadRequest(
+                "recorded where? Link the Jira issue, or name it in the close".into(),
+            ))
+        }
+        Outcome::HandedOff if to.is_none() => Err(Error::BadRequest("handed off to whom?".into())),
+        outcome => Ok(Closed {
+            outcome,
+            to,
+            at: Some(now()),
+        }),
+    }
+}
+
+/// Not deleted, with links.
+fn board_items(c: &Connection, board_id: i64) -> Result<Vec<Item>> {
     let mut stmt = c.prepare(&format!(
-        "SELECT {ITEM_COLS} FROM item_current WHERE board_id = ?1 AND (?2 OR deleted = 0)
-         ORDER BY rank, id"
+        "SELECT {ITEM_COLS} FROM item_current WHERE board_id = ?1 AND deleted = 0 ORDER BY id"
     ))?;
     let mut items: Vec<Item> = stmt
-        .query_map(params![board_id, include_deleted], item_from_row)?
+        .query_map([board_id], item_from_row)?
         .collect::<rusqlite::Result<_>>()?;
     let mut stmt = c.prepare(&format!(
         "SELECT {LINK_COLS} FROM link_current
@@ -833,13 +1858,15 @@ fn item_by_id(c: &Connection, id: i64) -> Result<Item> {
     Ok(item)
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct ItemState {
     title: String,
-    description: String,
-    status: String,
-    note: String,
-    rank: f64,
+    brief: String,
+    waiting: Option<Waiting>,
+    closed: Option<Closed>,
+    ticket: Option<String>,
+    doc: Option<String>,
+    pr: Option<String>,
     deleted: bool,
 }
 
@@ -847,93 +1874,55 @@ impl ItemState {
     fn of(i: &Item) -> Self {
         Self {
             title: i.title.clone(),
-            description: i.description.clone(),
-            status: i.status.clone(),
-            note: i.note.clone(),
-            rank: i.rank,
+            brief: i.brief.clone(),
+            waiting: i.waiting.clone(),
+            closed: i.closed.clone(),
+            ticket: i.ticket.clone(),
+            doc: i.doc.clone(),
+            pr: i.pr.clone(),
             deleted: i.deleted,
         }
     }
 }
 
-/// The legacy `archived` column is left at its default (0); see the v2 migration.
+fn insert_item(tx: &mut Tx, board_id: i64, s: &ItemState) -> Result<i64> {
+    let txn = tx.txn()?;
+    tx.tx
+        .execute("INSERT INTO items (board_id) VALUES (?1)", [board_id])?;
+    let id = tx.tx.last_insert_rowid();
+    insert_item_rev(&tx.tx, id, 1, txn, s)?;
+    Ok(id)
+}
+
+fn revise_item(tx: &mut Tx, cur: &Item, next: &ItemState) -> Result<Item> {
+    if *next == ItemState::of(cur) {
+        return Ok(cur.clone());
+    }
+    let txn = tx.txn()?;
+    insert_item_rev(&tx.tx, cur.id, cur.rev + 1, txn, next)?;
+    item_by_id(&tx.tx, cur.id)
+}
+
 fn insert_item_rev(c: &Connection, id: i64, rev: i64, txn: i64, s: &ItemState) -> Result<()> {
     c.execute(
-        "INSERT INTO item_revs (item_id, rev, txn_id, title, description, status, note, rank, deleted)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![id, rev, txn, s.title, s.description, s.status, s.note, s.rank, s.deleted],
+        "INSERT INTO item_revs (item_id, rev, txn_id, title, description, status, note, rank,
+                                deleted, waiting, closed, ticket, doc, pr)
+         VALUES (?1, ?2, ?3, ?4, ?5, '', '', 0, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            id,
+            rev,
+            txn,
+            s.title,
+            s.brief,
+            s.deleted,
+            s.waiting.as_ref().map(|w| json!(w).to_string()),
+            s.closed.as_ref().map(|c| json!(c).to_string()),
+            s.ticket,
+            s.doc,
+            s.pr
+        ],
     )?;
     Ok(())
-}
-
-/// Compute the rank for `item` placed in column `status` before `before_id` (or at the end).
-/// Rebalances the column with rank-only revisions when the gap is exhausted.
-fn place(tx: &mut Tx, item: &Item, status: &str, before_id: Option<i64>) -> Result<f64> {
-    let mut stmt = tx.tx.prepare(
-        "SELECT id, rank FROM item_current
-         WHERE board_id = ?1 AND status = ?2 AND deleted = 0 AND id != ?3 ORDER BY rank, id",
-    )?;
-    let others: Vec<(i64, f64)> = stmt
-        .query_map(params![item.board_id, status, item.id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    drop(stmt);
-    let same_column = item.status == status && !item.deleted;
-
-    let Some(before_id) = before_id else {
-        return Ok(match others.last() {
-            Some(&(_, last)) if !(same_column && item.rank > last) => last + 1.0,
-            Some(_) => item.rank,
-            None if same_column => item.rank,
-            None => 1.0,
-        });
-    };
-    if before_id == item.id {
-        return Err(Error::BadRequest(
-            "cannot place an item before itself".into(),
-        ));
-    }
-    let idx = others
-        .iter()
-        .position(|&(id, _)| id == before_id)
-        .ok_or_else(|| {
-            Error::BadRequest(format!("item #{before_id} is not in column '{status}'"))
-        })?;
-    let next = others[idx].1;
-    let Some(&(_, prev)) = idx.checked_sub(1).and_then(|i| others.get(i)) else {
-        return Ok(if same_column && item.rank < next {
-            item.rank
-        } else {
-            next - 1.0
-        });
-    };
-    if same_column && prev < item.rank && item.rank < next {
-        return Ok(item.rank);
-    }
-    if next - prev >= RANK_EPSILON {
-        return Ok((prev + next) / 2.0);
-    }
-    // Gap exhausted: renumber the column 1..n with the moved item at `idx`.
-    let txn = tx.txn()?;
-    for (pos, &(id, rank)) in others.iter().enumerate() {
-        let new_rank = (if pos < idx { pos + 1 } else { pos + 2 }) as f64;
-        if new_rank != rank {
-            let other = item_by_id(&tx.tx, id)?;
-            let state = ItemState {
-                rank: new_rank,
-                ..ItemState::of(&other)
-            };
-            insert_item_rev(&tx.tx, id, other.rev + 1, txn, &state)?;
-        }
-    }
-    Ok((idx + 1) as f64)
-}
-
-fn clean_label(label: Option<String>) -> Option<String> {
-    label
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
 }
 
 fn add_link(tx: &mut Tx, item_id: i64, url: &str, label: Option<String>) -> Result<Link> {
@@ -970,7 +1959,9 @@ fn add_link(tx: &mut Tx, item_id: i64, url: &str, label: Option<String>) -> Resu
             parsed.kind,
             parsed.reference.to_string(),
             parsed.url,
-            clean_label(label)
+            label
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
         ],
     )?;
     Ok(link_by_id(&tx.tx, id)?.0)
@@ -986,705 +1977,111 @@ fn link_by_id(c: &Connection, id: i64) -> Result<(Link, bool)> {
     .ok_or_else(|| Error::NotFound(format!("link {id} not found")))
 }
 
-/// `archived` is the legacy v1 flag: it only shows up where it changed (v1 archiving and
-/// the v2 migration), since it is false in every revision written since.
-const ITEM_FIELDS: &[&str] = &[
-    "title",
-    "description",
-    "status",
-    "note",
-    "deleted",
-    "archived",
-];
-
-/// Field-level changes between two snapshots. Without `prev`, lists non-empty initial values.
-fn diff(prev: Option<&Value>, next: &Value, fields: &[&str]) -> Vec<Change> {
-    fields
-        .iter()
-        .filter_map(|&f| {
-            let to = next[f].clone();
-            let from = match prev {
-                Some(p) => p[f].clone(),
-                None if to == json!("") || to == json!(false) => return None,
-                None => Value::Null,
-            };
-            (from != to).then(|| Change {
-                field: f.to_string(),
-                from,
-                to,
-            })
-        })
-        .collect()
-}
-
-fn item_history(c: &Connection, id: i64) -> Result<Vec<HistoryEntry>> {
-    let mut out = Vec::new();
+/// Field-level changes per revision, links and entries of one item. `status` and `note` are from
+/// before v4.
+fn item_history(c: &Connection, id: i64) -> Result<Vec<Activity>> {
+    const FIELDS: &[&str] = &[
+        "title", "brief", "status", "note", "waiting", "closed", "ticket", "doc", "deleted",
+    ];
+    let mut out = vec![];
     let mut stmt = c.prepare(
-        "SELECT r.rev, r.txn_id, t.at, t.actor, r.title, r.description, r.status, r.note, r.archived, r.deleted
+        "SELECT t.at, t.actor, r.title, r.description, r.status, r.note, r.waiting, r.closed,
+                r.ticket, r.doc, r.deleted
          FROM item_revs r JOIN txns t ON t.id = r.txn_id WHERE r.item_id = ?1 ORDER BY r.rev",
     )?;
-    let rows = stmt.query_map([id], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            json!({
-                "title": r.get::<_, String>(4)?,
-                "description": r.get::<_, String>(5)?,
-                "status": r.get::<_, String>(6)?,
-                "note": r.get::<_, String>(7)?,
-                "archived": r.get::<_, bool>(8)?,
-                "deleted": r.get::<_, bool>(9)?,
-            }),
-        ))
-    })?;
     let mut prev: Option<Value> = None;
-    for row in rows {
-        let (rev, txn_id, at, actor, snap) = row?;
-        let changes = diff(prev.as_ref(), &snap, ITEM_FIELDS);
+    for row in stmt.query_map([id], |r| {
+        let snap = json!({
+            "title": r.get::<_, String>(2)?,
+            "brief": r.get::<_, String>(3)?,
+            "status": r.get::<_, String>(4)?,
+            "note": r.get::<_, String>(5)?,
+            "waiting": json_opt::<Value>(r, 6)?,
+            "closed": json_opt::<Value>(r, 7)?,
+            "ticket": r.get::<_, Option<String>>(8)?,
+            "doc": r.get::<_, Option<String>>(9)?,
+            "deleted": r.get::<_, bool>(10)?,
+        });
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, snap))
+    })? {
+        let (at, by, snap) = row?;
+        let empty = |v: &Value| v.is_null() || *v == json!("") || *v == json!(false);
+        let changes: Vec<Change> = FIELDS
+            .iter()
+            .filter_map(|&f| {
+                let to = snap[f].clone();
+                let from = prev.as_ref().map_or(Value::Null, |p| p[f].clone());
+                let retired = matches!(f, "status" | "note") && empty(&to);
+                (from != to && !retired && !(empty(&from) && empty(&to))).then(|| Change {
+                    field: f.into(),
+                    from,
+                    to,
+                })
+            })
+            .collect();
         prev = Some(snap);
         if !changes.is_empty() {
-            out.push(HistoryEntry::Item {
-                txn_id,
+            out.push(Activity {
                 at,
-                actor,
-                rev,
+                by,
+                on: "item".into(),
                 changes,
             });
         }
     }
-
     let mut stmt = c.prepare(
-        "SELECT l.id, l.item_id, r.rev, r.kind, r.ref, r.url, r.label, t.at, r.removed,
-                (SELECT name FROM slack_channels
-                  WHERE r.kind = 'slack' AND channel = json_extract(r.ref, '$.channel')),
-                r.txn_id, t.actor
-         FROM link_revs r JOIN links l ON l.id = r.link_id JOIN txns t ON t.id = r.txn_id
-         WHERE l.item_id = ?1 ORDER BY r.txn_id, l.id, r.rev",
+        "SELECT t.at, t.actor, r.url, r.removed FROM link_revs r
+         JOIN links l ON l.id = r.link_id JOIN txns t ON t.id = r.txn_id
+         WHERE l.item_id = ?1 AND (r.rev = 1 OR r.removed)",
     )?;
-    let rows = stmt.query_map([id], |r| {
-        Ok((
-            link_from_row(r)?,
-            r.get::<_, i64>(10)?,
-            r.get::<_, String>(11)?,
-        ))
-    })?;
-    let mut created: HashMap<i64, String> = HashMap::new();
-    for row in rows {
-        let ((mut link, removed), txn_id, actor) = row?;
-        let at = link.created_at.clone();
-        link.created_at = created.entry(link.id).or_insert_with(|| at.clone()).clone();
-        let action = if link.rev == 1 {
-            LinkAction::Added
-        } else if removed {
-            LinkAction::Removed
+    for row in stmt.query_map([id], |r| {
+        let (url, removed): (String, bool) = (r.get(2)?, r.get(3)?);
+        let (from, to) = if removed {
+            (json!(url), Value::Null)
         } else {
-            LinkAction::Updated
+            (Value::Null, json!(url))
         };
-        out.push(HistoryEntry::Link {
-            txn_id,
-            at,
-            actor,
-            action,
-            link,
-        });
+        Ok(Activity {
+            at: r.get(0)?,
+            by: r.get(1)?,
+            on: "link".into(),
+            changes: vec![Change {
+                field: "link".into(),
+                from,
+                to,
+            }],
+        })
+    })? {
+        out.push(row?);
     }
-    // Stable: within one txn the item revision precedes its link revisions.
-    out.sort_by_key(HistoryEntry::txn_id);
+    let mut stmt = c.prepare(
+        "SELECT t.at, t.actor, e.kind, e.body FROM entries e JOIN txns t ON t.id = e.txn_id
+         WHERE e.item_id = ?1",
+    )?;
+    for row in stmt.query_map([id], |r| {
+        let kind: String = r.get(2)?;
+        let body: Value = json_col(r, 3)?;
+        let to = match kind.as_str() {
+            "ask" => body["question"].clone(),
+            "answer" => body["answer"].clone(),
+            _ => body,
+        };
+        Ok(Activity {
+            at: r.get(0)?,
+            by: r.get(1)?,
+            on: "item".into(),
+            changes: vec![Change {
+                field: kind,
+                from: Value::Null,
+                to,
+            }],
+        })
+    })? {
+        out.push(row?);
+    }
     Ok(out)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn store() -> Store {
-        let mut s = Store::open_in_memory("test").unwrap();
-        s.create_board(NewBoard {
-            slug: "b".into(),
-            name: Some("Board".into()),
-            columns: Some(parse_columns("todo:To do,doing:Doing,done:Done")),
-        })
-        .unwrap();
-        s
-    }
-
-    fn add(s: &mut Store, title: &str, status: &str) -> Item {
-        s.create_item(
-            "b",
-            NewItem {
-                title: title.into(),
-                status: Some(status.into()),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-    }
-
-    fn mv(s: &mut Store, id: i64, status: &str, before_id: Option<i64>) -> Item {
-        s.patch_item(
-            id,
-            ItemPatch {
-                mv: Some(Move {
-                    status: status.into(),
-                    before_id,
-                }),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-    }
-
-    fn order(s: &Store, status: &str) -> Vec<String> {
-        s.board_with_items("b", false)
-            .unwrap()
-            .items
-            .into_iter()
-            .filter(|i| i.status == status)
-            .map(|i| i.title)
-            .collect()
-    }
-
-    #[test]
-    fn append_only_enforced() {
-        let mut s = store();
-        add(&mut s, "x", "todo");
-        for sql in [
-            "UPDATE item_revs SET title = 'y'",
-            "DELETE FROM item_revs",
-            "UPDATE txns SET actor = 'z'",
-            "DELETE FROM txns",
-            "UPDATE board_revs SET name = 'n'",
-            "DELETE FROM boards",
-            "DELETE FROM items",
-        ] {
-            let err = s.conn.execute(sql, []).unwrap_err().to_string();
-            assert!(err.contains("append-only"), "{sql}: {err}");
-        }
-    }
-
-    #[test]
-    fn edits_create_revisions_and_history() {
-        let mut s = store();
-        let it = add(&mut s, "first", "todo");
-        assert_eq!(it.rev, 1);
-        let it = s
-            .patch_item(
-                it.id,
-                ItemPatch {
-                    title: Some("renamed".into()),
-                    note: Some("blocked on X".into()),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(it.rev, 2);
-        // no-op edit writes nothing
-        let txns = s.max_txn().unwrap();
-        let same = s
-            .patch_item(
-                it.id,
-                ItemPatch {
-                    title: Some("renamed".into()),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(same.rev, 2);
-        assert_eq!(s.max_txn().unwrap(), txns);
-
-        let h = s.item_history(it.id).unwrap();
-        assert_eq!(h.len(), 2);
-        let HistoryEntry::Item { changes, .. } = &h[1] else {
-            panic!()
-        };
-        let fields: Vec<&str> = changes.iter().map(|c| c.field.as_str()).collect();
-        assert_eq!(fields, ["title", "note"]);
-        assert_eq!(changes[0].from, "first");
-        assert_eq!(changes[0].to, "renamed");
-    }
-
-    #[test]
-    fn rank_only_changes_omitted_from_history() {
-        let mut s = store();
-        let a = add(&mut s, "a", "todo");
-        let b = add(&mut s, "b", "todo");
-        let b2 = mv(&mut s, b.id, "todo", Some(a.id));
-        assert_eq!(b2.rev, 2);
-        assert_eq!(order(&s, "todo"), ["b", "a"]);
-        assert_eq!(s.item_history(b.id).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn stale_base_rev_conflicts() {
-        let mut s = store();
-        let it = add(&mut s, "x", "todo");
-        s.patch_item(
-            it.id,
-            ItemPatch {
-                base_rev: Some(1),
-                note: Some("n".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let err = s
-            .patch_item(
-                it.id,
-                ItemPatch {
-                    base_rev: Some(1),
-                    note: Some("m".into()),
-                    ..Default::default()
-                },
-            )
-            .unwrap_err();
-        assert!(matches!(err, Error::Conflict(_)), "{err}");
-    }
-
-    #[test]
-    fn column_removal_guard() {
-        let mut s = store();
-        let it = add(&mut s, "x", "doing");
-        let without_doing = || BoardPatch {
-            columns: Some(parse_columns("todo:To do,done:Done")),
-            ..Default::default()
-        };
-        assert!(matches!(
-            s.patch_board("b", without_doing()).unwrap_err(),
-            Error::Conflict(_)
-        ));
-        s.patch_item(
-            it.id,
-            ItemPatch {
-                deleted: Some(true),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let b = s.patch_board("b", without_doing()).unwrap();
-        assert_eq!(b.rev, 2);
-        // Restoring into a removed column is refused; with a move it works.
-        let err = s
-            .patch_item(
-                it.id,
-                ItemPatch {
-                    deleted: Some(false),
-                    ..Default::default()
-                },
-            )
-            .unwrap_err();
-        assert!(matches!(err, Error::Conflict(_)));
-        let it = s
-            .patch_item(
-                it.id,
-                ItemPatch {
-                    deleted: Some(false),
-                    mv: Some(Move {
-                        status: "todo".into(),
-                        before_id: None,
-                    }),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(it.status, "todo");
-        assert!(!it.deleted);
-    }
-
-    #[test]
-    fn move_uses_midpoint_and_end() {
-        let mut s = store();
-        let a = add(&mut s, "a", "todo");
-        let b = add(&mut s, "b", "todo");
-        let c = add(&mut s, "c", "doing");
-        assert_eq!((a.rank, b.rank, c.rank), (1.0, 2.0, 1.0));
-        let c = mv(&mut s, c.id, "todo", Some(b.id));
-        assert_eq!(c.rank, 1.5);
-        assert_eq!(order(&s, "todo"), ["a", "c", "b"]);
-        let a = mv(&mut s, a.id, "todo", None);
-        assert_eq!(a.rank, 3.0);
-        assert_eq!(order(&s, "todo"), ["c", "b", "a"]);
-        // moving to the end when already last is a no-op
-        assert_eq!(mv(&mut s, a.id, "todo", None).rev, a.rev);
-        let d = mv(&mut s, b.id, "done", None);
-        assert_eq!((d.status.as_str(), d.rank), ("done", 1.0));
-    }
-
-    #[test]
-    fn move_rebalances_when_gap_exhausted() {
-        let mut s = store();
-        let a = add(&mut s, "a", "todo");
-        let b = add(&mut s, "b", "todo");
-        add(&mut s, "x", "todo");
-        add(&mut s, "y", "todo");
-        // Keep inserting directly after `a`, halving the gap until it underflows.
-        for _ in 0..80 {
-            let items = s.board_with_items("b", false).unwrap().items;
-            assert_eq!(items[0].id, a.id);
-            let m = items[2..]
-                .iter()
-                .find(|i| i.title == "x" || i.title == "y")
-                .unwrap()
-                .id;
-            mv(&mut s, m, "todo", Some(items[1].id));
-        }
-        let items = s.board_with_items("b", false).unwrap().items;
-        assert_eq!(items[0].id, a.id);
-        assert!(items.windows(2).all(|w| w[0].rank < w[1].rank));
-        assert!(s.item(b.id).unwrap().rev > 1, "b was never rebalanced");
-        assert_eq!(s.item_history(b.id).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn links_add_dedupe_remove() {
-        let mut s = store();
-        let it = add(&mut s, "x", "todo");
-        let l = s
-            .add_link(it.id, "https://github.com/o/r/pull/1", Some("PR".into()))
-            .unwrap();
-        assert_eq!(l.kind, "github_pr");
-        assert!(matches!(
-            s.add_link(it.id, "o/r#1", None).unwrap_err(),
-            Error::Conflict(_)
-        ));
-        let l2 = s
-            .patch_link(
-                l.id,
-                LinkPatch {
-                    base_rev: Some(1),
-                    label: Some("renamed".into()),
-                },
-            )
-            .unwrap();
-        assert_eq!(l2.rev, 2);
-        s.remove_link(l.id).unwrap();
-        assert!(s.item(it.id).unwrap().links.is_empty());
-        let h = s.item_history(it.id).unwrap();
-        let actions: Vec<LinkAction> = h
-            .iter()
-            .filter_map(|e| match e {
-                HistoryEntry::Link { action, .. } => Some(*action),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            actions,
-            [LinkAction::Added, LinkAction::Updated, LinkAction::Removed]
-        );
-        // re-adding after removal is allowed
-        s.add_link(it.id, "o/r#1", None).unwrap();
-    }
-
-    #[test]
-    fn create_item_with_links_is_one_txn() {
-        let mut s = store();
-        let before = s.max_txn().unwrap();
-        let it = s
-            .create_item(
-                "b",
-                NewItem {
-                    title: "t".into(),
-                    links: vec![
-                        "https://globex.atlassian.net/browse/NEG-1".into(),
-                        "https://x.sentry.io/issues/9/".into(),
-                    ],
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(s.max_txn().unwrap(), before + 1);
-        assert_eq!(it.links.len(), 2);
-        assert_eq!(it.status, "todo");
-    }
-
-    #[test]
-    fn board_slug_rules_and_history() {
-        let mut s = store();
-        assert!(matches!(
-            s.create_board(NewBoard {
-                slug: "b".into(),
-                ..Default::default()
-            })
-            .unwrap_err(),
-            Error::Conflict(_)
-        ));
-        assert!(matches!(
-            s.create_board(NewBoard {
-                slug: "Bad Slug".into(),
-                ..Default::default()
-            })
-            .unwrap_err(),
-            Error::BadRequest(_)
-        ));
-        s.patch_board(
-            "b",
-            BoardPatch {
-                name: Some("Renamed".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let h = s.board_history("b").unwrap();
-        assert_eq!(h.len(), 2);
-        let HistoryEntry::Board { changes, .. } = &h[1] else {
-            panic!()
-        };
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].field, "name");
-
-        // Archived boards keep their slug; reuse requires renaming the old board first.
-        s.patch_board(
-            "b",
-            BoardPatch {
-                archived: Some(true),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let new = || NewBoard {
-            slug: "b".into(),
-            ..Default::default()
-        };
-        assert!(matches!(
-            s.create_board(new()).unwrap_err(),
-            Error::Conflict(_)
-        ));
-        s.patch_board(
-            "b",
-            BoardPatch {
-                slug: Some("b-old".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        s.create_board(new()).unwrap();
-        assert!(s.board("b-old").unwrap().archived);
-        assert_eq!(s.board_history("b-old").unwrap().len(), 4);
-    }
-
-    #[test]
-    fn link_duplicates_compare_identity() {
-        let mut s = store();
-        let it = add(&mut s, "x", "todo");
-        s.add_link(it.id, "https://acme.sentry.io/issues/42/", None)
-            .unwrap();
-        for dup in [
-            "https://acme.sentry.io/organizations/acme/issues/42/",
-            "https://sentry.io/organizations/acme/issues/42/?project=1",
-        ] {
-            assert!(
-                matches!(s.add_link(it.id, dup, None), Err(Error::Conflict(_))),
-                "{dup}"
-            );
-        }
-        // Same Jira key on a different port is a different site.
-        s.add_link(it.id, "https://jira.example/browse/OPS-1", None)
-            .unwrap();
-        s.add_link(it.id, "https://jira.example:8443/browse/OPS-1", None)
-            .unwrap();
-        assert_eq!(s.item(it.id).unwrap().links.len(), 3);
-    }
-
-    #[test]
-    fn slack_channel_names_show_on_links() {
-        let mut s = store();
-        let it = add(&mut s, "x", "todo");
-        let url = "https://ws.slack.com/archives/C0123ABC/p1712345678123456";
-        let link = s.add_link(it.id, url, None).unwrap();
-        assert_eq!(link.channel_name, None);
-        assert!(s.set_slack_channel("C0123ABC", " #ops-alerts ").is_ok());
-        assert!(matches!(
-            s.set_slack_channel("#ops", "x"),
-            Err(Error::BadRequest(_))
-        ));
-        assert!(matches!(
-            s.set_slack_channel("C1", "a\x1b]8;;x"),
-            Err(Error::BadRequest(_))
-        ));
-        let named = |s: &Store| s.item(it.id).unwrap().links[0].channel_name.clone();
-        assert_eq!(named(&s).as_deref(), Some("ops-alerts"));
-        let hist = s.item_history(it.id).unwrap();
-        assert!(
-            hist.iter()
-                .any(|h| matches!(h, HistoryEntry::Link { link, .. }
-            if link.channel_name.as_deref() == Some("ops-alerts")))
-        );
-        s.set_slack_channel("C9", "unused").unwrap();
-        let chans: Vec<_> = s
-            .slack_channels()
-            .unwrap()
-            .into_iter()
-            .map(|c| (c.channel, c.name, c.links))
-            .collect();
-        assert_eq!(
-            chans,
-            [
-                ("C0123ABC".into(), Some("ops-alerts".into()), 1),
-                ("C9".into(), Some("unused".into()), 0)
-            ]
-        );
-        s.set_slack_channel("C0123ABC", "").unwrap();
-        assert_eq!(named(&s), None);
-    }
-
-    #[test]
-    fn delete_and_restore() {
-        let mut s = store();
-        let it = add(&mut s, "junk", "todo");
-        let set = |s: &mut Store, deleted| {
-            s.patch_item(
-                it.id,
-                ItemPatch {
-                    deleted: Some(deleted),
-                    ..Default::default()
-                },
-            )
-            .unwrap()
-        };
-        assert!(set(&mut s, true).deleted);
-        assert!(s.board_with_items("b", false).unwrap().items.is_empty());
-        assert_eq!(s.board_with_items("b", true).unwrap().items.len(), 1);
-        let restored = set(&mut s, false);
-        assert!(!restored.deleted);
-        assert_eq!(restored.status, "todo");
-        let fields: Vec<Vec<String>> = (s.item_history(it.id).unwrap().into_iter())
-            .filter_map(|e| match e {
-                HistoryEntry::Item { changes, .. } => {
-                    Some(changes.into_iter().map(|c| c.field).collect())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            fields,
-            [vec!["title", "status"], vec!["deleted"], vec!["deleted"]]
-        );
-    }
-
-    #[test]
-    fn hidden_columns_parse_and_default_status() {
-        let cols = parse_columns("archived:Archived:hidden,todo:To do");
-        assert!(cols[0].hidden && !cols[1].hidden);
-        assert_eq!(cols[0].name, "Archived");
-        let mut s = Store::open_in_memory("test").unwrap();
-        s.create_board(NewBoard {
-            slug: "h".into(),
-            name: None,
-            columns: Some(cols),
-        })
-        .unwrap();
-        let json = serde_json::to_value(&s.board("h").unwrap().columns).unwrap();
-        assert_eq!(json[0]["hidden"], json!(true));
-        assert!(json[1].get("hidden").is_none());
-        let it = s
-            .create_item(
-                "h",
-                NewItem {
-                    title: "x".into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(it.status, "todo");
-    }
-
-    /// A v1 database (archived flag) migrates to a hidden "archived" column on open.
-    #[test]
-    fn migrates_v1_archived_items_to_hidden_column() {
-        let dir = std::env::temp_dir().join(format!("brd-v1-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("brd.db");
-        {
-            let c = Connection::open(&path).unwrap();
-            c.execute_batch(&format!(
-                "{} PRAGMA user_version = 1;",
-                include_str!("schema.sql")
-            ))
-            .unwrap();
-            c.execute_batch(
-                r#"
-                INSERT INTO txns (id, at, actor) VALUES (1, '2026-01-01T00:00:00Z', 'cli'),
-                                                        (2, '2026-01-02T00:00:00Z', 'cli');
-                INSERT INTO boards (id) VALUES (1), (2);
-                INSERT INTO board_revs VALUES
-                  (1, 1, 1, 'one', 'One', '[{"key":"todo","name":"To do"},{"key":"done","name":"Done"}]', 0),
-                  (2, 1, 1, 'two', 'Two', '[{"key":"todo","name":"To do"},{"key":"archived","name":"Old"}]', 0);
-                INSERT INTO items (id, board_id) VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 2);
-                INSERT INTO item_revs (item_id, rev, txn_id, title, status, rank, archived) VALUES
-                  (1, 1, 1, 'A', 'done', 1, 0), (1, 2, 2, 'A', 'done', 1, 1),
-                  (2, 1, 1, 'B', 'done', 2, 0),
-                  (3, 1, 1, 'C', 'todo', 5, 1),
-                  (4, 1, 1, 'D', 'done', 3, 1),
-                  (5, 1, 1, 'E', 'todo', 1, 1);
-                "#,
-            )
-            .unwrap();
-        }
-        let s = Store::open(&path, "t").unwrap();
-        let one = s.board_with_items("one", false).unwrap();
-        let archived_col = one
-            .board
-            .columns
-            .iter()
-            .find(|c| c.key == "archived")
-            .unwrap();
-        assert!(archived_col.hidden);
-        assert_eq!(archived_col.name, "Archived");
-        let col = |key: &str| -> Vec<String> {
-            (one.items.iter())
-                .filter(|i| i.status == key)
-                .map(|i| i.title.clone())
-                .collect()
-        };
-        assert_eq!(col("archived"), ["A", "D", "C"]);
-        assert_eq!(col("done"), ["B"]);
-        // An existing "archived" column is reused and hidden, not duplicated.
-        let two = s.board("two").unwrap();
-        assert_eq!(two.columns.len(), 2);
-        assert!(two.columns[1].hidden && two.columns[1].name == "Old");
-        assert_eq!(s.item(5).unwrap().status, "archived");
-        // History shows the archive and the migration's move.
-        let h = s.item_history(1).unwrap();
-        let HistoryEntry::Item { actor, changes, .. } = h.last().unwrap() else {
-            panic!("expected item entry")
-        };
-        assert_eq!(actor, "migration");
-        let got: Vec<(String, Value, Value)> = (changes.iter())
-            .map(|c| (c.field.clone(), c.from.clone(), c.to.clone()))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("status".into(), json!("done"), json!("archived")),
-                ("archived".into(), json!(true), json!(false)),
-            ]
-        );
-        assert!(matches!(&h[1], HistoryEntry::Item { changes, .. }
-            if changes.len() == 1 && changes[0].field == "archived"));
-        let txns = s.max_txn().unwrap();
-        drop(s);
-        // Reopening doesn't migrate again.
-        let s = Store::open(&path, "t").unwrap();
-        assert_eq!(s.max_txn().unwrap(), txns);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn concurrent_first_open_migrates_once() {
-        let dir = std::env::temp_dir().join(format!("brd-init-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("brd.db");
-        let handles: Vec<_> = (0..4)
-            .map(|_| {
-                let path = path.clone();
-                std::thread::spawn(move || Store::open(&path, "t").map(|_| ()))
-            })
-            .collect();
-        for h in handles {
-            h.join().unwrap().unwrap();
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
+#[path = "store_tests.rs"]
+mod tests;

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,22 +10,44 @@ use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
 use rust_embed::RustEmbed;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::json;
-use tokio::sync::watch;
+use serde_json::{Value, json};
+use tokio::sync::{Notify, watch};
 use tokio_stream::wrappers::WatchStream;
 
+use crate::sources::jira::Jira;
+use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
+use crate::{ops, sync};
 use brd_model::*;
+
+/// How often sources are read while a page is open, and while none is.
+const SYNC_WATCHED: Duration = Duration::from_secs(60);
+const SYNC_IDLE: Duration = Duration::from_secs(600);
 
 #[derive(Clone)]
 pub struct AppState {
     store: Arc<Mutex<Store>>,
     changes: watch::Receiver<i64>,
+    /// Wakes the sender: something was queued.
+    wake: Arc<Notify>,
+    pages: Arc<AtomicUsize>,
+}
+
+impl AppState {
+    pub fn new(store: Arc<Mutex<Store>>, changes: watch::Receiver<i64>) -> Self {
+        Self {
+            store,
+            changes,
+            wake: Arc::default(),
+            pages: Arc::default(),
+        }
+    }
 }
 
 pub struct ApiError(StatusCode, String);
@@ -63,14 +86,12 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Body<T> {
     }
 }
 
-fn parse_id(s: &str) -> Result<i64, ApiError> {
-    s.parse()
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, format!("invalid id '{s}'")))
-}
-
-fn flag(q: &HashMap<String, String>, key: &str) -> bool {
-    q.get(key)
-        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | "yes" | ""))
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 async fn run<T: Send + 'static>(
@@ -78,68 +99,78 @@ async fn run<T: Send + 'static>(
     f: impl FnOnce(&mut Store) -> store::Result<T> + Send + 'static,
 ) -> ApiResult<T> {
     let store = st.store.clone();
-    let out = tokio::task::spawn_blocking(move || f(&mut store.lock().expect("store lock")))
-        .await
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
-    Ok(Json(out))
+    Ok(Json(
+        blocking(move || f(&mut store.lock().expect("store lock"))).await??,
+    ))
 }
 
-pub fn app(store: Arc<Mutex<Store>>, changes: watch::Receiver<i64>) -> Router {
+pub fn app(state: AppState) -> Router {
     let api = Router::new()
-        .route("/boards", get(list_boards).post(create_board))
-        .route("/boards/{slug}", get(get_board).patch(patch_board))
-        .route("/boards/{slug}/history", get(board_history))
-        .route("/boards/{slug}/activity", get(board_activity))
-        .route("/boards/{slug}/items", axum::routing::post(create_item))
-        .route("/items/{id}", get(get_item).patch(patch_item))
-        .route("/items/{id}/history", get(item_history))
-        .route("/items/{id}/links", axum::routing::post(add_link))
-        .route("/links/{id}", patch(patch_link).delete(remove_link))
-        .route("/parse-link", get(parse_link))
+        .route("/boards", get(list_boards))
+        .route("/boards/{slug}", get(view))
+        .route("/boards/{slug}/items", post(create_item))
+        .route("/boards/{slug}/sync", post(sync_now))
+        .route("/boards/{slug}/people", get(people))
+        .route("/items/{id}", get(detail).patch(patch_item))
+        .route("/items/{id}/{act}", post(item_act))
+        .route("/links/{id}", axum::routing::delete(remove_link))
+        .route("/asks/{id}/answer", post(answer))
+        .route("/ops/{id}/{act}", post(op_act))
         .route("/events", get(events))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such endpoint".into()) });
     Router::new()
         .nest("/api", api)
         .fallback(static_file)
-        .layer(axum::middleware::from_fn(local_host_only))
-        .with_state(AppState { store, changes })
+        .layer(axum::middleware::from_fn(local_only))
+        .with_state(state)
 }
 
-/// Reject requests whose Host isn't loopback, so a web page can't reach the API via DNS rebinding.
-async fn local_host_only(req: Request, next: axum::middleware::Next) -> Response {
-    let host = req
-        .headers()
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("");
+/// Refuse requests from other sites: a `Host` that isn't loopback (DNS rebinding), or an `Origin`
+/// that isn't this server. This API can write to Jira as you.
+async fn local_only(req: Request, next: axum::middleware::Next) -> Response {
+    match foreign(req.headers()) {
+        Some(why) => ApiError(StatusCode::FORBIDDEN, why).into_response(),
+        None => next.run(req).await,
+    }
+}
+
+fn foreign(headers: &header::HeaderMap) -> Option<String> {
+    let get = |name| (headers.get(name)).map(|h| h.to_str().unwrap_or("?"));
+    let host = get(header::HOST).unwrap_or("");
     let name = match host.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
         None => host.split(':').next().unwrap_or(""),
     };
-    if matches!(name, "localhost" | "127.0.0.1" | "::1") {
-        next.run(req).await
-    } else {
-        ApiError(StatusCode::FORBIDDEN, format!("host '{host}' not allowed")).into_response()
+    if !matches!(name, "localhost" | "127.0.0.1" | "::1") {
+        return Some(format!("host '{host}' not allowed"));
     }
+    get(header::ORIGIN)
+        .filter(|o| *o != format!("http://{host}"))
+        .map(|o| format!("origin '{o}' not allowed"))
 }
 
 /// Serve on 127.0.0.1:`port`, pushing an SSE event whenever any writer (incl. the CLI) commits.
-pub async fn serve(store: Store, port: u16, open: bool) -> anyhow::Result<()> {
+pub async fn serve(store: Store, port: u16, open: bool, offline: bool) -> anyhow::Result<()> {
     let store = Arc::new(Mutex::new(store));
-    let (tx, rx) = watch::channel(store.lock().expect("store lock").max_txn()?);
-    let poll_store = store.clone();
+    let (tx, rx) = watch::channel(store.lock().expect("store lock").pulse()?);
+    let state = AppState::new(store.clone(), rx);
+    let polled = store.clone();
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
             tick.tick().await;
-            let s = poll_store.clone();
+            let s = polled.clone();
             let latest =
-                tokio::task::spawn_blocking(move || s.lock().expect("store lock").max_txn()).await;
-            if let Ok(Ok(id)) = latest {
-                tx.send_if_modified(|cur| std::mem::replace(cur, id) != id);
+                tokio::task::spawn_blocking(move || s.lock().expect("store lock").pulse()).await;
+            if let Ok(Ok(n)) = latest {
+                tx.send_if_modified(|cur| std::mem::replace(cur, n) != n);
             }
         }
     });
+    if !offline {
+        tokio::spawn(sender(state.clone()));
+        tokio::spawn(reader(state.clone()));
+    }
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let url = format!("http://{}", listener.local_addr()?);
@@ -152,129 +183,339 @@ pub async fn serve(store: Store, port: u16, open: bool) -> anyhow::Result<()> {
         };
         let _ = std::process::Command::new(opener).arg(&url).spawn();
     }
-    axum::serve(listener, app(store, rx)).await?;
+    axum::serve(listener, app(state)).await?;
     Ok(())
 }
 
-async fn list_boards(
+/// Sends queued writes as they come. The CLI queues without waking us, so look regularly too.
+async fn sender(st: AppState) {
+    loop {
+        let store = st.store.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            ops::settle_lost(&store).and_then(|()| ops::run_queued(&store))
+        })
+        .await;
+        if let Ok(Err(e)) = done {
+            eprintln!("brd: writes: {e}");
+        }
+        tokio::select! {
+            () = st.wake.notified() => {}
+            () = tokio::time::sleep(Duration::from_secs(5)) => {}
+        }
+    }
+}
+
+/// Reads the sources on a clock, faster while a page is open.
+async fn reader(st: AppState) {
+    let mut last: Option<tokio::time::Instant> = None;
+    loop {
+        let every = if st.pages.load(Ordering::Relaxed) > 0 {
+            SYNC_WATCHED
+        } else {
+            SYNC_IDLE
+        };
+        if last.is_none_or(|at| at.elapsed() >= every) {
+            last = Some(tokio::time::Instant::now());
+            let store = st.store.clone();
+            let done = tokio::task::spawn_blocking(move || {
+                let boards = store.lock().expect("store lock").list_boards(false)?;
+                for b in boards {
+                    if let Err(e) = sync::run(&store, &b.slug) {
+                        eprintln!("brd: sync {}: {e}", b.slug);
+                    }
+                }
+                store::Result::Ok(())
+            })
+            .await;
+            if let Ok(Err(e)) = done {
+                eprintln!("brd: sync: {e}");
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+type Flags = Query<HashMap<String, String>>;
+
+fn flag(q: &HashMap<String, String>, key: &str) -> bool {
+    q.get(key)
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true" | ""))
+}
+
+async fn list_boards(State(st): State<AppState>) -> ApiResult<Vec<BoardSummary>> {
+    run(&st, |s| s.summaries()).await
+}
+
+async fn view(
     State(st): State<AppState>,
-    Query(q): Query<HashMap<String, String>>,
-) -> ApiResult<Vec<Board>> {
+    Path(slug): Path<String>,
+    Query(q): Flags,
+) -> ApiResult<BoardView> {
     let all = flag(&q, "all");
-    run(&st, move |s| s.list_boards(all)).await
-}
-
-async fn create_board(State(st): State<AppState>, Body(b): Body<NewBoard>) -> ApiResult<Board> {
-    run(&st, move |s| s.create_board(b)).await
-}
-
-async fn get_board(
-    State(st): State<AppState>,
-    Path(slug): Path<String>,
-    Query(q): Query<HashMap<String, String>>,
-) -> ApiResult<BoardWithItems> {
-    let deleted = flag(&q, "deleted");
-    run(&st, move |s| s.board_with_items(&slug, deleted)).await
-}
-
-async fn patch_board(
-    State(st): State<AppState>,
-    Path(slug): Path<String>,
-    Body(p): Body<BoardPatch>,
-) -> ApiResult<Board> {
-    run(&st, move |s| s.patch_board(&slug, p)).await
-}
-
-async fn board_history(
-    State(st): State<AppState>,
-    Path(slug): Path<String>,
-) -> ApiResult<Vec<HistoryEntry>> {
-    run(&st, move |s| s.board_history(&slug)).await
-}
-
-async fn board_activity(
-    State(st): State<AppState>,
-    Path(slug): Path<String>,
-) -> ApiResult<Vec<ActivityEntry>> {
-    run(&st, move |s| s.board_activity(&slug, 100)).await
+    run(&st, move |s| s.view(&slug, all)).await
 }
 
 async fn create_item(
     State(st): State<AppState>,
     Path(slug): Path<String>,
     Body(mut i): Body<NewItem>,
-) -> ApiResult<Item> {
-    i.links = upgrade(i.links).await;
-    run(&st, move |s| s.create_item(&slug, i)).await
+) -> ApiResult<Row> {
+    i.links = blocking(move || i.links.iter().map(|u| sentry::upgrade(u)).collect()).await?;
+    run(&st, move |s| {
+        let id = s.create_item(&slug, i)?.id;
+        s.row(id)
+    })
+    .await
 }
 
-async fn get_item(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Item> {
-    let id = parse_id(&id)?;
-    run(&st, move |s| s.item(id)).await
+async fn sync_now(State(st): State<AppState>, Path(slug): Path<String>) -> ApiResult<BoardView> {
+    let store = st.store.clone();
+    let view = blocking(move || {
+        sync::run(&store, &slug)?;
+        store.lock().expect("store lock").view(&slug, false)
+    })
+    .await??;
+    Ok(Json(view))
+}
+
+/// People a ticket can be assigned to, from Jira.
+async fn people(
+    State(st): State<AppState>,
+    Path(slug): Path<String>,
+    Query(q): Flags,
+) -> ApiResult<Vec<Person>> {
+    let query = q.get("q").cloned().unwrap_or_default();
+    let store = st.store.clone();
+    let found = blocking(move || {
+        let board = store.lock().expect("store lock").board(&slug)?;
+        let Some(JiraSource {
+            site,
+            project: Some(project),
+            ..
+        }) = board.sources.jira
+        else {
+            return Ok(vec![]);
+        };
+        Jira::new(&site)
+            .and_then(|j| j.people(&project, &query))
+            .map_err(store::Error::BadRequest)
+    })
+    .await??;
+    Ok(Json(found))
+}
+
+async fn detail(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Detail> {
+    run(&st, move |s| s.detail(id)).await
 }
 
 async fn patch_item(
     State(st): State<AppState>,
-    Path(id): Path<String>,
+    Path(id): Path<i64>,
     Body(p): Body<ItemPatch>,
-) -> ApiResult<Item> {
-    let id = parse_id(&id)?;
-    run(&st, move |s| s.patch_item(id, p)).await
+) -> ApiResult<Row> {
+    run(&st, move |s| {
+        s.patch_item(id, p)?;
+        s.row(id)
+    })
+    .await
 }
 
-async fn item_history(
+#[derive(Default, Deserialize)]
+struct Ack {
+    /// The mark to put back; absent acknowledges now.
+    #[serde(default)]
+    at: Option<String>,
+}
+
+async fn item_act(
     State(st): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Vec<HistoryEntry>> {
-    let id = parse_id(&id)?;
-    run(&st, move |s| s.item_history(id)).await
+    Path((id, act)): Path<(i64, String)>,
+    Body(body): Body<Value>,
+) -> ApiResult<Value> {
+    fn read<T: DeserializeOwned>(v: Value) -> store::Result<T> {
+        serde_json::from_value(v).map_err(|e| store::Error::BadRequest(e.to_string()))
+    }
+    let writes = matches!(act.as_str(), "write" | "push" | "ticket");
+    let out = match act.as_str() {
+        "links" => {
+            let mut l: NewLink = read(body)?;
+            l.url = blocking(move || sentry::upgrade(&l.url)).await?;
+            run(&st, move |s| Ok(json!(s.add_link(id, &l.url, l.label)?))).await
+        }
+        "priority" => {
+            // The doc states it when there is one, and the ticket follows.
+            let p: Priority = read(body)?;
+            let r = run(&st, move |s| set_priority(s, id, p)).await;
+            st.wake.notify_one();
+            return Ok(Json(json!({ "op": r?.0 })));
+        }
+        _ => {
+            run(&st, move |s| match act.as_str() {
+                "ack" => {
+                    let at = store::now();
+                    Ok(json!({ "prior": s.mark(id, Some(&at))? }))
+                }
+                "unack" => {
+                    let a: Ack = read(body)?;
+                    s.mark(id, a.at.as_deref())?;
+                    Ok(Value::Null)
+                }
+                "release" => s.release(id).map(|()| Value::Null),
+                "seen" => s.add_occurrence(id, read(body)?).map(|()| Value::Null),
+                "ask" => Ok(json!(s.ask(id, read(body)?)?)),
+                "write" => Ok(json!({ "op": s.enqueue(id, read(body)?)? })),
+                "push" => Ok(json!({ "ops": push(s, id, &read(body)?)? })),
+                "ticket" => Ok(json!({ "op": new_ticket(s, id, None)? })),
+                _ => Err(store::Error::NotFound(format!("no action '{act}'"))),
+            })
+            .await
+        }
+    };
+    if writes {
+        st.wake.notify_one();
+    }
+    out
 }
 
-async fn add_link(
-    State(st): State<AppState>,
-    Path(id): Path<String>,
-    Body(l): Body<NewLink>,
-) -> ApiResult<Link> {
-    let id = parse_id(&id)?;
-    let url = upgrade(vec![l.url]).await.remove(0);
-    run(&st, move |s| s.add_link(id, &url, l.label)).await
+/// Queue the writes that bring an item's ticket in line with its doc and PRs.
+pub fn push(s: &mut Store, id: i64, p: &PushRequest) -> store::Result<Vec<Op>> {
+    let d = s.detail(id)?;
+    let mut writes: Vec<Write> = d.row.drift.iter().filter_map(|x| x.fix.clone()).collect();
+    if p.description {
+        let Some(proj) = d.projection else {
+            return Err(store::Error::BadRequest(format!(
+                "{} has no doc with a ticket to push to",
+                d.row.name()
+            )));
+        };
+        if !writes.iter().any(|w| matches!(w, Write::Description(_))) {
+            writes.push(Write::Description(proj.want));
+        }
+        if proj.edited && !p.force {
+            return Err(store::Error::Conflict(format!(
+                "{}'s description in Jira isn't one brd wrote; look at the diff, then push with force",
+                d.row.name()
+            )));
+        }
+    } else {
+        writes.retain(|w| !matches!(w, Write::Description(_)));
+    }
+    let mut out = vec![];
+    for w in writes {
+        out.extend(s.enqueue(id, w)?);
+    }
+    Ok(out)
 }
 
-async fn patch_link(
-    State(st): State<AppState>,
-    Path(id): Path<String>,
-    Body(p): Body<LinkPatch>,
-) -> ApiResult<Link> {
-    let id = parse_id(&id)?;
-    run(&st, move |s| s.patch_link(id, p)).await
+/// Create the ticket an item lacks, from its doc or its brief.
+pub fn new_ticket(s: &mut Store, id: i64, parent: Option<String>) -> store::Result<Option<Op>> {
+    let d = s.detail(id)?;
+    let mut description = match &d.doc {
+        Some(doc) => derive::project(doc),
+        None => d.row.brief.clone(),
+    };
+    if d.doc.is_none() {
+        if !d.row.seen.is_empty() {
+            description.push_str("\n\n**Seen**\n");
+            for o in &d.row.seen {
+                let at = o.at.as_deref().unwrap_or_default();
+                let place = o
+                    .place
+                    .as_deref()
+                    .map(|p| format!(" {p}"))
+                    .unwrap_or_default();
+                let at = at.get(..16).unwrap_or(at).replace('T', " ");
+                description.push_str(&format!("\n- {at}Z{place} {}", o.text));
+            }
+        }
+        for l in d.row.links.iter().filter(|l| l.kind != "slack") {
+            description.push_str(&format!("\n\n[{}]({})", l.text(), l.url));
+        }
+    }
+    s.enqueue(
+        id,
+        Write::Create(NewTicket {
+            title: d.row.title.clone(),
+            issue_type: if d.doc.is_some() { "Task" } else { "Bug" }.into(),
+            priority: d.row.priority,
+            parent,
+            description,
+        }),
+    )
 }
 
-async fn remove_link(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<Link> {
-    let id = parse_id(&id)?;
+/// Set a priority where it is stated: in the doc, and on the ticket that follows it.
+pub fn set_priority(s: &mut Store, id: i64, p: Priority) -> store::Result<(Option<Op>, bool)> {
+    let d = s.detail(id)?;
+    let mut in_doc = false;
+    if let Some(doc) = &d.doc {
+        docs::set_front(&doc.root, &doc.path, "priority", &p.name().to_lowercase())
+            .map_err(store::Error::BadRequest)?;
+        s.learn_doc(Doc {
+            priority: Some(p),
+            ..doc.clone()
+        })?;
+        in_doc = true;
+    }
+    if d.row.key.is_none() {
+        if in_doc {
+            return Ok((None, true));
+        }
+        return Err(store::Error::BadRequest(
+            "a local item has no priority: it has no ticket or doc to state it".into(),
+        ));
+    }
+    Ok((s.enqueue(id, Write::Priority(p))?, in_doc))
+}
+
+async fn remove_link(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Link> {
     run(&st, move |s| s.remove_link(id)).await
 }
 
-async fn parse_link(Query(q): Query<HashMap<String, String>>) -> ApiResult<ParsedLink> {
-    let url = q
-        .get("url")
-        .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "missing ?url=".into()))?;
-    let url = upgrade(vec![url.clone()]).await.remove(0);
-    Ok(Json(store::parse_link(&url)?))
+#[derive(Deserialize)]
+struct Answer {
+    answer: String,
 }
 
-/// Canonicalize pasted links (network lookups) before taking the store lock.
-async fn upgrade(urls: Vec<String>) -> Vec<String> {
-    let fallback = urls.clone();
-    tokio::task::spawn_blocking(move || urls.iter().map(|u| crate::resolve::upgrade(u)).collect())
-        .await
-        .unwrap_or(fallback)
+async fn answer(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Body(a): Body<Answer>,
+) -> ApiResult<Ask> {
+    run(&st, move |s| s.answer(id, &a.answer)).await
+}
+
+async fn op_act(
+    State(st): State<AppState>,
+    Path((id, act)): Path<(i64, String)>,
+    Body(_): Body<Value>,
+) -> ApiResult<Option<Op>> {
+    let out = run(&st, move |s| match act.as_str() {
+        "retry" => s.retry_op(id).map(Some),
+        "drop" => s.drop_op(id).map(|()| None),
+        "undo" => s.undo_op(id),
+        _ => Err(store::Error::NotFound(format!("no action '{act}'"))),
+    })
+    .await;
+    st.wake.notify_one();
+    out
+}
+
+/// Counts an open page for as long as its event stream lives.
+struct Page(Arc<AtomicUsize>);
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 async fn events(State(st): State<AppState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let stream = WatchStream::from_changes(st.changes).map(|id| {
-        Ok(Event::default()
-            .event("change")
-            .data(json!({ "txn_id": id }).to_string()))
+    st.pages.fetch_add(1, Ordering::Relaxed);
+    let page = Page(st.pages.clone());
+    let stream = WatchStream::from_changes(st.changes).map(move |n| {
+        let _open = &page;
+        Ok(Event::default().event("change").data(n.to_string()))
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -311,161 +552,16 @@ async fn static_file(uri: Uri) -> Response {
     if path.rsplit('/').next().is_some_and(|seg| seg.contains('.')) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let html = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
     match Assets::get("index.html") {
-        Some(index) => (
-            [
-                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (header::CACHE_CONTROL, "no-cache"),
-            ],
-            index.data,
-        )
-            .into_response(),
-        None => (
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            NOT_BUILT,
-        )
-            .into_response(),
+        Some(index) => (html, index.data).into_response(),
+        None => (html, NOT_BUILT).into_response(),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::Body as HttpBody;
-    use http_body_util::BodyExt;
-    use serde_json::Value;
-    use tower::ServiceExt;
-
-    fn test_app() -> Router {
-        let store = Store::open_in_memory("web").unwrap();
-        let (_tx, rx) = watch::channel(0);
-        app(Arc::new(Mutex::new(store)), rx)
-    }
-
-    async fn call(
-        app: &Router,
-        method: &str,
-        uri: &str,
-        body: Option<Value>,
-    ) -> (StatusCode, Value) {
-        let req = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header(header::HOST, "127.0.0.1:7777");
-        let req = match body {
-            Some(b) => req
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(HttpBody::from(b.to_string())),
-            None => req.body(HttpBody::empty()),
-        }
-        .unwrap();
-        let res = app.clone().oneshot(req).await.unwrap();
-        let status = res.status();
-        let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        (status, v)
-    }
-
-    #[tokio::test]
-    async fn api_smoke() {
-        let app = test_app();
-        let (st, b) = call(
-            &app,
-            "POST",
-            "/api/boards",
-            Some(json!({"slug": "ops", "name": "Ops", "columns": [
-                {"key": "todo", "name": "To do"}, {"key": "done", "name": "Done", "wip_limit": 3}
-            ]})),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{b}");
-        assert_eq!(b["columns"][1]["wip_limit"], 3);
-
-        let (st, item) = call(
-            &app,
-            "POST",
-            "/api/boards/ops/items",
-            Some(
-                json!({"title": "Fix it", "links": ["https://globex.atlassian.net/browse/NEG-9"]}),
-            ),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{item}");
-        assert_eq!(item["status"], "todo");
-        assert_eq!(item["links"][0]["kind"], "jira");
-        assert_eq!(item["links"][0]["ref"]["key"], "NEG-9");
-        let id = item["id"].as_i64().unwrap();
-
-        let (st, item) = call(
-            &app,
-            "PATCH",
-            &format!("/api/items/{id}"),
-            Some(json!({"base_rev": 1, "note": "waiting", "move": {"status": "done", "before_id": null}})),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{item}");
-        assert_eq!(
-            (item["rev"].as_i64(), item["status"].as_str()),
-            (Some(2), Some("done"))
-        );
-
-        let (st, err) = call(
-            &app,
-            "PATCH",
-            &format!("/api/items/{id}"),
-            Some(json!({"base_rev": 1, "note": "stale"})),
-        )
-        .await;
-        assert_eq!(st, StatusCode::CONFLICT);
-        assert!(err["error"].is_string());
-
-        let (st, link) = call(
-            &app,
-            "POST",
-            &format!("/api/items/{id}/links"),
-            Some(json!({"url": "https://globex.slack.com/archives/C1/p1712345678123456"})),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{link}");
-        let (st, _) = call(&app, "DELETE", &format!("/api/links/{}", link["id"]), None).await;
-        assert_eq!(st, StatusCode::OK);
-
-        let (_, hist) = call(&app, "GET", &format!("/api/items/{id}/history"), None).await;
-        let kinds: Vec<&str> = hist
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["type"].as_str().unwrap())
-            .collect();
-        assert_eq!(kinds, ["item", "link", "item", "link", "link"]);
-        assert_eq!(hist[4]["action"], "removed");
-
-        let (_, board) = call(&app, "GET", "/api/boards/ops", None).await;
-        assert_eq!(board["board"]["slug"], "ops");
-        assert_eq!(board["items"].as_array().unwrap().len(), 1);
-
-        let (_, act) = call(&app, "GET", "/api/boards/ops/activity", None).await;
-        assert_eq!(act[0]["item_title"], "Fix it");
-        assert_eq!(act[0]["type"], "link");
-
-        let (st, parsed) = call(&app, "GET", "/api/parse-link?url=o%2Fr%2342", None).await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(parsed["kind"], "github_pr");
-
-        let (st, err) = call(&app, "POST", "/api/boards", Some(json!({"nope": 1}))).await;
-        assert_eq!(st, StatusCode::BAD_REQUEST);
-        assert!(err["error"].is_string());
-        let (st, _) = call(&app, "GET", "/api/items/999", None).await;
-        assert_eq!(st, StatusCode::NOT_FOUND);
-        let (st, _) = call(&app, "GET", "/api/nope", None).await;
-        assert_eq!(st, StatusCode::NOT_FOUND);
-
-        let req = Request::builder()
-            .uri("/api/boards")
-            .header(header::HOST, "evil.example:7777")
-            .body(HttpBody::empty())
-            .unwrap();
-        let res = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    }
-}
+#[path = "server_tests.rs"]
+mod tests;

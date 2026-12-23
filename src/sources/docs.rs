@@ -1,0 +1,350 @@
+//! Track docs: one markdown file per work item, in a directory per stage.
+
+use std::path::Path;
+use std::process::Command;
+
+use super::Result;
+use brd_model::*;
+
+const STAGES: [(&str, Stage); 3] = [
+    ("backlog", Stage::Backlog),
+    ("design", Stage::Design),
+    ("feature", Stage::Feature),
+];
+
+pub fn read(root: &str) -> Result<Vec<Doc>> {
+    let dir = Path::new(root);
+    if !STAGES.iter().any(|(s, _)| dir.join(s).is_dir()) {
+        return Err(format!("{root} has no backlog/, design/ or feature/"));
+    }
+    let web = blob_url(dir);
+    let mut out = vec![];
+    for (name, stage) in STAGES {
+        let Ok(entries) = std::fs::read_dir(dir.join(name)) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let file = e.file_name().to_string_lossy().into_owned();
+            let Some(stem) = file.strip_suffix(".md").filter(|s| *s != "README") else {
+                continue;
+            };
+            let text = std::fs::read_to_string(e.path()).map_err(|e| format!("{file}: {e}"))?;
+            out.push(parse(
+                root,
+                &format!("{name}/{file}"),
+                stem,
+                stage,
+                &text,
+                web.as_deref(),
+            ));
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// `https://<host>/<owner>/<repo>/blob/<branch>/` for the checkout's origin.
+fn blob_url(root: &Path) -> Option<String> {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let origin = git(&["remote", "get-url", "origin"])?;
+    let path = origin
+        .strip_prefix("https://")
+        .map(|s| s.rsplit('@').next().unwrap_or(s).to_string())
+        .or_else(|| origin.strip_prefix("git@").map(|s| s.replacen(':', "/", 1)))?;
+    let branch = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .and_then(|b| b.strip_prefix("origin/").map(String::from))
+        .unwrap_or_else(|| "master".into());
+    Some(format!(
+        "https://{}/blob/{branch}/",
+        path.trim_end_matches(".git")
+    ))
+}
+
+fn parse(root: &str, path: &str, name: &str, stage: Stage, text: &str, web: Option<&str>) -> Doc {
+    let (front, body) = split_front(text);
+    let field = |k: &str| {
+        front.lines().find_map(|l| {
+            let (key, v) = l.split_once(':')?;
+            (key.trim() == k).then(|| v.trim().trim_matches('"').to_string())
+        })
+    };
+    let mut title = name.replace('-', " ");
+    let (mut lede, mut block) = (vec![], String::new());
+    for p in paragraphs(body) {
+        if let Some(t) = p.strip_prefix("# ") {
+            title = t.trim().into();
+        } else if p.starts_with("## ") {
+            break;
+        } else {
+            let bare = unquote(&p);
+            let told = bare.starts_with("**Status") || (p.starts_with('>') && !block.is_empty());
+            if told {
+                block.push_str("\n\n");
+                block.push_str(&bare);
+            } else if !(p.starts_with("### ") || p.starts_with("```")) {
+                lede.push(p);
+            }
+        }
+    }
+    let base = web.map(|w| format!("{w}{path}"));
+    let link = |s: String| absolute(&s, base.as_deref());
+    let parts = labelled(&block);
+    let get = |label: &str| {
+        link(
+            (parts.iter())
+                .filter(|(l, _)| l.eq_ignore_ascii_case(label))
+                .map(|(_, t)| t.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+    };
+    Doc {
+        root: root.into(),
+        path: path.into(),
+        name: name.into(),
+        stage,
+        title,
+        ticket: field("jira").filter(|k| is_ticket_key(k)),
+        priority: field("priority").and_then(|p| Priority::parse(&p)),
+        lede: link(lede.join("\n\n")),
+        rulings: parts
+            .iter()
+            .filter(|(l, _)| {
+                let l = l.to_lowercase();
+                l.starts_with("open ") && (l.contains("ruling") || l.contains("question"))
+            })
+            .map(|(_, t)| link(t.clone()))
+            .filter(|t| !t.is_empty() && !t.to_lowercase().starts_with("none"))
+            .collect(),
+        status: get("status"),
+        next: get("next"),
+        prs: prs(&block),
+        url: base,
+    }
+}
+
+fn split_front(text: &str) -> (&str, &str) {
+    text.strip_prefix("---\n")
+        .and_then(|t| t.split_once("\n---\n"))
+        .unwrap_or(("", text))
+}
+
+fn paragraphs(body: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut cur: Vec<&str> = vec![];
+    // A quoted blank line separates paragraphs too.
+    for l in body.lines().chain([""]) {
+        if l.trim().is_empty() || l.trim() == ">" {
+            if !cur.is_empty() {
+                out.push(cur.join("\n"));
+                cur.clear();
+            }
+        } else {
+            cur.push(l);
+        }
+    }
+    out
+}
+
+fn unquote(p: &str) -> String {
+    (p.lines())
+        .map(|l| l.strip_prefix('>').map_or(l, str::trim_start))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `**Label:** text **Other:** text` as pairs. A label ends in a colon or a full stop inside its
+/// bold; other bold words belong to the text.
+fn labelled(block: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for (i, part) in block.split("**").enumerate() {
+        let label = part.trim().strip_suffix([':', '.']);
+        match (i % 2 == 1, label) {
+            (true, Some(l)) => out.push((l.trim().into(), String::new())),
+            (bold, _) => {
+                if let Some((_, t)) = out.last_mut() {
+                    if bold {
+                        t.push_str(&format!("**{part}**"));
+                    } else {
+                        t.push_str(part);
+                    }
+                }
+            }
+        }
+    }
+    for (_, t) in &mut out {
+        *t = t
+            .trim()
+            .trim_start_matches(':')
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    out
+}
+
+fn prs(text: &str) -> Vec<PrId> {
+    let mut out: Vec<PrId> = vec![];
+    for part in text.split("github.com/").skip(1) {
+        let mut segs = part.split(['/', ')', ' ', '#', '\n', '>', '"']);
+        if let (Some(owner), Some(repo), Some("pull"), Some(n)) =
+            (segs.next(), segs.next(), segs.next(), segs.next())
+            && let Ok(number) = n.trim_end_matches(|c: char| !c.is_ascii_digit()).parse()
+        {
+            let id = PrId {
+                owner: owner.into(),
+                repo: repo.into(),
+                number,
+            };
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// Links relative to the doc become links to the host, so they work from a ticket.
+fn absolute(text: &str, base: Option<&str>) -> String {
+    let Some(base) = base.and_then(|b| url::Url::parse(b).ok()) else {
+        return text.into();
+    };
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("](") {
+        let (before, after) = rest.split_at(at + 2);
+        out.push_str(before);
+        let end = after.find(')').unwrap_or(after.len());
+        let target = &after[..end];
+        match (target.contains("://"), base.join(target)) {
+            (false, Ok(u)) if !target.is_empty() => out.push_str(u.as_str()),
+            _ => out.push_str(target),
+        }
+        rest = &after[end..];
+    }
+    out + rest
+}
+
+/// Set `key: value` in a doc's frontmatter, adding the block when there is none. Nothing else in
+/// the file changes.
+pub fn set_front(root: &str, path: &str, key: &str, value: &str) -> Result<()> {
+    let file = Path::new(root).join(path);
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{path}: {e}"))?;
+    let new = with_front(&text, key, value);
+    if new == text {
+        return Ok(());
+    }
+    let tmp = file.with_extension(format!("md.brd-{}", std::process::id()));
+    let done = std::fs::write(&tmp, new).and_then(|()| std::fs::rename(&tmp, &file));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done.map_err(|e| format!("{path}: {e}"))
+}
+
+fn with_front(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key}: {value}");
+    let (front, body) = split_front(text);
+    if front.is_empty() && !text.starts_with("---\n") {
+        return format!("---\n{line}\n---\n\n{text}");
+    }
+    let is_key = |l: &str| l.split_once(':').is_some_and(|(k, _)| k.trim() == key);
+    let mut lines: Vec<&str> = front.lines().collect();
+    match lines.iter().position(|l| is_key(l)) {
+        Some(i) => lines[i] = &line,
+        None => lines.insert(0, &line),
+    }
+    format!("---\n{}\n---\n{body}", lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::LazyLock;
+
+    use super::*;
+
+    static DOC: LazyLock<Doc> = LazyLock::new(|| {
+        parse(
+            "/r",
+            "feature/drafts.md",
+            "drafts",
+            Stage::Feature,
+            "---\njira: PA-1068\npriority: high\n---\n\n# Drafts and small acts\n\n\
+             > **Status:** built. In review as admin\n> [#2063](https://github.com/acme/admin/pull/2063), then \
+             [#1177](https://github.com/acme/storefront/pull/1177).\n> **Next:** the **rest** of [the order](#how).\n>\n\
+             > **Open product ruling:** whether the switch stays.\n\n\
+             The [assistant](../docs/assistant.md) has two\nkinds of tool.\n\nSecond.\n\n## Why\n\nNot this.\n",
+            Some("https://github.com/acme/spec/blob/main/"),
+        )
+    });
+
+    #[test]
+    fn reads_a_track() {
+        let d = &*DOC;
+        assert_eq!(d.title, "Drafts and small acts");
+        assert_eq!(
+            (d.ticket.as_deref(), d.priority),
+            (Some("PA-1068"), Some(Priority::High))
+        );
+        assert_eq!(
+            d.lede,
+            "The [assistant](https://github.com/acme/spec/blob/main/docs/assistant.md) has two\nkinds of tool.\n\nSecond."
+        );
+        assert!(
+            d.status.starts_with("built. In review as admin [#2063]"),
+            "{}",
+            d.status
+        );
+        assert_eq!(
+            d.next,
+            "the **rest** of [the order](https://github.com/acme/spec/blob/main/feature/drafts.md#how)."
+        );
+        assert_eq!(d.rulings, ["whether the switch stays."]);
+        let prs: Vec<String> = d.prs.iter().map(PrId::short).collect();
+        assert_eq!(prs, ["admin#2063", "storefront#1177"]);
+    }
+
+    #[test]
+    fn status_without_a_quote_and_with_a_full_stop() {
+        let d = parse(
+            "/r",
+            "b/x.md",
+            "x",
+            Stage::Backlog,
+            "# X\n\n**Status.** Built. No open owner decisions.\n\nWhy.",
+            None,
+        );
+        assert_eq!(
+            (d.status.as_str(), d.lede.as_str()),
+            ("Built. No open owner decisions.", "Why.")
+        );
+        assert!(d.rulings.is_empty());
+    }
+
+    #[test]
+    fn frontmatter_edits_touch_one_line() {
+        let t = "---\npriority: low\n---\n\n# T\n\npriority: not this\n";
+        assert_eq!(
+            with_front(t, "priority", "high"),
+            t.replacen("low", "high", 1)
+        );
+        assert_eq!(
+            with_front(t, "jira", "PA-1"),
+            t.replacen("---\n", "---\njira: PA-1\n", 1)
+        );
+        assert_eq!(
+            with_front("# T\n", "jira", "PA-1"),
+            "---\njira: PA-1\n---\n\n# T\n"
+        );
+    }
+}

@@ -1,12 +1,14 @@
-//! Network lookups that canonicalize a pasted link before it is stored. Best effort: any
-//! failure (no token, offline, untrusted host) leaves the URL as pasted.
+//! Sentry issues that links name: their short id when a link is pasted, and whether they still
+//! fire. The first is best effort: any failure leaves the URL as pasted.
 
 use std::time::Duration;
 
 use serde_json::Value;
 use url::Url;
 
+use super::Result;
 use crate::links;
+use brd_model::{Remote, Sentry};
 
 /// A numeric Sentry issue URL becomes its short-ID form (`/issues/PROJ-2SJ/`), so both
 /// pastes of one issue share an identity and display a readable id.
@@ -18,6 +20,43 @@ pub fn upgrade(url: &str) -> String {
         Some(short) => req.canonical_with(&short),
         None => url.to_string(),
     }
+}
+
+/// The issues behind `(id, link URL)` pairs. One that can't be read is left out.
+pub fn read(wanted: &[(String, String)]) -> Result<Vec<Remote>> {
+    if wanted.is_empty() {
+        return Ok(vec![]);
+    }
+    if Credentials::load().is_none() {
+        return Err("no Sentry token: run `sentry-cli login`".into());
+    }
+    super::in_parallel(wanted, 1, |one| {
+        let (id, url) = &one[0];
+        let Some(req) = Credentials::load().and_then(|c| issue_request(url, c)) else {
+            return Ok(vec![]);
+        };
+        let Some(v) = fetch(&req) else {
+            return Ok(vec![]);
+        };
+        let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+        let ms = |t: String| match t.strip_suffix('Z') {
+            Some(b) if !b.contains('.') => format!("{b}.000Z"),
+            Some(b) => format!("{:.23}Z", b),
+            None => t,
+        };
+        Ok(vec![Remote::Sentry(Sentry {
+            id: id.clone(),
+            url: url.clone(),
+            title: s("title"),
+            status: s("status"),
+            count: v["count"]
+                .as_str()
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0),
+            first_seen: ms(s("firstSeen")),
+            last_seen: ms(s("lastSeen")),
+        })])
+    })
 }
 
 struct Credentials {
@@ -85,13 +124,15 @@ impl SentryRequest {
 /// The issue lookup for a numeric Sentry issue link, only when the link is on the configured
 /// Sentry server (or one of its org subdomains) — the token never goes to another host.
 fn sentry_request(url: &str, creds: Credentials) -> Option<SentryRequest> {
+    issue_request(url, creds).filter(|r| r.id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The lookup for any issue link, by numeric or short id.
+fn issue_request(url: &str, creds: Credentials) -> Option<SentryRequest> {
     let p = links::parse(url).ok()?;
     let r = &p.reference;
     let id = r.get("id")?.as_str()?;
-    if p.kind != "sentry"
-        || r.get("resource")?.as_str()? != "issue"
-        || !id.bytes().all(|b| b.is_ascii_digit())
-    {
+    if p.kind != "sentry" || r.get("resource")?.as_str()? != "issue" {
         return None;
     }
     let link = Url::parse(&p.url).ok()?;
@@ -114,21 +155,25 @@ fn sentry_request(url: &str, creds: Credentials) -> Option<SentryRequest> {
     })
 }
 
-fn fetch_short_id(req: &SentryRequest) -> Option<String> {
+fn fetch(req: &SentryRequest) -> Option<Value> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(5)))
         // The token goes only to the checked host: never follow a redirect elsewhere.
         .max_redirects(0)
         .build()
         .into();
-    let body: Value = agent
+    agent
         .get(&req.api_url)
         .header("Authorization", &format!("Bearer {}", req.token))
         .call()
         .ok()?
         .body_mut()
         .read_json()
-        .ok()?;
+        .ok()
+}
+
+fn fetch_short_id(req: &SentryRequest) -> Option<String> {
+    let body = fetch(req)?;
     let short = body.get("shortId")?.as_str()?;
     // Must round-trip as a path segment and through the link parser.
     let ok = !short.is_empty()

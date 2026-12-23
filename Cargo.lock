@@ -265,6 +265,7 @@ dependencies = [
  "brd-model",
  "chrono",
  "clap",
+ "comrak",
  "futures-util",
  "http-body-util",
  "mime_guess",

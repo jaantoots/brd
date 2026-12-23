@@ -1,8 +1,12 @@
+mod adf;
 mod cli;
+mod creds;
 mod links;
-mod resolve;
+mod ops;
 mod server;
+mod sources;
 mod store;
+mod sync;
 
 use clap::Parser;
 
