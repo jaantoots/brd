@@ -15,6 +15,23 @@ label   = "checkout-redesign"                # on every ticket and epic
 # name its key, and `stack` takes the ticket of the pull request it is based on.
 ticket-from = ["title", "branch", "stack"]
 
+# How a pull request shows that its author has settled the intent, so that it needs only a human
+# approval. That is the author's decision; an agent makes it only when told to.
+#   "label"         it has the label. Leaving draft starts the automatic review and says no more
+#   "out-of-draft"  leaving draft says it, as that also asks other teams for their review
+#   "none"          it needs no approval, so it never holds up the rest of its track
+[approval]
+label = "ready-for-approval"
+
+[approval.repos]
+storefront             = "label"
+admin                  = "label"
+shop-frontend          = "label"
+api-gateway            = "out-of-draft"
+monorepo               = "out-of-draft"
+infra                  = "out-of-draft"
+internal-documentation = "none"
+
 # What should hold. `on` says of what: a stage, "doc" for a doc in any of them, or "started-epic"
 # for an epic with a ticket past To Do. Then one of:
 #   ticket   = "required"  the doc names its ticket

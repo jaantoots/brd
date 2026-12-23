@@ -94,6 +94,8 @@ fn pr(number: u64, title: &str) -> Pr {
         requested: vec![],
         additions: 0,
         deletions: 0,
+        labels: vec![],
+        written_at: "2026-12-19T00:00:00.000Z".into(),
         updated_at: "2026-12-20T00:00:00.000Z".into(),
     }
 }
@@ -146,19 +148,19 @@ fn link(kind: &str, reference: serde_json::Value) -> Link {
 fn a_pr_says_everything_that_is_true_of_it() {
     type Edit = fn(&mut Pr);
     let cases: [(Edit, &[Is]); 8] = [
-        (|_| {}, &[Is::InReview]),
+        (|_| {}, &[Is::Out]),
         (|p| p.review = Review::Approved, &[Is::Approved]),
-        (|p| p.review = Review::None, &[]),
-        (|p| p.ci = Ci::Fail, &[Is::CiFailing, Is::InReview]),
+        (|p| p.review = Review::None, &[Is::Out]),
+        (|p| p.ci = Ci::Fail, &[Is::CiFailing, Is::Out]),
         (|p| p.state = PrState::Draft, &[Is::Draft]),
-        (|p| p.review = Review::Changes, &[Is::Changes]),
+        (|p| p.review = Review::Changes, &[Is::Changes, Is::Out]),
         (
             |p| (p.review, p.threads) = (Review::Approved, 2),
             &[Is::Threads, Is::Approved],
         ),
         (
             |p| (p.conflict, p.ci) = (true, Ci::Fail),
-            &[Is::CiFailing, Is::Conflict, Is::InReview],
+            &[Is::CiFailing, Is::Conflict, Is::Out],
         ),
     ];
     for (edit, want) in cases {
@@ -175,7 +177,6 @@ fn a_pr_says_everything_that_is_true_of_it() {
         );
         assert_eq!(r.prs[0].is, want, "{p:?}");
         assert!(want.iter().all(|i| r.is(*i)), "{:?}", r.facts);
-        assert_eq!(r.status, Status::Review, "a PR doesn't move its item");
     }
 }
 
@@ -192,7 +193,7 @@ fn someone_elses_pr_can_ask_for_your_review() {
         true,
         &[Remote::Ticket(t), Remote::Pr(p)],
     );
-    assert_eq!(facts(&r), [Is::ReviewAsked, Is::InReview]);
+    assert_eq!(facts(&r), [Is::ReviewAsked, Is::Out]);
 }
 
 #[test]
@@ -207,7 +208,7 @@ fn stacked_prs_wait_and_inherit_the_ticket() {
     let r = row(&with_ticket("PA-1"), Local::default(), true, &remotes);
     let order: Vec<_> = r.prs.iter().map(|p| (p.pr.number, p.stacked_on)).collect();
     assert_eq!(order, [(1, None), (2, Some(1)), (3, Some(2))]);
-    assert_eq!(facts(&r), [Is::InReview, Is::Stacked]);
+    assert_eq!(facts(&r), [Is::Out, Is::Stacked]);
     assert_eq!(r.facts[1].count, 2);
 }
 
@@ -315,7 +316,7 @@ fn work_ends_when_its_ticket_does() {
         true,
         &[t(Phase::Review), d.clone(), Remote::Pr(merged)],
     );
-    assert_eq!(r.status, Status::Review);
+    assert_eq!(r.status, Status::Progress);
     assert!(r.is(Is::Merged));
     let r = row(&i, Local::default(), true, &[t(Phase::Done), d]);
     assert_eq!((r.status, facts(&r)), (Status::Closed, vec![Is::DocLeft]));
@@ -642,4 +643,103 @@ fn a_loose_pr_stands_for_itself_when_the_one_below_has_a_ticket() {
     w.rules = rules();
     w.rules.pull_requests.ticket_from = vec![TicketFrom::Title];
     assert_eq!(w.root(w.prs[2]).number, 2);
+}
+
+#[test]
+fn ready_for_approval_is_said_as_each_repo_says_it() {
+    let labelled = |mut p: Pr, at: &str| {
+        p.labels = vec![Label {
+            name: "ready-for-approval".into(),
+            at: Some(at.into()),
+            by: Some("me".into()),
+        }];
+        p
+    };
+    let of = |repo: &str, n, p: Pr| Pr {
+        repo: repo.into(),
+        number: n,
+        head: format!("b{n}"),
+        ..p
+    };
+    let draft = |p: Pr| Pr {
+        state: PrState::Draft,
+        ..p
+    };
+    let x = || pr(1, "PA-1: x");
+    let late = "2026-12-21T00:00:00.000Z";
+    let see = |prs: &[Pr]| {
+        let t = Remote::Ticket(ticket("PA-1", Phase::Progress));
+        let all: Vec<Remote> = prs.iter().cloned().map(Remote::Pr).chain([t]).collect();
+        row(&with_ticket("PA-1"), Local::default(), true, &all)
+    };
+    // By label, where leaving draft says no more.
+    let r = see(&[of("storefront", 1, x())]);
+    assert_eq!((r.status, facts(&r)), (Status::Progress, vec![Is::Out]));
+    assert_eq!(r.prs[0].mark.as_deref(), Some("ready-for-approval"));
+    let ready = of("storefront", 1, labelled(x(), late));
+    let r = see(std::slice::from_ref(&ready));
+    assert_eq!((r.status, facts(&r)), (Status::Approval, vec![Is::Ready]));
+    // Committed to since: it stays ready, and says so.
+    let r = see(&[of(
+        "storefront",
+        1,
+        labelled(x(), "2026-12-18T00:00:00.000Z"),
+    )]);
+    assert_eq!(
+        (r.status, facts(&r)),
+        (Status::Approval, vec![Is::Moved, Is::Ready])
+    );
+    // One PR that isn't holds the item back, wherever it is.
+    assert_eq!(
+        see(&[ready.clone(), of("admin", 2, x())]).status,
+        Status::Progress
+    );
+    // By leaving draft.
+    let r = see(&[ready.clone(), of("api-gateway", 2, x())]);
+    assert_eq!(
+        (r.status, r.prs.iter().filter(|p| p.mark.is_some()).count()),
+        (Status::Approval, 1)
+    );
+    assert_eq!(
+        see(&[ready.clone(), of("infra", 2, draft(x()))]).status,
+        Status::Progress
+    );
+    // Not at all.
+    let kb = |p| of("internal-documentation", 3, p);
+    assert_eq!(see(&[ready, kb(draft(x()))]).status, Status::Approval);
+    assert_eq!(see(&[kb(x())]).status, Status::Progress);
+    // A label on a draft waits for it to leave draft.
+    assert_eq!(
+        see(&[of("admin", 1, draft(labelled(x(), late)))]).status,
+        Status::Progress
+    );
+}
+
+#[test]
+fn a_label_on_its_way_shows_at_once() {
+    let mut p = pr(1, "PA-1: x");
+    p.repo = "admin".into();
+    let local = |state| Local {
+        ops: vec![Op {
+            id: 1,
+            item_id: 1,
+            target: Some(p.id().key()),
+            tries: 0,
+            actor: "web".into(),
+            at: NOW.into(),
+            write: Write::Label(Labelling {
+                name: "ready-for-approval".into(),
+                on: true,
+            }),
+            from: None,
+            state,
+            error: None,
+        }],
+        ..Default::default()
+    };
+    let t = Remote::Ticket(ticket("PA-1", Phase::Review));
+    let all = [t, Remote::Pr(p.clone())];
+    let see = |state| row(&with_ticket("PA-1"), local(state), true, &all).status;
+    assert_eq!(see(OpState::Queued), Status::Approval);
+    assert_eq!(see(OpState::Failed), Status::Progress);
 }

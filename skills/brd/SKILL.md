@@ -21,6 +21,7 @@ A `<ref>` is `PA-1068`, `storefront#1177`, a doc's name, an item id, or `.` for 
 | it happens again | `brd seen <ref> "what differed" --at 2026-12-18T14:11:00Z --where EU` on the same item, never a longer brief |
 | a local item is finished | `brd close <ref> fixed [PR]`, `recorded PA-123`, `answered`, `handed_off "Ana"`, `no_action` or `wont_do`. It stays in sight until the user has seen it |
 | Jira should change | `brd set <ref> status\|priority\|assignee <value>`, `brd comment <ref> "…"`, `brd ticket <ref>` |
+| the user says that PRs are ready for approval | `brd ready <ref>`, or `brd ready repo#n` for one. It is their decision, never yours to infer from green CI |
 | docs, PRs and Jira may disagree | `brd drift`; `brd diff <ref>` shows it, `brd push <ref>` settles the fields |
 
 - Writes reach the team's Jira at once. `set`, `comment`, `ticket` and `push` need the same authority as doing it in Jira.

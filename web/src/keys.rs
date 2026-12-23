@@ -16,6 +16,7 @@ pub enum Act {
     Priority,
     Comment,
     Ticket,
+    Mark,
     Hold,
     Close,
     Ack,
@@ -125,16 +126,18 @@ pub const KEYS: &[Key] = keys! {
     ["c"] Comment "comment" "comment on the ticket" ticket;
     ["t"] Ticket "ticket" "create its ticket in Jira; shown first"
         |c| row(c, |r| r.key.is_none() && r.kind != "pr") && c.jira.is_some_and(|j| j.project.is_some());
+    ["m"] Mark "mark ready" "label its PRs ready for approval; shown first"
+        |c| row(c, |r| facts::markable(r) != (vec![], vec![]));
     ["w"] Hold "wait" "wait on someone, or until a date" |c| row(c, |r| !over(r));
     ["x"] Close "close" "close with an outcome, or reopen"
         |c| row(c, |r| c.local || r.kind == "local" || r.key.is_none() && r.is(Is::Merged));
     ["e"] Ack "seen" "mark seen, until something changes" |c| row(c, |r| r.unread || r.is(Is::Recurred));
     ["="] Diff "diff" "what the doc changes in Jira; again to write it"
         |c| row(c, |r| r.key.is_some() && (r.stage.is_some() || r.drift.iter().any(|d| d.fix.is_some())));
-    ["R"] Retry "retry" "try the write Jira refused again; shown first" |c| row(c, |r| facts::failed(r).next().is_some());
+    ["R"] Retry "retry" "try the refused write again; shown first" |c| row(c, |r| facts::failed(r).next().is_some());
     ["z"] Undo "undo" "undo the last change" |c| c.undo;
     ["u"] Release "release" "release the agent's claim" |c| row(c, |r| r.claim.is_some());
-    ["d"] Drop "drop" "drop the write Jira refused" |c| row(c, |r| facts::failed(r).next().is_some());
+    ["d"] Drop "drop" "drop the refused write" |c| row(c, |r| facts::failed(r).next().is_some());
     ["n"] New "new" "new local item" always;
     ["E"] Edit "edit" "edit a local item's title and brief" |c| row(c, |r| r.kind == "local");
     ["L"] Link "link" "add a link to the item" item;
@@ -241,7 +244,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("v", ""),
         ("b", ""),
         ("n", ""),
-        ("", ""),
+        ("m", ""),
         ("", ""),
         (".", ""),
         ("/", "?"),

@@ -172,6 +172,13 @@ enum Cmd {
     },
     /// Comment on the ticket (markdown)
     Comment { reference: String, text: String },
+    /// Label an item's PRs as ready for approval, or one PR (`repo#n`); only when the user decides so
+    Ready {
+        reference: String,
+        /// Take the label off again
+        #[arg(long)]
+        off: bool,
+    },
     /// Create the Jira ticket an item lacks, from its doc or brief
     Ticket {
         reference: String,
@@ -369,6 +376,15 @@ impl App {
                 Write::Comment(_) => "commented".into(),
                 Write::Description(_) => "description written".into(),
                 Write::Create(_) => format!("created {name}"),
+                Write::Label(l) => {
+                    let pr = self.s().pr(op.target.as_deref().unwrap_or_default())?;
+                    let pr = pr.map_or(String::new(), |p| p.id().short());
+                    format!(
+                        "{pr} {} {}",
+                        if l.on { "labelled" } else { "no longer" },
+                        l.name
+                    )
+                }
                 w => format!("{} → {}", w.field(), w.text()),
             };
             match op.state {
@@ -667,6 +683,20 @@ impl App {
             } => self.set(&reference, &field, &value)?,
             Cmd::Comment { reference, text } => {
                 self.write(self.item(&reference)?, Write::Comment(text))?;
+            }
+            Cmd::Ready { reference, off } => {
+                let id = self.item(&reference)?;
+                let row = self.s().row(id)?;
+                let one = (row.prs.iter()).find(|p| p.pr.id().short() == reference);
+                let m = MarkRequest {
+                    prs: one.map(|p| p.pr.id().key()).into_iter().collect(),
+                    on: !off,
+                };
+                let ops = server::mark(&mut self.s(), id, &m)?;
+                if ops.is_empty() {
+                    println!("{}: already so", row.name());
+                }
+                self.send(ops)?;
             }
             Cmd::Ticket { reference, epic } => {
                 let id = self.item(&reference)?;

@@ -1,6 +1,8 @@
 //! How a team's docs, tickets and PRs fit together, as its docs repo states it in `tracks.toml`.
 //! Other tools read the same file, so nothing here is brd's own choice.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::*;
@@ -15,6 +17,7 @@ pub struct Rules {
     pub jira: JiraRules,
     #[serde(default)]
     pub pull_requests: PrRules,
+    pub approval: Option<Approval>,
     #[serde(default, rename = "check")]
     pub checks: Vec<Check>,
 }
@@ -60,6 +63,26 @@ pub enum TicketFrom {
     Branch,
     /// The PR it is based on.
     Stack,
+}
+
+/// How a PR shows that its author has settled the intent, so that it only needs a human approval.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Approval {
+    pub label: String,
+    /// By repo; one that isn't here shows nothing.
+    pub repos: BTreeMap<String, Shows>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shows {
+    /// It has the label.
+    Label,
+    /// It is out of draft.
+    OutOfDraft,
+    /// It needs no approval.
+    None,
 }
 
 /// Something that should hold of a ticket. It states one of `ticket`, `status` and `priority`.
@@ -130,6 +153,13 @@ impl Rules {
         if let Some(p) = self.jira.project.as_deref().filter(project) {
             return Err(format!("jira.project '{p}' is not a project's key"));
         }
+        if self
+            .approval
+            .as_ref()
+            .is_some_and(|a| a.label.trim().is_empty())
+        {
+            return Err("approval.label is empty".into());
+        }
         for c in &self.checks {
             let known = ["doc", "started-epic"].contains(&c.on.as_str());
             let says = [
@@ -159,6 +189,11 @@ impl Rules {
     /// The check that a doc in this stage has a ticket, which is what makes it open work.
     pub fn needs_ticket(&self, stage: &str) -> Option<&Check> {
         (self.checks.iter()).find(|c| c.ticket.is_some() && (c.on == stage || c.on == "doc"))
+    }
+
+    /// How this repo's PRs show that they wait for an approval.
+    pub fn shows(&self, repo: &str) -> Option<Shows> {
+        self.approval.as_ref()?.repos.get(repo).copied()
     }
 
     /// The first key of the project that a title or branch names, wherever it does.

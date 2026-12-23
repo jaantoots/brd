@@ -110,8 +110,10 @@ pub fn fact(is: Is) -> Icon {
         Is::Changes => CHANGES,
         Is::Threads => ADDRESS,
         Is::Approved => APPROVED,
+        Is::Ready => REVIEW,
+        Is::Moved => REFRESH,
         Is::ReviewAsked => REVIEW_PR,
-        Is::InReview => REVIEW,
+        Is::Out => PR,
         Is::Draft => FINISH,
         Is::Stacked => STACKED,
     }
@@ -120,6 +122,7 @@ pub fn fact(is: Is) -> Icon {
 /// Where an item stands, by its ticket when it has one.
 pub fn status(r: &Row) -> Icon {
     match (r.status, r.phase, &r.closed) {
+        (Status::Approval, ..) => REVIEW,
         (Status::Closed, None, Some(c)) => outcome(c.outcome),
         (_, Some(p), _) => phase(p),
         (Status::Closed, ..) => CLOSED,
@@ -129,8 +132,8 @@ pub fn status(r: &Row) -> Icon {
 
 pub fn group(s: Status) -> Icon {
     match s {
+        Status::Approval => REVIEW,
         Status::Progress => PROGRESS,
-        Status::Review => IN_REVIEW,
         Status::Open => LOCAL,
         Status::Todo => TODO,
         Status::Idea => IDEA,

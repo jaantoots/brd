@@ -28,7 +28,7 @@ A **board** is `local` (on call) or has **sources** (checkout redesign). An item
 |---|---|---|---|
 | docs | the stage directories of a repo, frontmatter and status block | title, stage, priority, the PRs and open rulings its status block names | the priority and ticket in the frontmatter |
 | jira | one JQL search, REST v3 | ticket status, type, assignee, epic, comments | status, priority, assignee, comment, description, create |
-| github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking | nothing |
+| github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking, labels | the label that says a PR is ready for approval |
 | sentry | issues an item links | title, last seen, event count | nothing |
 | exec | a configured command printing JSON lines | *signals*: small labelled states on an item | nothing |
 
@@ -45,7 +45,7 @@ normalised shape in `brd-model`. Derivation reads only those shapes, never a sou
 
 How docs, tickets and PRs fit together is the team's agreement, not brd's, and other tools need it too. So it is a
 file in the docs repo, `tracks.toml`, which brd reads on every sync: the stage directories, the frontmatter
-fields, the Jira project and label, where a PR's ticket comes from, and the checks. [docs/tracks.toml](docs/tracks.toml) is
+fields, the Jira project and label, where a PR's ticket comes from, how a PR shows it is ready for approval, and the checks. [docs/tracks.toml](docs/tracks.toml) is
 an example that the tests use.
 
 - **A check is flat**: `on` one of a stage, `doc` or `started-epic`, it states one of `ticket`, `status` and
@@ -64,7 +64,9 @@ status, the last changed first.
 
 | status | when |
 |---|---|
-| in progress, in review, to do | the ticket's own status |
+| ready for approval | every open PR that needs an approval is ready for it or has it, and there is one |
+| in progress | the ticket is in progress or in review, which Jira moves between by itself |
+| to do | the ticket's own status |
 | open | no ticket: a local item, a PR without a key, a doc in a stage whose check says `ticket = "required"` |
 | idea | no ticket: any other doc; folded |
 | closed | the ticket, the local item or the PR has ended; folded |
@@ -82,7 +84,17 @@ to another group. `is:` filters by them.
 | `differs` | something goes against a check, or a description brd pushed is behind its doc |
 | `doc_left` | closed, and its track doc still exists |
 | `merged` | every PR is merged and the item is open |
-| `ci_failing`, `conflict`, `changes`, `threads`, `approved`, `review_asked`, `in_review`, `draft`, `stacked` | so for at least one open PR |
+| `ci_failing`, `conflict`, `changes`, `threads`, `approved`, `ready`, `moved`, `review_asked`, `out`, `draft`, `stacked` | so for at least one open PR |
+
+## Ready for approval
+
+An approval is a person's word on the intent, not a code review, and whether a PR is ready for one is its author's decision. It is
+recorded where the approver and everyone's tools can see it, so brd holds nothing of its own. How differs by repo, so
+`[approval]` in `tracks.toml` says it: by a label, by leaving draft where that already asks other teams, or not at all, which
+keeps a repo's PRs from holding up the rest of the item.
+
+`m` in the UI and `brd ready <ref>` put the label on your PRs that are out of draft. A commit written after the label shows as
+`moved`; the label stays, as an approver's comments lead to commits too, and a rebase doesn't count.
 
 ## Local state
 
@@ -103,7 +115,7 @@ to another group. `is:` filters by them.
 - **Brief.** Only an item with no ticket or doc has one: what happens, in at most 280 characters. Evidence
   belongs on the ticket. Longer descriptions from before stay readable and can only be shortened.
 
-## Writing to Jira
+## Writing to Jira and GitHub
 
 A write is an **op**, kept in the database until Jira confirms it: `queued → sending → done | failed`.
 Its ticket is fixed when it is asked for. One process sends at a time, holding a file lock that ends with it, so an op
@@ -112,6 +124,8 @@ field no longer holds the value the op started from, nothing is written and the 
 ticket is read again, and a new ticket is recognised by a property it was created with; nothing is resent without you. `z`
 undoes a field change, unless someone has changed the field since. A description isn't undone from here, as markdown can't hold
 all it may have had; Jira's history can.
+
+A label on a PR is an op as well, with the PR as its target. It is there or not, so a lost answer is settled by looking.
 
 Two limits. Jira offers no conditional update, so an edit in the moment between that read and the write can be lost; its history
 keeps it. And brd knows five states: where a workflow has several statuses in one, it moves a ticket only to the one
@@ -159,7 +173,7 @@ Sources are set only from the CLI, since an exec source is a command.
 | GET | `/api/items/:id` | `Row` plus doc text, description, comments, activity |
 | PATCH | `/api/items/:id` | `{base_rev?, title?, brief?, waiting?, outcome?, deleted?}` |
 | POST | `/api/items/:id/{ack,unack,claim,release,seen,ask,links}` | |
-| POST | `/api/items/:id/ops` | `{kind, to}`; `push` for the projection |
+| POST | `/api/items/:id/{write,push,ticket,mark}` | a field, what the checks and doc say, a new ticket, PRs ready for approval |
 | POST | `/api/asks/:id/answer` | `{answer}` |
 | POST | `/api/ops/:id/{retry,drop,undo}` | |
 | GET | `/api/events` | SSE `change` |
@@ -181,6 +195,7 @@ brd hold <ref> <who> [--until DATE]      brd resume <ref>
 brd close <ref> <outcome> [KEY|url|who]  brd reopen <ref>      brd ack <ref>
 brd set <ref> status|priority|assignee <value>
 brd comment <ref> <text>                 brd ticket <ref>      create the ticket for a doc
+brd ready <ref|repo#n> [--off]          label its PRs ready for approval
 brd push [<ref>…] [--description] [--dry-run]
 brd drift                                exit 1 when docs, tickets and PRs disagree
 brd sync                                 brd brief             context for an agent session
@@ -194,11 +209,11 @@ marks don't show. Panels tile beside or under the list: the item the cursor is o
 which says the row in words and where filtering, pickers, help and asks happen. Everything has a key and icons carry
 the meaning, with words on hover and in `?`.
 
-- **One set of colours for tickets and PRs.** Grey not started, blue in progress, violet in review, green through,
+- **One set of colours for tickets and PRs.** Grey not started, blue in progress, violet ready for approval, green through,
   amber unsettled (a question, a conflict, changes requested, a disagreement), red failed, teal an agent. Each state
   has its own shape too. A small blue square marks what changed since you looked.
-- **No key writes to Jira by itself.** Space only shows the item or puts it away. A field has its own key, whose choices only
-  highlight; the line then says `To do → In progress` and Enter writes it. `=` and `R` show what they would write first.
+- **No key writes to Jira or GitHub by itself.** Space only shows the item or puts it away. A field has its own key, whose choices only
+  highlight; the line then says `To do → In progress` and Enter writes it. `=`, `m` and `R` show what they would write first.
 - **Keys act on what you saw.** The digits and Enter on a choice are ignored, with a blink, for 400 ms after what they act on
   changed by itself, and the second press of a double press is ignored too. Held keys only move and scroll. A reply
   belongs to its question: if that was answered meanwhile, nothing is sent and the text stays. A row that the

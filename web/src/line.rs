@@ -333,18 +333,42 @@ fn Prompt() -> impl IntoView {
         let all = app.choices();
         let to = all.get(app.hot_of(&all)).filter(|c| !c.now)?;
         let r = app.row_of(m.item()?)?;
+        if let Pick::Mark(prs, on) = &to.pick {
+            let label = r.prs.iter().find_map(|p| p.mark.clone())?;
+            let names = (r.prs.iter())
+                .filter(|p| prs.contains(&p.pr.id().key()))
+                .map(|p| p.pr.id().short());
+            let names: Vec<String> = names.collect();
+            let what = match names.len() {
+                1 => names[0].clone(),
+                n => format!("these {n} PRs"),
+            };
+            let does = if *on { "labels" } else { "takes the label off" };
+            return Some(
+                view! {
+                    <span class="writes" title=names.join(", ")>
+                        <kbd>"⏎"</kbd> {does} <span>{what}</span>
+                        <b>{label}</b>
+                    </span>
+                }
+                .into_any(),
+            );
+        }
         let (field, from) = match m {
             Mode::Status(_) => ("status", r.phase.map(Phase::name)),
             Mode::Priority(_) => ("priority", r.priority.map(Priority::name)),
             _ => ("assignee", r.assignee.as_ref().map(|p| p.name.as_str())),
         };
         let from = from.unwrap_or("none");
-        Some(view! {
-            <span class="writes">
-                {change(field, from, &to.text)} <span>{format!("{from} → {}", to.text)}</span>
-                <kbd>"⏎"</kbd> "writes it to Jira"
-            </span>
-        })
+        Some(
+            view! {
+                <span class="writes">
+                    {change(field, from, &to.text)} <span>{format!("{from} → {}", to.text)}</span>
+                    <kbd>"⏎"</kbd> "writes it to Jira"
+                </span>
+            }
+            .into_any(),
+        )
     };
     view! { {about} {field} {writes} {nothing} {left} {refused} }
 }
@@ -356,7 +380,10 @@ fn Choices() -> impl IntoView {
     let all = Memo::new(move |_| app.choices());
     let hot = Memo::new(move |_| all.with(|all| app.hot_of(all)));
     let command = move || app.mode.with(|m| *m == Some(Mode::Command));
-    let by_line = move || app.mode.with(|m| matches!(m, Some(Mode::Prs(_))));
+    let by_line = move || {
+        app.mode
+            .with(|m| matches!(m, Some(Mode::Prs(_) | Mode::Mark(_))))
+    };
     let list = move || {
         (all.get().into_iter().enumerate())
             .map(|(i, c)| {

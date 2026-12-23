@@ -114,8 +114,8 @@ fn item(app: App, id: i64, kid: bool, last: bool) -> impl IntoView {
 /// The class that colours a status.
 pub fn class_of(s: Status) -> &'static str {
     match s {
+        Status::Approval => "review",
         Status::Progress => "progress",
-        Status::Review => "review",
         Status::Open => "open",
         Status::Todo => "todo",
         Status::Idea => "idea",
@@ -127,8 +127,8 @@ pub fn class_of(s: Status) -> &'static str {
 pub fn class_of_phase(p: Phase) -> &'static str {
     match p {
         Phase::Todo => "todo",
-        Phase::Progress => "progress",
-        Phase::Review => "review",
+        // Jira moves a ticket between the two by itself.
+        Phase::Progress | Phase::Review => "progress",
         Phase::Done => "done",
         Phase::Wont => "wont",
     }
@@ -136,6 +136,7 @@ pub fn class_of_phase(p: Phase) -> &'static str {
 
 fn tone(r: &Row) -> &'static str {
     match (r.status, r.phase) {
+        (Status::Approval, _) => class_of(Status::Approval),
         (_, Some(p)) => class_of_phase(p),
         (Status::Closed, None) => match &r.closed {
             Some(c) if c.outcome == Outcome::Fixed => "done",
@@ -183,6 +184,7 @@ fn cells(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
 
 fn status_words(r: &Row) -> String {
     match (&r.closed, r.phase) {
+        _ if r.status == Status::Approval => r.status.words().into(),
         (Some(c), None) if r.status == Status::Closed => c.outcome.name().into(),
         (_, Some(p)) => p.name().into(),
         _ => r.status.words().into(),
@@ -196,7 +198,7 @@ fn flags(r: &Row) -> impl IntoView + use<> {
         .map(|s| view! { <span class="bad">{ic(icons::CONFLICT, format!("{}: bad", s.name))}</span> });
     let sending: Vec<String> = facts::sending(r).map(facts::asked).collect();
     let sending = (!sending.is_empty()).then(|| {
-        let t = format!("on its way to Jira: {}", sending.join(", "));
+        let t = format!("on its way: {}", sending.join(", "));
         view! { <span class="pulse">{ic(icons::UP, t)}</span> }
     });
     view! { {bad} {sending} }
@@ -233,7 +235,7 @@ pub fn change(field: &str, from: &str, to: &str) -> impl IntoView + use<> {
 pub fn weight(is: Is) -> &'static str {
     match is {
         Is::Refused | Is::Recurred => "bad",
-        Is::Question | Is::Due | Is::Differs => "warn",
+        Is::Question | Is::Due | Is::Differs | Is::Moved => "warn",
         _ => "",
     }
 }
@@ -249,40 +251,43 @@ fn notes(r: &Row) -> impl IntoView + use<> {
     });
     let text =
         |t: String| view! { <span class="text" title=t.clone()>{t.clone()}</span> }.into_any();
-    let all: Vec<_> = (r.facts.iter().filter(|f| !f.is.of_pr()))
-        .map(|f| {
-            let on = f.target.clone().unwrap_or_default();
-            let what = match f.is {
-                Is::Question => text(facts::open_ask(r).map_or(on, |a| a.question.clone())),
-                Is::Ruling if f.count > 1 => text(format!("{} rulings", f.count)),
-                Is::Ruling => text("ruling".into()),
-                Is::Refused => text(
-                    facts::failed(r)
-                        .map(facts::asked)
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                ),
-                Is::Recurred => text("fired again".into()),
-                Is::Differs => (r.drift.iter())
-                    .map(|d| match (&d.fix, d.field.as_str()) {
-                        (_, "description") => {
-                            ic(icons::TEXT, "the doc changed since it was pushed").into_any()
-                        }
-                        (Some(_), f) => change(f, &d.have, &d.want).into_any(),
-                        (None, f) => text(f.into()),
-                    })
+    let all: Vec<_> = (r
+        .facts
+        .iter()
+        .filter(|f| !f.is.of_pr() || f.is == Is::Moved))
+    .map(|f| {
+        let on = f.target.clone().unwrap_or_default();
+        let what = match f.is {
+            Is::Question => text(facts::open_ask(r).map_or(on, |a| a.question.clone())),
+            Is::Ruling if f.count > 1 => text(format!("{} rulings", f.count)),
+            Is::Ruling => text("ruling".into()),
+            Is::Refused => text(
+                facts::failed(r)
+                    .map(facts::asked)
                     .collect::<Vec<_>>()
-                    .into_any(),
-                Is::Waiting | Is::Due => text(on),
-                _ => ().into_any(),
-            };
-            view! {
-                <span class=format!("note-of {}", weight(f.is))>
-                    {ic(icons::fact(f.is), facts::words(r, f))} {what}
-                </span>
-            }
-        })
-        .collect();
+                    .join(", "),
+            ),
+            Is::Recurred => text("fired again".into()),
+            Is::Differs => (r.drift.iter())
+                .map(|d| match (&d.fix, d.field.as_str()) {
+                    (_, "description") => {
+                        ic(icons::TEXT, "the doc changed since it was pushed").into_any()
+                    }
+                    (Some(_), f) => change(f, &d.have, &d.want).into_any(),
+                    (None, f) => text(f.into()),
+                })
+                .collect::<Vec<_>>()
+                .into_any(),
+            Is::Waiting | Is::Due => text(on),
+            _ => ().into_any(),
+        };
+        view! {
+            <span class=format!("note-of {}", weight(f.is))>
+                {ic(icons::fact(f.is), facts::words(r, f))} {what}
+            </span>
+        }
+    })
+    .collect();
     view! { {went} {all} }
 }
 

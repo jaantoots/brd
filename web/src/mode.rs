@@ -93,7 +93,9 @@ pub enum Mode {
     Went(i64, Outcome),
     /// A new ticket can't be taken back, so it is shown first.
     Ticket(i64),
-    /// The write Jira refused, once more or not at all.
+    /// Which PRs are ready for approval, or no longer.
+    Mark(i64),
+    /// The refused write, once more or not at all.
     Retry(i64),
     /// Which of its open PRs.
     Prs(i64),
@@ -114,13 +116,17 @@ impl Mode {
                 | Self::Outcome(_)
                 | Self::Ticket(_)
                 | Self::Retry(_)
+                | Self::Mark(_)
                 | Self::Prs(_)
         )
     }
 
-    /// Its choices are values of a Jira field, and the choice writes it.
+    /// Its choices go to Jira or GitHub, so a key only points at one and Enter writes it.
     pub fn writes(&self) -> bool {
-        matches!(self, Self::Status(_) | Self::Priority(_) | Self::Assign(_))
+        matches!(
+            self,
+            Self::Status(_) | Self::Priority(_) | Self::Assign(_) | Self::Mark(_)
+        )
     }
 
     /// Its text can have line breaks.
@@ -142,6 +148,7 @@ impl Mode {
             | Self::Went(id, _)
             | Self::Ticket(id)
             | Self::Retry(id)
+            | Self::Mark(id)
             | Self::Prs(id)
             | Self::Link(id)
             | Self::Edit(id, ..) => Some(*id),
@@ -210,6 +217,7 @@ impl Mode {
             Self::Outcome(_) | Self::Went(..) => icons::CLOSE_OUT,
             Self::Ticket(_) => icons::JIRA,
             Self::Retry(_) => icons::RETRY,
+            Self::Mark(_) => icons::REVIEW,
             Self::Prs(_) => icons::PR,
             Self::Link(_) => icons::OUT,
             Self::New(_) => icons::PLUS,
@@ -234,7 +242,8 @@ impl Mode {
             Self::Went(_, Outcome::HandedOff) => "to whom".into(),
             Self::Went(..) => "ticket key or URL".into(),
             Self::Ticket(_) => "⏎ creates this ticket".into(),
-            Self::Retry(_) => "Jira refused this".into(),
+            Self::Retry(_) => "refused".into(),
+            Self::Mark(_) => "ready for approval".into(),
             Self::Prs(_) => "open which".into(),
             Self::Link(_) => "link: a URL, or a ticket key".into(),
             Self::New(s) | Self::Edit(_, _, s) if s.at == 0 => "title".into(),
@@ -266,6 +275,8 @@ pub enum Pick {
     Pr(String),
     Again,
     Drop,
+    /// PRs by key, and whether they are ready.
+    Mark(Vec<String>, bool),
     Run(Act),
 }
 
@@ -380,6 +391,38 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
                 }
             })
             .collect(),
+        Mode::Mark(_) => {
+            let Some((can, ready)) = k.row.map(crate::facts::markable) else {
+                return vec![];
+            };
+            let keys = |all: &[&RowPr]| all.iter().map(|p| p.pr.id().key()).collect();
+            let mut out = vec![];
+            if can.len() > 1 {
+                let text = format!("All {}", can.len());
+                out.push((
+                    icons::REVIEW,
+                    text,
+                    String::new(),
+                    Pick::Mark(keys(&can), true),
+                ));
+            }
+            for (all, on) in [(can, true), (ready, false)] {
+                out.extend(all.into_iter().map(|p| {
+                    let (icon, text) = match on {
+                        true => (icons::REVIEW, p.pr.id().short()),
+                        false => (icons::FAIL, format!("{} no longer", p.pr.id().short())),
+                    };
+                    let pick = Pick::Mark(keys(&[p]), on);
+                    (icon, text, p.pr.bare_title().into(), pick)
+                }));
+            }
+            (out.into_iter().enumerate())
+                .map(|(i, (icon, text, note, pick))| Choice {
+                    note,
+                    ..Choice::new(digit(i), Some(icon), text, pick)
+                })
+                .collect()
+        }
         Mode::Retry(_) => vec![
             Choice::new("r", Some(icons::RETRY), "Try again", Pick::Again),
             Choice::new("d", Some(icons::FAIL), "Drop it", Pick::Drop),
@@ -637,6 +680,30 @@ mod tests {
         assert_eq!(Mode::New(at(0)).room(), None);
         assert_eq!(Mode::New(at(2)).room(), Some(BRIEF_MAX));
         assert_eq!(Mode::New(at(3)).room(), Some(BRIEF_MAX - 6));
+    }
+
+    #[test]
+    fn marking_offers_all_that_can_be_and_taking_back_one_by_one() {
+        use crate::marks::tests::pr;
+        let mut r = row(1);
+        r.prs = (1..=5).map(|n| pr("a", n, None)).collect();
+        for p in &mut r.prs[..4] {
+            p.mark = Some("ready".into());
+        }
+        r.prs[2].is = vec![Is::Ready];
+        r.prs[3].is = vec![Is::Approved];
+        let all = choices(&Mode::Mark(1), &known(Some(&r), &[], ""));
+        let key = |n: u64| format!("pr:o/a#{n}");
+        let picks: Vec<Pick> = all.into_iter().map(|c| c.pick).collect();
+        assert_eq!(
+            picks,
+            [
+                Pick::Mark(vec![key(1), key(2)], true),
+                Pick::Mark(vec![key(1)], true),
+                Pick::Mark(vec![key(2)], true),
+                Pick::Mark(vec![key(3)], false),
+            ]
+        );
     }
 
     #[test]

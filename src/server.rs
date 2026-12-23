@@ -126,7 +126,7 @@ pub fn app(state: AppState) -> Router {
 }
 
 /// Refuse requests from other sites: a `Host` that isn't loopback (DNS rebinding), or an `Origin`
-/// that isn't this server. This API can write to Jira as you.
+/// that isn't this server. This API can write to Jira and GitHub as you.
 async fn local_only(req: Request, next: axum::middleware::Next) -> Response {
     match foreign(req.uri().path(), req.headers()) {
         Some(why) => ApiError(StatusCode::FORBIDDEN, why).into_response(),
@@ -347,7 +347,7 @@ async fn item_act(
     fn read<T: DeserializeOwned>(v: Value) -> store::Result<T> {
         serde_json::from_value(v).map_err(|e| store::Error::BadRequest(e.to_string()))
     }
-    let writes = matches!(act.as_str(), "write" | "push" | "ticket");
+    let writes = matches!(act.as_str(), "write" | "push" | "ticket" | "mark");
     let out = match act.as_str() {
         "links" => {
             let mut l: NewLink = read(body)?;
@@ -379,6 +379,7 @@ async fn item_act(
                 "write" => Ok(json!({ "op": s.enqueue(id, read(body)?)? })),
                 "push" => Ok(json!({ "ops": push(s, id, &read(body)?)? })),
                 "ticket" => Ok(json!({ "op": new_ticket(s, id, None)? })),
+                "mark" => Ok(json!({ "ops": mark(s, id, &read(body)?)? })),
                 _ => Err(store::Error::NotFound(format!("no action '{act}'"))),
             })
             .await
@@ -418,6 +419,34 @@ pub fn push(s: &mut Store, id: i64, p: &PushRequest) -> store::Result<Vec<Op>> {
         out.extend(s.enqueue(id, w)?);
     }
     Ok(out)
+}
+
+/// Say that an item's PRs are ready for approval, or no longer: those named, or all that can be.
+pub fn mark(s: &mut Store, id: i64, m: &MarkRequest) -> store::Result<Vec<Op>> {
+    let row = s.row(id)?;
+    let can = |p: &&RowPr| p.mark.is_some() && p.pr.review != Review::Approved;
+    let mut chosen: Vec<&RowPr> = row.prs.iter().filter(can).collect();
+    for key in &m.prs {
+        if !chosen.iter().any(|p| p.pr.id().key() == *key) {
+            return Err(store::Error::BadRequest(format!(
+                "{key} can't be marked: it is a draft, approved, not yours, or its repo doesn't use the label"
+            )));
+        }
+    }
+    chosen.retain(|p| m.prs.is_empty() || m.prs.contains(&p.pr.id().key()));
+    if chosen.is_empty() {
+        return Err(store::Error::BadRequest(format!(
+            "{} has no PR to mark",
+            row.name()
+        )));
+    }
+    let mut ops = vec![];
+    for p in chosen {
+        let name = p.mark.clone().expect("only those with one are chosen");
+        let l = Labelling { name, on: m.on };
+        ops.extend(s.enqueue_label(id, &p.pr.id().key(), l)?);
+    }
+    Ok(ops)
 }
 
 /// Create the ticket an item lacks, from its doc or its brief.

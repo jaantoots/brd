@@ -193,7 +193,9 @@ impl Jira {
                 let body = json!({"body": adf::from_message(c)});
                 self.call("POST", &format!("{path}/comment"), Some(&body))?;
             }
-            Write::Create(_) => return Err(Failed::Refused("a create has no key yet".into())),
+            Write::Create(_) | Write::Label(_) => {
+                return Err(Failed::Refused("a create has no key yet".into()));
+            }
         }
         Ok(())
     }

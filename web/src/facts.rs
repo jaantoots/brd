@@ -54,10 +54,31 @@ pub fn first_name(name: &str) -> &str {
 /// What a write asks for: `status To do → In progress`.
 pub fn asked(o: &Op) -> String {
     match (&o.write, &o.from) {
+        (Write::Label(l), _) => {
+            let pr = o.target.as_deref().unwrap_or_default();
+            let pr = pr.rsplit('/').next().unwrap_or_default();
+            let what = if l.on { "on" } else { "off" };
+            format!("{} {what} {pr}", l.name)
+        }
         (Write::Comment(_) | Write::Description(_), _) => o.write.field().into(),
         (w, Some(from)) => format!("{} {} → {}", w.field(), from.text(), w.text()),
         (w, None) => format!("{} {}", w.field(), w.text()),
     }
+}
+
+/// Where a write that failed was going.
+pub fn refuser(r: &Row) -> &'static str {
+    match failed(r).next().map(|o| &o.write) {
+        Some(Write::Label(_)) => "GitHub",
+        _ => "Jira",
+    }
+}
+
+/// PRs that can be said to be ready for approval, and those said to be.
+pub fn markable(r: &Row) -> (Vec<&RowPr>, Vec<&RowPr>) {
+    (r.prs.iter())
+        .filter(|p| p.mark.is_some() && !p.is.contains(&Is::Approved))
+        .partition(|p| !p.is.contains(&Is::Ready))
 }
 
 /// The key that shows more of a fact, or settles it.
@@ -84,7 +105,7 @@ pub fn words(r: &Row, f: &Fact) -> String {
         Is::Question => format!("{on} asks: {}", open_ask(r).map_or("", |a| &a.question)),
         Is::Refused => {
             let all: Vec<String> = failed(r).map(asked).collect();
-            format!("Jira refused {}", all.join(", "))
+            format!("{} refused {}", refuser(r), all.join(", "))
         }
         Is::Recurred => format!("{on} fired again after the close{more}"),
         Is::Ruling if f.count > 1 => format!("{} rulings open in the doc", f.count),
@@ -114,7 +135,7 @@ pub fn words(r: &Row, f: &Fact) -> String {
 pub fn summary(r: &Row) -> String {
     let status = match (&r.closed, r.phase) {
         (Some(c), _) if r.status == Status::Closed => c.outcome.name().to_lowercase(),
-        (_, Some(p)) => p.name().to_lowercase(),
+        (_, Some(p)) if r.status != Status::Approval => p.name().to_lowercase(),
         _ => r.status.words().into(),
     };
     let claim = (r.claim.as_ref().filter(|c| !c.stale)).map(|c| format!("{} is on it", c.actor));

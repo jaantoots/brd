@@ -1,4 +1,4 @@
-/* One set of colours for tickets and PRs. Grey: not started. Blue: in progress. Violet: in review.
+/* One set of colours for tickets and PRs. Grey: not started. Blue: in progress. Violet: ready for approval.
    Green: through. Amber: something unsettled. Red: it failed. Teal: an agent. Each also has a shape.
    Every mark that says something is at least 3:1 on the page and on the cursor's row. */
 :root {

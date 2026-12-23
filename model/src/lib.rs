@@ -293,6 +293,14 @@ pub enum Write {
     /// Markdown.
     Description(String),
     Create(NewTicket),
+    /// On a PR, which is the op's target.
+    Label(Labelling),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Labelling {
+    pub name: String,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -313,6 +321,7 @@ impl Write {
             Self::Comment(_) => "comment",
             Self::Description(_) => "description",
             Self::Create(_) => "ticket",
+            Self::Label(_) => "label",
         }
     }
     pub fn text(&self) -> String {
@@ -322,6 +331,8 @@ impl Write {
             Self::Assignee(p) => p.as_ref().map_or("Unassigned".into(), |p| p.name.clone()),
             Self::Comment(t) | Self::Description(t) => t.clone(),
             Self::Create(t) => t.title.clone(),
+            Self::Label(l) if l.on => l.name.clone(),
+            Self::Label(l) => format!("no {}", l.name),
         }
     }
     /// What the write would replace, on a ticket as read. `None` for writes that only add.
@@ -331,8 +342,21 @@ impl Write {
             Self::Priority(_) => Self::Priority(t.priority?),
             Self::Assignee(_) => Self::Assignee(t.assignee.clone()),
             Self::Description(_) => Self::Description(t.description.clone()),
-            Self::Comment(_) | Self::Create(_) => return None,
+            Self::Comment(_) | Self::Create(_) | Self::Label(_) => return None,
         })
+    }
+    /// The same for a PR, which only a label changes.
+    pub fn apply_to_pr(&self, p: &mut Pr, op: &Op) {
+        if let Self::Label(l) = self {
+            p.labels.retain(|x| x.name != l.name);
+            if l.on {
+                p.labels.push(Label {
+                    name: l.name.clone(),
+                    at: Some(op.at.clone()),
+                    by: None,
+                });
+            }
+        }
     }
     /// Show the write on a cached ticket before the source confirms it.
     pub fn apply(&self, t: &mut Ticket) {
@@ -344,7 +368,7 @@ impl Write {
             Self::Priority(p) => t.priority = Some(*p),
             Self::Assignee(p) => t.assignee = p.clone(),
             Self::Description(d) => t.description = d.clone(),
-            Self::Comment(_) | Self::Create(_) => {}
+            Self::Comment(_) | Self::Create(_) | Self::Label(_) => {}
         }
     }
 }
@@ -382,8 +406,10 @@ pub struct Op {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
+    /// Every PR that needs an approval is ready for it or has it.
+    Approval,
+    /// Started: in progress or in review at Jira, which moves tickets between the two by itself.
     Progress,
-    Review,
     /// No ticket says more: a local item, a loose PR, a doc that should have a ticket.
     Open,
     Todo,
@@ -398,7 +424,7 @@ pub enum Status {
 pub enum Is {
     /// An agent's question is open.
     Question,
-    /// Jira refused a write.
+    /// Jira or GitHub refused a write.
     Refused,
     /// A linked Sentry issue has fired since the item was closed.
     Recurred,
@@ -417,10 +443,15 @@ pub enum Is {
     Conflict,
     Changes,
     Threads,
+    /// Committed to since it was marked ready for approval.
+    Moved,
     Approved,
+    /// Its author has settled the intent, and it waits for an approval.
+    Ready,
     /// Your review is asked for.
     ReviewAsked,
-    InReview,
+    /// Out of draft, with nothing said about its approval.
+    Out,
     Draft,
     Stacked,
 }
@@ -458,6 +489,9 @@ pub struct RowPr {
     pub stacked_on: Option<u64>,
     /// What is true of it.
     pub is: Vec<Is>,
+    /// The label brd can put on it, or take off, to say it is ready for approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
 }
 
 /// One line of the list, with everything the item panel needs except long text.
@@ -583,6 +617,15 @@ pub struct Activity {
     pub changes: Vec<Change>,
 }
 
+/// Say that PRs of an item are ready for approval, or no longer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MarkRequest {
+    /// By `PrId::key`; none for all that can be.
+    #[serde(default)]
+    pub prs: Vec<String>,
+    pub on: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PushRequest {
     #[serde(default)]
@@ -593,8 +636,8 @@ pub struct PushRequest {
 
 impl Status {
     pub const ALL: [Self; 6] = [
+        Self::Approval,
         Self::Progress,
-        Self::Review,
         Self::Open,
         Self::Todo,
         Self::Idea,
@@ -602,8 +645,8 @@ impl Status {
     ];
     pub fn words(self) -> &'static str {
         match self {
+            Self::Approval => "ready for approval",
             Self::Progress => "in progress",
-            Self::Review => "in review",
             Self::Open => "open",
             Self::Todo => "to do",
             Self::Idea => "idea",
@@ -620,7 +663,7 @@ impl Is {
     pub fn words(self) -> &'static str {
         match self {
             Self::Question => "question",
-            Self::Refused => "refused by Jira",
+            Self::Refused => "write refused",
             Self::Recurred => "fired again",
             Self::Ruling => "ruling open",
             Self::Due => "wait is over",
@@ -632,9 +675,11 @@ impl Is {
             Self::Conflict => "conflict",
             Self::Changes => "changes requested",
             Self::Threads => "threads open",
+            Self::Moved => "changed since marked",
             Self::Approved => "approved",
+            Self::Ready => "ready for approval",
             Self::ReviewAsked => "your review asked",
-            Self::InReview => "awaiting review",
+            Self::Out => "out of draft",
             Self::Draft => "draft",
             Self::Stacked => "stacked",
         }
@@ -656,7 +701,12 @@ impl Filter {
     pub fn matches(&self, r: &Row) -> bool {
         let has = |hay: &str, needle: &str| hay.to_lowercase().contains(needle);
         self.0.iter().all(|t| match t.split_once(':') {
-            Some(("status", v)) => r.status.words().replace(' ', "-").contains(v),
+            Some(("status", v)) => {
+                let phase = r.phase.map_or("", Phase::name).to_lowercase();
+                [r.status.words(), &phase]
+                    .iter()
+                    .any(|s| s.replace(' ', "-").contains(v))
+            }
             Some(("stage", v)) => r.stage.as_ref().is_some_and(|s| has(s, v)),
             Some(("who", "me")) => r.mine,
             Some(("who", v)) => {

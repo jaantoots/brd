@@ -338,25 +338,33 @@ fn pr(p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView + use<> 
     let ci = ci.map(|(class, i, t)| view! { <span class=class>{sign(i, t.into())}</span> });
     let review = match (p.pr.state, p.pr.review) {
         (PrState::Draft, _) => Some(("", icons::FINISH, "draft".to_string())),
-        (_, Review::None) => None,
-        (_, Review::Required) if p.pr.requested.is_empty() => Some((
-            "review",
-            icons::REVIEW,
-            "needs a review, nobody asked".into(),
-        )),
-        (_, Review::Required) => Some((
-            "review",
-            icons::REVIEW,
-            format!("asked: {}", p.pr.requested.join(", ")),
-        )),
-        (_, Review::Changes) => Some(("warn", icons::CHANGES, "changes requested".into())),
         (_, Review::Approved) => Some((
             "done",
             icons::APPROVED,
             format!("approved by {}", p.pr.reviewers.join(", ")),
         )),
+        (_, Review::Changes) => Some(("warn", icons::CHANGES, "changes requested".into())),
+        _ if p.is.contains(&Is::Ready) => {
+            let l = p.mark.as_deref().and_then(|m| p.pr.label(m));
+            let since =
+                l.and_then(|l| Some(format!(" since {}", time::stamp_of(l.at.as_deref()?))));
+            let by = l.and_then(|l| Some(format!(", says {}", l.by.as_deref()?)));
+            let title = format!(
+                "ready for approval{}{}",
+                since.unwrap_or_default(),
+                by.unwrap_or_default()
+            );
+            Some(("review", icons::REVIEW, title))
+        }
+        _ => None,
     };
     let conflict = (p.pr.conflict).then(|| sign(icons::CONFLICT, "conflicts with its base".into()));
+    let moved = (p.is.contains(&Is::Moved)).then(|| {
+        sign(
+            icons::REFRESH,
+            "committed to since it was marked ready".into(),
+        )
+    });
     let threads = (p.pr.threads > 0).then(|| {
         let n = p.pr.threads;
         view! { <span class="threads">{ic(icons::THREAD, format!("{n} open threads"))}<span>{n}</span></span> }
@@ -387,6 +395,7 @@ fn pr(p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView + use<> 
             {base}
             {first.then(|| view! { <span class="repo">{p.pr.repo.clone()}</span> })}
             {threads}
+            <span class="sign warn">{moved}</span>
             <span class="sign warn">{conflict}</span>
             <span class="sign">{ci}</span>
             {review.map(|(class, i, t)| view! { <span class=format!("sign {class}")>{sign(i, t)}</span> })}

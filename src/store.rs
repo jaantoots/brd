@@ -611,6 +611,9 @@ impl Store {
         {
             return Err(Error::BadRequest("the comment is empty".into()));
         }
+        if matches!(write, Write::Label(_)) {
+            return Err(Error::BadRequest("a label goes on a PR".into()));
+        }
         self.write(|tx| {
             let item = item_by_id(&tx.tx, item_id)?;
             if matches!(write, Write::Create(_)) {
@@ -656,6 +659,43 @@ impl Store {
                 return Ok(None);
             }
             insert_op(tx, item_id, Some(&key), &write, prior.as_ref()).map(Some)
+        })
+    }
+
+    /// Put a label on one of the item's PRs, or take it off.
+    pub fn enqueue_label(&mut self, item_id: i64, pr: &str, l: Labelling) -> Result<Option<Op>> {
+        let item_id = canonical(&self.conn, item_id)?;
+        self.write(|tx| {
+            let Some(Remote::Pr(p)) = remote(&tx.tx, pr)? else {
+                return Err(Error::NotFound(format!("no PR {pr} here")));
+            };
+            let live = ops_on(&tx.tx, pr)?;
+            for o in &live {
+                if matches!(o.state, OpState::Queued | OpState::Failed) {
+                    set_op(&tx.tx, o.id, OpState::Dropped, None)?;
+                }
+            }
+            let sending = (live.iter().rev()).find(|o| o.state == OpState::Sending);
+            let now = match sending.map(|o| &o.write) {
+                Some(Write::Label(s)) => s.on,
+                _ => p.label(&l.name).is_some(),
+            };
+            if now == l.on {
+                return Ok(None);
+            }
+            let prior = Write::Label(Labelling {
+                name: l.name.clone(),
+                on: now,
+            });
+            insert_op(tx, item_id, Some(pr), &Write::Label(l), Some(&prior)).map(Some)
+        })
+    }
+
+    /// A PR as last read, by `PrId::key`.
+    pub fn pr(&self, key: &str) -> Result<Option<Pr>> {
+        Ok(match remote(&self.conn, key)? {
+            Some(Remote::Pr(p)) => Some(p),
+            _ => None,
         })
     }
 
@@ -737,6 +777,13 @@ impl Store {
                         add_link(tx, item.id, &t.url, None)?;
                     }
                 }
+                OpDone::Labelled(p, ours) => {
+                    if !ours {
+                        tx.tx
+                            .execute("UPDATE ops SET prior = NULL WHERE id = ?1", [op.id])?;
+                    }
+                    save_remote(&tx.tx, &Remote::Pr(p), news)?;
+                }
                 OpDone::Already(t) => {
                     // Someone else made this change, so it isn't ours to undo.
                     tx.tx
@@ -776,6 +823,7 @@ impl Store {
             }
             // Start from what the ticket holds now: the failure showed you that.
             if let Some(key) = &op.target
+                && !matches!(op.write, Write::Label(_))
                 && let Some(Remote::Ticket(t)) = remote(&tx.tx, &ticket_key(key))?
             {
                 tx.tx.execute(
@@ -816,6 +864,10 @@ impl Store {
                     "a description isn't put back from here: restore it from the ticket's history in Jira"
                         .into(),
                 )),
+                Some(Write::Label(from)) => {
+                    let pr = op.target.expect("a label is on a PR");
+                    self.enqueue_label(op.item_id, &pr, from)
+                }
                 Some(from) => {
                     if self.item(op.item_id)?.ticket != op.target {
                         return Err(Error::Conflict("the item has another ticket now".into()));
@@ -1229,6 +1281,8 @@ pub enum OpDone {
     /// It already held the value; nothing was written.
     Already(Ticket),
     Created(Ticket),
+    /// The PR as it reads now, and whether that is this op's doing.
+    Labelled(Pr, bool),
 }
 
 /// Bring a synced board's items in line with its docs, tickets and PRs.

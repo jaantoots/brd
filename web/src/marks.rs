@@ -1,7 +1,8 @@
-//! The row's drawings. A PR is a bar standing on its base branch: as tall as its review has got,
+//! The row's drawings. A PR is a bar standing on its base branch: as tall as it has got,
 //! broken when CI fails, leaning when it conflicts, with a dot above it for open threads. Bars on
 //! shared ground are one stack, landed ones lie below it. Colours are those of ticket statuses:
-//! grey not started, violet in review, green through, amber unsettled, red failed.
+//! grey not started, blue in progress, violet ready for approval, green through, amber unsettled, red
+//! failed.
 
 use std::fmt::Write as _;
 
@@ -33,28 +34,32 @@ pub fn tone(p: &RowPr) -> &'static str {
         _ if is(Is::CiFailing) => "fail",
         _ if is(Is::Conflict) || is(Is::Changes) => "warn",
         (_, Reach::Draft) => "draft",
-        (_, Reach::Review) => "review",
+        (_, Reach::Out) => "progress",
+        (_, Reach::Ready) => "review",
         (_, Reach::Approved) => "done",
     }
 }
 
-/// How far review has got.
+/// How far it has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
     Draft,
-    Review,
+    /// Out of draft.
+    Out,
+    /// For approval.
+    Ready,
     Approved,
 }
 
 pub fn reach(p: &RowPr) -> Reach {
     if p.pr.state == PrState::Draft {
         Reach::Draft
-    } else if p.pr.review == Review::Approved
-        || p.pr.review == Review::None && p.stacked_on.is_none()
-    {
+    } else if p.pr.review == Review::Approved {
         Reach::Approved
+    } else if p.is.contains(&Is::Ready) {
+        Reach::Ready
     } else {
-        Reach::Review
+        Reach::Out
     }
 }
 
@@ -116,10 +121,10 @@ pub fn say(p: &RowPr) -> String {
     let mut out = vec![
         match reach(p) {
             Reach::Draft => "draft",
-            Reach::Approved if pr.review == Review::Approved => "approved",
-            Reach::Approved => "needs no review",
-            Reach::Review if pr.review == Review::Changes => "changes requested",
-            Reach::Review => "in review",
+            Reach::Approved => "approved",
+            Reach::Ready => "ready for approval",
+            Reach::Out if pr.review == Review::Changes => "changes requested",
+            Reach::Out => "out of draft",
         }
         .to_string(),
         match pr.ci {
@@ -150,7 +155,8 @@ pub fn say(p: &RowPr) -> String {
 pub struct Dims {
     pub w: f64,
     pub draft: f64,
-    pub review: f64,
+    pub out: f64,
+    pub ready: f64,
     pub approved: f64,
     /// The break in a failing one.
     gap: f64,
@@ -160,9 +166,10 @@ pub struct Dims {
 
 pub const SMALL: Dims = Dims {
     w: 6.0,
-    draft: 5.0,
-    review: 10.5,
-    approved: 16.0,
+    draft: 4.0,
+    out: 8.5,
+    ready: 12.5,
+    approved: 16.5,
     gap: 2.0,
     dot: 1.8,
     lean: 0.38,
@@ -172,7 +179,8 @@ impl Dims {
     fn height(&self, r: Reach) -> f64 {
         match r {
             Reach::Draft => self.draft,
-            Reach::Review => self.review,
+            Reach::Out => self.out,
+            Reach::Ready => self.ready,
             Reach::Approved => self.approved,
         }
     }
@@ -306,10 +314,13 @@ pub fn legend() -> Vec<(String, &'static str)> {
             requested: vec![],
             additions: 0,
             deletions: 0,
+            labels: vec![],
+            written_at: String::new(),
             updated_at: String::new(),
         },
         stacked_on: None,
-        is: vec![Is::InReview],
+        is: vec![Is::Out],
+        mark: None,
     };
     let with = |change: &dyn Fn(&mut RowPr)| {
         let mut p = plain(1);
@@ -321,13 +332,14 @@ pub fn legend() -> Vec<(String, &'static str)> {
         ..plain(2)
     };
     let all = [
-        ("in review", with(&|_| ())),
+        ("draft", with(&|p| p.pr.state = PrState::Draft)),
+        ("out of draft", with(&|_| ())),
+        ("ready for approval", with(&|p| p.is = vec![Is::Ready])),
         ("approved", with(&|p| p.pr.review = Review::Approved)),
         (
             "changes requested",
             with(&|p| (p.pr.review, p.is) = (Review::Changes, vec![Is::Changes])),
         ),
-        ("draft", with(&|p| p.pr.state = PrState::Draft)),
         (
             "CI failing",
             with(&|p| (p.pr.ci, p.is) = (Ci::Fail, vec![Is::CiFailing])),
@@ -546,10 +558,13 @@ pub mod tests {
                 requested: vec![],
                 additions: 1,
                 deletions: 1,
+                labels: vec![],
+                written_at: String::new(),
                 updated_at: String::new(),
             },
             stacked_on: on,
             is: vec![],
+            mark: None,
         }
     }
 
@@ -594,7 +609,7 @@ pub mod tests {
         let (n, _, s) = paths(&p);
         assert!(n == 2 && s.contains("fail"), "broken in two: {s}");
         // The two halves stay inside the height of an unbroken bar.
-        assert!(s.contains(&format!("{:.1}", 20.0 - SMALL.review)), "{s}");
+        assert!(s.contains(&format!("{:.1}", 20.0 - SMALL.out)), "{s}");
         p = plain.clone();
         p.pr.threads = 4;
         assert_eq!(paths(&p).1, 1);
@@ -608,6 +623,8 @@ pub mod tests {
     #[test]
     fn what_is_amiss_colours_a_pr_before_how_far_it_is() {
         let mut p = pr("a", 1, None);
+        assert_eq!(tone(&p), "progress");
+        p.is = vec![Is::Ready];
         assert_eq!(tone(&p), "review");
         p.pr.review = Review::Approved;
         assert_eq!(tone(&p), "done");
@@ -622,7 +639,7 @@ pub mod tests {
     #[test]
     fn the_legend_tells_every_mark_apart() {
         let drawn: std::collections::HashSet<_> = legend().into_iter().map(|(s, _)| s).collect();
-        assert_eq!(drawn.len(), 9);
+        assert_eq!(drawn.len(), 10);
     }
 
     #[test]

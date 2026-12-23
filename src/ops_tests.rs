@@ -14,6 +14,8 @@ struct Fake {
     tickets: HashMap<String, Value>,
     /// Requests that changed something, as `METHOD path`.
     writes: Vec<String>,
+    /// By PR number.
+    labels: HashMap<u64, Vec<String>>,
 }
 
 static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
@@ -23,6 +25,10 @@ static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
         std::env::set_var(
             "BRD_JIRA_URL",
             format!("http://{}", l.local_addr().unwrap()),
+        );
+        std::env::set_var(
+            "BRD_GITHUB_URL",
+            format!("http://{}/gh", l.local_addr().unwrap()),
         );
     }
     std::thread::spawn(move || {
@@ -43,7 +49,11 @@ static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
             let mut w = first.split(' ');
             let (method, path) = (w.next().unwrap(), w.next().unwrap());
             let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let (status, out) = answer(method, path, &body);
+            let (status, out) = if path.starts_with("/gh/") {
+                github(method, path, &body)
+            } else {
+                answer(method, path, &body)
+            };
             let out = out.to_string();
             write!(
                 s,
@@ -151,6 +161,130 @@ fn raw(key: &str, status: &str, category: &str) -> Value {
         "summary": "s", "status": {"name": status, "statusCategory": {"key": category}},
         "issuetype": {"name": "Task"}, "priority": {"name": "Low"}, "labels": [],
         "updated": "2026-12-20T00:00:00.000+0000"}})
+}
+
+/// PR 403 may not be labelled, and labelling 502 works without saying so.
+fn github(method: &str, path: &str, body: &Value) -> (u16, Value) {
+    let mut f = FAKE.lock().unwrap();
+    if path == "/gh/graphql" {
+        let q = body["query"].as_str().unwrap();
+        let n: u64 = (q
+            .split("number:")
+            .nth(1)
+            .unwrap()
+            .split(')')
+            .next()
+            .unwrap())
+        .parse()
+        .unwrap();
+        let labels: Vec<Value> = (f.labels.get(&n).into_iter().flatten())
+            .map(|l| json!({"name": l}))
+            .collect();
+        let pr = json!({"number": n, "title": "x", "url": "u", "state": "OPEN", "isDraft": n == 77,
+            "updatedAt": "2026-12-20T00:00:00Z", "mergeable": "MERGEABLE", "baseRefName": "main",
+            "repository": {"name": "admin", "owner": {"login": "o"}, "defaultBranchRef": {"name": "main"}},
+            "author": {"login": "me"}, "labels": {"nodes": labels}});
+        return (200, json!({"data": {"p0": {"pullRequest": pr}}}));
+    }
+    f.writes.push(format!("{method} {path}"));
+    let mut segs = path
+        .trim_start_matches("/gh/repos/o/admin/issues/")
+        .split('/');
+    let n: u64 = segs.next().unwrap().parse().unwrap();
+    if n == 403 {
+        return (403, json!({"message": "not yours"}));
+    }
+    let of = f.labels.entry(n).or_default();
+    if method == "POST" {
+        of.push(body["labels"][0].as_str().unwrap().into());
+    } else {
+        of.retain(|l| Some(l.as_str()) != segs.clone().nth(1));
+    }
+    (if n == 502 { 502 } else { 200 }, json!([]))
+}
+
+#[test]
+fn a_label_goes_to_github_and_comes_off_again() {
+    LazyLock::force(&FAKE);
+    let on = |on| Labelling {
+        name: "ready-for-approval".into(),
+        on,
+    };
+    let setup = |n: u64| {
+        let mut s = Store::open_in_memory("web").unwrap();
+        s.create_board(NewBoard {
+            slug: "b".into(),
+            name: None,
+        })
+        .unwrap();
+        let url = format!("https://github.com/o/admin/pull/{n}");
+        let new = NewItem {
+            title: "x".into(),
+            links: vec![url],
+            ..Default::default()
+        };
+        let id = s.create_item("b", new).unwrap().id;
+        let known = Github::new().unwrap().one(&PrId {
+            owner: "o".into(),
+            repo: "admin".into(),
+            number: n,
+        });
+        let b = s.board("b").unwrap();
+        let f = store::Fetched {
+            referred: vec![Remote::Pr(known.unwrap())],
+            ..Default::default()
+        };
+        s.apply(&b, f).unwrap();
+        (Mutex::new(s), id, format!("pr:o/admin#{n}"))
+    };
+    let run = |s: &Mutex<Store>, op: Option<Op>| {
+        run_queued(s).unwrap();
+        s.lock().unwrap().op(op.unwrap().id).unwrap()
+    };
+    let has = |s: &Mutex<Store>, key: &str| {
+        let p = s.lock().unwrap().pr(key).unwrap().unwrap();
+        p.label("ready-for-approval").is_some()
+    };
+    // 502: GitHub took it and the answer was lost.
+    for n in [1, 502] {
+        let (s, id, key) = setup(n);
+        let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+        let op = run(&s, op);
+        assert_eq!(
+            (op.state, has(&s, &key)),
+            (OpState::Done, true),
+            "{:?}",
+            op.error
+        );
+        assert!(
+            s.lock()
+                .unwrap()
+                .enqueue_label(id, &key, on(true))
+                .unwrap()
+                .is_none()
+        );
+        let back = s.lock().unwrap().undo_op(op.id).unwrap();
+        assert_eq!(run(&s, back).state, OpState::Done);
+        assert!(!has(&s, &key));
+    }
+    for (n, why) in [(403, "not yours"), (77, "isn't open")] {
+        let (s, id, key) = setup(n);
+        let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+        let op = run(&s, op);
+        assert_eq!((op.state, has(&s, &key)), (OpState::Failed, false));
+        assert!(op.error.unwrap().contains(why));
+        assert!(s.lock().unwrap().row(id).unwrap().is(Is::Refused));
+    }
+    // Already there: not this op's to take off.
+    let (s, id, key) = setup(5);
+    let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+    FAKE.lock()
+        .unwrap()
+        .labels
+        .insert(5, vec!["ready-for-approval".into()]);
+    let op = run(&s, op);
+    assert_eq!((op.state, op.from.clone()), (OpState::Done, None));
+    assert!(s.lock().unwrap().undo_op(op.id).is_err());
 }
 
 /// A store with one item for `key`, which Jira has too.

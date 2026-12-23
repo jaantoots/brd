@@ -295,7 +295,20 @@ pub struct Pr {
     pub requested: Vec<String>,
     pub additions: u32,
     pub deletions: u32,
+    #[serde(default)]
+    pub labels: Vec<Label>,
+    /// When its last commit was written; rebasing it doesn't change that.
+    #[serde(default)]
+    pub written_at: String,
     pub updated_at: String,
+}
+
+/// On a PR, with who put it there last and when.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Label {
+    pub name: String,
+    pub at: Option<String>,
+    pub by: Option<String>,
 }
 
 impl Pr {
@@ -310,6 +323,9 @@ impl Pr {
     pub fn ticket(&self) -> Option<&str> {
         let (key, rest) = self.title.split_at(ticket_prefix(&self.title)?);
         rest.starts_with([':', ' ', ']']).then_some(key)
+    }
+    pub fn label(&self, name: &str) -> Option<&Label> {
+        self.labels.iter().find(|l| l.name == name)
     }
     /// The title without its ticket key.
     pub fn bare_title(&self) -> &str {

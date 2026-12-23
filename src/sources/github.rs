@@ -1,4 +1,4 @@
-//! GitHub, GraphQL. Reads only.
+//! GitHub, GraphQL. The only thing written is a label on a PR.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -10,6 +10,7 @@ use crate::creds;
 use brd_model::*;
 
 pub struct Github {
+    api: String,
     token: String,
     http: ureq::Agent,
 }
@@ -19,13 +20,26 @@ const FOUND: &str = "...on PullRequest{number updatedAt state repository{name ow
 const PR: &str = "fragment P on PullRequest{number title url state isDraft updatedAt mergeable \
     reviewDecision baseRefName headRefName additions deletions author{login} \
     repository{name owner{login} defaultBranchRef{name}} \
-    commits(last:1){nodes{commit{statusCheckRollup{state}}}} \
+    commits(last:1){nodes{commit{authoredDate statusCheckRollup{state}}}} labels(first:50){nodes{name}} \
+    labelled:timelineItems(last:50,itemTypes:[LABELED_EVENT]){nodes{...on LabeledEvent{ \
+    createdAt actor{login} label{name}}}} \
     reviewThreads(first:100){nodes{isResolved}} \
     latestReviews(first:10){nodes{author{login}}} \
     reviewRequests(first:10){nodes{requestedReviewer{...on User{login}}}}}";
 
 impl Github {
     pub fn new() -> Result<Self> {
+        // Debug builds can be pointed at a local stand-in, which never sees the real token.
+        let fake = std::env::var("BRD_GITHUB_URL")
+            .ok()
+            .filter(|u| cfg!(debug_assertions) && u.starts_with("http://127.0.0.1:"));
+        if let Some(api) = fake {
+            return Ok(Self {
+                api,
+                token: "dev".into(),
+                http: agent(),
+            });
+        }
         // `gh auth token` reads the keychain; once per process is enough.
         static TOKEN: OnceLock<String> = OnceLock::new();
         let token = match TOKEN.get() {
@@ -36,6 +50,7 @@ impl Github {
             }
         };
         Ok(Self {
+            api: "https://api.github.com".into(),
             token,
             http: agent(),
         })
@@ -44,7 +59,7 @@ impl Github {
     fn query(&self, q: &str) -> Result<Value> {
         let mut res = self
             .http
-            .post("https://api.github.com/graphql")
+            .post(format!("{}/graphql", self.api))
             .header("Authorization", &format!("Bearer {}", self.token))
             .header("User-Agent", "brd")
             .send_json(json!({ "query": q }))
@@ -135,6 +150,45 @@ impl Github {
         }
     }
 
+    pub fn one(&self, id: &PrId) -> Result<Pr> {
+        let found = self.read(std::slice::from_ref(id))?.pop();
+        (found.map(|(p, _)| p)).ok_or_else(|| format!("GitHub has no {}", id.short()))
+    }
+
+    /// Put a label on a PR or take it off. Either is the same done twice.
+    pub fn label(&self, id: &PrId, l: &Labelling) -> Result<()> {
+        let at = format!(
+            "{}/repos/{}/{}/issues/{}/labels",
+            self.api, id.owner, id.repo, id.number
+        );
+        let auth = format!("Bearer {}", self.token);
+        let sent = if l.on {
+            (self.http.post(at))
+                .header("Authorization", &auth)
+                .header("User-Agent", "brd")
+                .send_json(json!({"labels": [l.name]}))
+        } else {
+            let name: String = url::form_urlencoded::byte_serialize(l.name.as_bytes()).collect();
+            (self
+                .http
+                .delete(format!("{at}/{}", name.replace('+', "%20"))))
+            .header("Authorization", &auth)
+            .header("User-Agent", "brd")
+            .call()
+        };
+        let mut res = sent.map_err(|e| format!("GitHub: {e}"))?;
+        // Taking off one that isn't there.
+        if res.status().is_success() || !l.on && res.status().as_u16() == 404 {
+            return Ok(());
+        }
+        let status = res.status().as_u16();
+        let why: Value = res.body_mut().read_json().unwrap_or_default();
+        Err(format!(
+            "GitHub: {status} {}",
+            why["message"].as_str().unwrap_or_default()
+        ))
+    }
+
     /// PRs, each with whether GitHub knows yet if it conflicts.
     fn read(&self, ids: &[PrId]) -> Result<Vec<(Pr, bool)>> {
         let parts: String = ids
@@ -174,6 +228,22 @@ fn millis(v: &Value) -> String {
         Some(t) if !t.contains('.') => format!("{t}.000Z"),
         _ => s.into(),
     }
+}
+
+fn labels(n: &Value) -> Vec<Label> {
+    let nodes = |v: &Value| v["nodes"].as_array().cloned().unwrap_or_default();
+    let events = nodes(&n["labelled"]);
+    (nodes(&n["labels"]).iter())
+        .filter_map(|l| l["name"].as_str())
+        .map(|name| {
+            let last = events.iter().rfind(|e| e["label"]["name"] == name);
+            Label {
+                name: name.into(),
+                at: last.map(|e| millis(&e["createdAt"])),
+                by: last.and_then(|e| e["actor"]["login"].as_str().map(String::from)),
+            }
+        })
+        .collect()
 }
 
 fn pr(n: &Value) -> Option<Pr> {
@@ -218,6 +288,8 @@ fn pr(n: &Value) -> Option<Pr> {
         requested: logins(&n["reviewRequests"], "requestedReviewer"),
         additions: n["additions"].as_u64().unwrap_or(0) as u32,
         deletions: n["deletions"].as_u64().unwrap_or(0) as u32,
+        labels: labels(n),
+        written_at: millis(&n["commits"]["nodes"][0]["commit"]["authoredDate"]),
         updated_at: millis(&n["updatedAt"]),
         owner: id.owner,
         repo: id.repo,

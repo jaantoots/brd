@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::rules::{Check, Rules, TicketFrom};
+use crate::rules::{Check, Rules, Shows, TicketFrom};
 use crate::*;
 
 /// Who "you" are at each source.
@@ -200,6 +200,14 @@ impl<'a> World<'a> {
         }
         let draft = p.state == PrState::Draft;
         let stacked = self.below(p).is_some();
+        let label = (self.rules.approval.as_ref()).and_then(|a| p.label(&a.label));
+        let ready = !draft
+            && match self.rules.shows(&p.repo) {
+                Some(Shows::Label) => label.is_some(),
+                Some(Shows::OutOfDraft) => true,
+                _ => false,
+            };
+        let moved = label.is_some_and(|l| l.at.as_ref().is_some_and(|at| p.written_at > *at));
         let asked = !self.mine(p)
             && self
                 .me
@@ -211,15 +219,30 @@ impl<'a> World<'a> {
             (p.conflict, Is::Conflict),
             (p.review == Review::Changes, Is::Changes),
             (p.threads > 0, Is::Threads),
+            (ready && moved, Is::Moved),
             (p.review == Review::Approved, Is::Approved),
+            (ready && p.review != Review::Approved, Is::Ready),
             (asked && !draft, Is::ReviewAsked),
-            (p.review == Review::Required && !draft, Is::InReview),
+            (!draft && !ready && p.review != Review::Approved, Is::Out),
             (draft, Is::Draft),
             (stacked, Is::Stacked),
         ]
         .into_iter()
         .filter_map(|(yes, is)| yes.then_some(is))
         .collect()
+    }
+
+    /// Whether nothing is left to settle: each open PR that needs an approval is ready for it or
+    /// has it, and there is one.
+    fn settled(&self, prs: &[&Pr]) -> bool {
+        let mut need = (prs.iter())
+            .filter(|p| p.state.live() && self.rules.shows(&p.repo) != Some(Shows::None))
+            .peekable();
+        need.peek().is_some()
+            && need.all(|p| {
+                let is = self.pr_facts(p);
+                is.contains(&Is::Ready) || is.contains(&Is::Approved) && !is.contains(&Is::Draft)
+            })
     }
 
     pub fn row(&self, item: &Item, local: Local, children_started: bool) -> Row {
@@ -240,7 +263,21 @@ impl<'a> World<'a> {
         }
         let ticket = ticket.as_ref();
         let doc = item.doc.as_deref().and_then(|n| self.docs.get(n)).copied();
-        let prs = self.prs_of(item, doc);
+        let prs: Vec<Pr> = (self.prs_of(item, doc).into_iter())
+            .map(|p| {
+                let mut p = p.clone();
+                let key = p.id().key();
+                for op in &local.ops {
+                    if matches!(op.state, OpState::Queued | OpState::Sending)
+                        && op.target.as_ref() == Some(&key)
+                    {
+                        op.write.apply_to_pr(&mut p, op);
+                    }
+                }
+                p
+            })
+            .collect();
+        let prs: Vec<&Pr> = prs.iter().collect();
         let sentry: Vec<&Sentry> = item
             .links
             .iter()
@@ -258,8 +295,8 @@ impl<'a> World<'a> {
         let optional = |d: &Doc| self.rules.needs_ticket(&d.stage).is_none();
         let status = match (ticket.map(|t| t.phase), doc) {
             _ if over => Status::Closed,
+            _ if self.settled(&prs) => Status::Approval,
             (Some(Phase::Todo), _) => Status::Todo,
-            (Some(Phase::Review), _) => Status::Review,
             (Some(_), _) => Status::Progress,
             (None, Some(d)) if optional(d) => Status::Idea,
             _ => Status::Open,
@@ -325,6 +362,10 @@ impl<'a> World<'a> {
                     pr: (*p).clone(),
                     stacked_on: self.below(p).map(|b| b.number),
                     is: self.pr_facts(p),
+                    mark: (self.rules.approval.as_ref())
+                        .filter(|_| p.state == PrState::Open && self.mine(p))
+                        .filter(|_| self.rules.shows(&p.repo) == Some(Shows::Label))
+                        .map(|a| a.label.clone()),
                 })
                 .collect(),
             facts,

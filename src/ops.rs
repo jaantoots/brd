@@ -1,4 +1,4 @@
-//! Carrying out writes. An op is attempted once: before writing, the ticket is read, and if an
+//! Carrying out writes, to Jira but for a label, which goes to GitHub. An op is attempted once: before writing, the ticket is read, and if an
 //! answer is lost it is read again rather than written twice.
 
 use std::sync::Mutex;
@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::adf;
 use crate::sources::docs;
+use crate::sources::github::Github;
 use crate::sources::jira::{Failed, Jira};
 use crate::store::{self, OpDone, Store};
 use brd_model::derive::hash;
@@ -44,6 +45,9 @@ pub fn run_queued(store: &Mutex<Store>) -> store::Result<usize> {
 
 /// What Jira says became of a write whose sender died.
 fn settle(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
+    if let Write::Label(l) = &op.write {
+        return label(store, op, l);
+    }
     let why = "brd stopped before Jira confirmed this";
     let (api, item, board) = context(store, op)?;
     if matches!(op.write, Write::Create(_)) {
@@ -81,7 +85,46 @@ fn context(store: &Mutex<Store>, op: &Op) -> Result<(Jira, Item, Board), String>
     Ok((Jira::new(site)?, item, board))
 }
 
+/// A label is either there or not, so an answer that was lost is settled by looking, and an
+/// abandoned one by doing it again.
+fn label(store: &Mutex<Store>, op: &Op, l: &Labelling) -> Result<OpDone, String> {
+    let id = (op.target.as_deref())
+        .and_then(|k| store.lock().expect("store lock").pr(k).ok()?)
+        .ok_or("the PR isn't known here any more")?
+        .id();
+    let api = Github::new()?;
+    let done = |p: &Pr| p.label(&l.name).is_some() == l.on;
+    let before = api.one(&id)?;
+    if done(&before) {
+        return Ok(OpDone::Labelled(before, false));
+    }
+    if l.on && before.state != PrState::Open {
+        return Err(format!("{} isn't open for review", id.short()));
+    }
+    let sent = api.label(&id, l);
+    match api.one(&id) {
+        Ok(p) if done(&p) => Ok(OpDone::Labelled(p, true)),
+        Ok(p) => {
+            sent?;
+            // GitHub took it and doesn't show it yet.
+            let mut p = p;
+            op.write.apply_to_pr(&mut p, op);
+            Ok(OpDone::Labelled(p, true))
+        }
+        Err(e) => {
+            sent?;
+            let mut p = before;
+            op.write.apply_to_pr(&mut p, op);
+            eprintln!("brd: {} was labelled, but not read again: {e}", id.short());
+            Ok(OpDone::Labelled(p, true))
+        }
+    }
+}
+
 fn attempt(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
+    if let Write::Label(l) = &op.write {
+        return label(store, op, l);
+    }
     let (api, item, board) = context(store, op)?;
     if let Write::Create(new) = &op.write {
         return create(store, &api, op, &item, &board, new);

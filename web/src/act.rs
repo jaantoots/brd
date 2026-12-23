@@ -118,6 +118,7 @@ impl App {
                 Ok(Back::No("the agent must claim it again itself"))
             }),
             Act::Retry => self.ask(Mode::Retry(id)),
+            Act::Mark => self.ask(Mode::Mark(id)),
             Act::Drop => self.drop_refused(r),
             Act::CopyKey => self.copy(r.name()),
             Act::CopyUrl => self.copy(url_of(r).unwrap_or_default().into()),
@@ -697,6 +698,19 @@ impl App {
                     let on = Some(who).filter(|w| !w.is_empty());
                     self.wait(id, Some(Waiting { on, until }));
                 }
+            }
+            Pick::Mark(prs, on) => {
+                let n = match prs.len() {
+                    1 => "1 PR".into(),
+                    n => format!("{n} PRs"),
+                };
+                let words = match on {
+                    true => format!("{n} ready for approval"),
+                    false => format!("{n} no longer ready for approval"),
+                };
+                self.write(id, words, async move {
+                    Ok(Back::ops(api::mark(id, &MarkRequest { prs, on }).await?))
+                });
             }
             Pick::Again => {
                 if let Some(r) = row {

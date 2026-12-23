@@ -104,6 +104,8 @@ fn pr(number: u64, title: &str) -> Pr {
         requested: vec![],
         additions: 0,
         deletions: 0,
+        labels: vec![],
+        written_at: now(),
         updated_at: now(),
     }
 }

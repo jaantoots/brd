@@ -263,9 +263,9 @@ mod tests {
 
     fn board() -> Vec<Arc<Row>> {
         vec![
-            at(1, Status::Progress),
-            at(2, Status::Review),
-            at(3, Status::Review),
+            at(1, Status::Approval),
+            at(2, Status::Progress),
+            at(3, Status::Progress),
             at(4, Status::Idea),
             at(5, Status::Closed),
         ]
@@ -277,9 +277,9 @@ mod tests {
         assert_eq!(
             l,
             [
-                Line::Head(Status::Progress, 1),
+                Line::Head(Status::Approval, 1),
                 Line::item(1),
-                Line::Head(Status::Review, 2),
+                Line::Head(Status::Progress, 2),
                 Line::item(2),
                 Line::item(3),
                 Line::Fold(Status::Idea),
