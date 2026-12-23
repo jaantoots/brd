@@ -285,17 +285,18 @@ async fn events(State(st): State<AppState>) -> Sse<impl Stream<Item = Result<Eve
 struct Assets;
 
 const NOT_BUILT: &str = "<!doctype html><title>brd</title><p>The web UI is not built. \
-Run <code>make build</code> (or <code>npm --prefix web run build</code> and rebuild brd).</p>";
+Run <code>make build</code> (or <code>make web</code> and rebuild brd).</p>";
 
 async fn static_file(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
     if let Some(file) = Assets::get(path) {
         let mime = mime_guess::from_path(path).first_or_octet_stream();
-        let cache = if path.starts_with("assets/") {
-            "public, max-age=31536000, immutable"
-        } else {
+        // Every other file has a content hash in its name.
+        let cache = if path == "index.html" {
             "no-cache"
+        } else {
+            "public, max-age=31536000, immutable"
         };
         return (
             [

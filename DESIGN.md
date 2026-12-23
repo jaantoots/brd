@@ -1,6 +1,6 @@
 # brd — local kanban board
 
-Single binary `brd` (Rust): CLI + local HTTP server serving a Solid/TS web UI.
+Single binary `brd` (Rust): CLI + local HTTP server serving a Leptos (Rust/wasm) web UI.
 One SQLite database holds many boards; each board defines its own columns.
 All data is append-only: every edit writes a new revision, nothing is updated or deleted.
 
@@ -199,7 +199,12 @@ brd log <id>                               # item history
 
 Column spec: `key:Name[:hidden]`, comma-separated. Default columns for `board new`: `todo:To do,doing:Doing,review:Review,done:Done`.
 
-## Web UI (Solid + TS + Vite, `web/`)
+## Web UI (Leptos, client-side rendered, `web/`)
+
+A separate crate (`brd-web`) compiled to wasm by `trunk`; it talks only to the HTTP API. API
+shapes and link display text come from `brd-model`, shared with the store, server and CLI, so
+SQLite and tokio stay out of the wasm build. Markdown is rendered with raw HTML shown as text.
+
 
 - `/` board list + create board (slug, name, column editor).
 - `/b/:slug` lanes per column with WIP count/limit; cards show title, note snippet, link chips
@@ -212,7 +217,7 @@ Column spec: `key:Name[:hidden]`, comma-separated. Default columns for `board ne
   activity feed.
 - Subscribes to `/api/events`; refetches on change. Sends `base_rev`; on 409 refetches and
   tells the user.
-- Dev: Vite proxies `/api` to `127.0.0.1:7777`. Release: `web/dist` is embedded into the binary.
+- Dev: `make dev-web` (`trunk serve` on :5173) proxies `/api` to `127.0.0.1:7777`. Release: `web/dist` is embedded into the binary.
 
 ## Migration v1 → v2 (archive → hidden column)
 

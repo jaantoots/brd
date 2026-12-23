@@ -1,8 +1,10 @@
-.PHONY: web build install dev test check
+.PHONY: web build install dev dev-web test check
+
+# rust-toolchain.toml needs rustup's cargo; Homebrew keeps it off PATH.
+export PATH := $(shell brew --prefix rustup 2>/dev/null)/bin:$(PATH)
 
 web:
-	npm --prefix web ci
-	npm --prefix web run build
+	cd web && trunk build --release --cargo-profile wasm --locked
 
 build: web
 	cargo build --release
@@ -15,11 +17,16 @@ install: web
 dev:
 	@echo "Run in two terminals:"
 	@echo "  cargo run -- serve          # API on http://127.0.0.1:7777"
-	@echo "  npm --prefix web run dev    # Vite dev server, proxies /api to :7777"
+	@echo "  make dev-web                # trunk dev server on :5173, proxies /api to :7777"
+
+# Its own dist, so a debug build never ends up embedded in the binary.
+dev-web:
+	mkdir -p target/web-dev
+	cd web && trunk serve --dist ../target/web-dev
 
 test:
-	cargo test
-	cargo clippy --all-targets -- -D warnings
+	cargo test --workspace
+	cargo clippy --workspace --all-targets -- -D warnings
 
 check: test
-	cargo fmt --check
+	cargo fmt --all --check
