@@ -50,7 +50,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show one item: every move, its PRs, drift, questions and occurrences
+    /// Show one item: its facts, PRs, drift, questions and occurrences
     Show {
         reference: String,
         #[arg(long)]
@@ -966,31 +966,36 @@ impl App {
     }
 
     fn brief(&self) -> Result<()> {
-        let slug = self.slug()?;
+        // Outside a board's directory there is still the branch, and what is claimed.
+        let slug = self.slug();
         let here = branch().and_then(|b| self.s().find(None, &b).ok()?.first().copied());
         let mine = self.s().session_claims(&self.session)?;
-        let view = self.s().view(&slug, false)?;
-        println!("# brd: {}", view.board.name);
+        let mut none = true;
         for (label, ids) in [
             ("This branch's item", here.into_iter().collect::<Vec<_>>()),
             ("Claimed by this session", mine),
         ] {
             for id in ids {
                 let d = self.s().detail(id)?;
-                println!("\n## {label}");
+                println!("## {label}");
                 self.out.item(&d);
+                println!();
+                none = false;
             }
         }
-        println!("\n## Open");
+        let slug = match slug {
+            Ok(s) => s,
+            Err(e) if none => return Err(e),
+            Err(_) => return Ok(()),
+        };
+        let view = self.s().view(&slug, false)?;
+        println!("## Open on {}", view.board.name);
         let rows: Vec<&Row> = (view.rows.iter())
             .filter(|r| !matches!(r.status, Status::Todo | Status::Closed))
             .collect();
         self.out.list(&rows, false);
         let todo = view.rows.iter().filter(|r| r.status == Status::Todo);
         println!("{} to do (`brd ls status:to-do`)", todo.count());
-        println!(
-            "\n`brd claim <ref>` before working on an item; `brd ask` for a decision; `brd --help` for the rest."
-        );
         Ok(())
     }
 

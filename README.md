@@ -45,6 +45,8 @@ An `exec` source is a command that prints JSON lines, each a small state on an i
 `skills/brd` is a skill for Claude Code and Codex: link it into their skills directory. `$BRD_ACTOR` names the agent, and a
 session is told apart by `$BRD_SESSION` or Claude Code's own session id. `brd brief` prints what a session should know, and suits a
 `SessionStart` hook.
+Codex's sandbox has to allow writes to the database's folder: add `~/.local/share/brd`, as a full path, to `writable_roots` under
+`[sandbox_workspace_write]` in its config.
 
 ## Moving from the kanban version
 
