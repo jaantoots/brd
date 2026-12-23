@@ -170,7 +170,21 @@ brd board new|ls|show|sources|rename     brd serve
 
 ## Web UI
 
-A list and panels; nothing floats. Rows are one line: turn, key, title, the next move as an icon
-and its target, PRs, who, age. Panels tile beside or under the list: the item, and a command line at the
-bottom where filtering, pickers, help and asks happen. Everything has a key and icons carry the
-meaning, with words on hover and in `?`.
+A list and panels; nothing floats. Rows are one line: turn, key, priority, title, PRs, who, age, and
+what the next move is on when the row doesn't say so already. Panels tile beside or under the list: the
+item the cursor is on, and a command line at the bottom where filtering, pickers, help and asks happen.
+Everything has a key and icons carry the meaning, with words on hover and in `?`.
+
+- **Yellow is your turn.** The turn cell is solid yellow when someone or something is held up by you and
+  a strip of it for housekeeping (`check`, `fold`, `sync`). Boards count the first in yellow and the rest
+  plainly. Blue is an agent's, red failed, and everything else is grey and told apart by shape. A small
+  square marks what changed since you looked.
+- **Keys act on what you saw.** Space, the digits and Enter on a choice are ignored, with a blink of the
+  turn cell, for 400 ms after what they act on changed by itself, and the second press of a double press
+  is ignored too. Held keys only move and scroll. A reply belongs to its question: if that was answered
+  meanwhile, nothing is sent and the text stays. A row that the filter hides can't be acted on.
+- **The cursor follows the work.** When none of a row's moves is yours any more it goes to your next item
+  below, then to your first; `.` goes there from anywhere. When a board has nothing left for you, the line
+  offers the next one that has.
+- **What can't be undone is shown first.** A new ticket and a description are previewed before they are
+  written; the line says when `z` takes the last change back.
