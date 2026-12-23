@@ -9,6 +9,7 @@ use crate::app::{App, Pane};
 use crate::dom;
 use crate::keys::{self, Act};
 use crate::mode::Mode;
+use crate::undo::Note;
 
 pub fn listen(app: App) {
     let _ = window_event_listener(ev::keydown, move |e| {
@@ -53,7 +54,7 @@ fn press(app: App, key: &str, held: bool) -> bool {
         match keys::find(&chord) {
             _ if key == "Escape" => {}
             Some(k) => app.run(k.act, &chord),
-            None => app.say(format!("{chord} goes nowhere")),
+            None => app.show_note(Note::plain("not here").on(chord)),
         }
         return true;
     }

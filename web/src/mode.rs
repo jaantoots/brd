@@ -237,12 +237,12 @@ impl Mode {
             Self::Comment(_) => "comment, as markdown; shift ⏎ for a new line".into(),
             Self::Reply(..) => "answer".into(),
             Self::HoldOn(_) => "waiting on whom, or what".into(),
-            Self::HoldUntil(_, who) => format!("{who}, until: 12-28, mon, +3 or nothing"),
+            Self::HoldUntil(..) => "until: 12-28, mon, +3 or nothing".into(),
             Self::Outcome(_) => "closed as".into(),
             Self::Went(_, Outcome::HandedOff) => "to whom".into(),
             Self::Went(..) => "ticket key or URL".into(),
             Self::Ticket(_) => "⏎ creates this ticket".into(),
-            Self::Retry(_) => "refused".into(),
+            Self::Retry(_) => String::new(),
             Self::Mark(_) => "ready for approval".into(),
             Self::Prs(_) => "open which".into(),
             Self::Link(_) => "link: a URL, or a ticket key".into(),
@@ -398,7 +398,7 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
             let keys = |all: &[&RowPr]| all.iter().map(|p| p.pr.id().key()).collect();
             let mut out = vec![];
             if can.len() > 1 {
-                let text = format!("All {}", can.len());
+                let text = can.len().to_string();
                 out.push((
                     icons::REVIEW,
                     text,
@@ -410,7 +410,7 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
                 out.extend(all.into_iter().map(|p| {
                     let (icon, text) = match on {
                         true => (icons::REVIEW, p.pr.id().short()),
-                        false => (icons::FAIL, format!("{} no longer", p.pr.id().short())),
+                        false => (icons::FAIL, p.pr.id().short()),
                     };
                     let pick = Pick::Mark(keys(&[p]), on);
                     (icon, text, p.pr.bare_title().into(), pick)

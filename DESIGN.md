@@ -26,7 +26,7 @@ A **board** is `local` (on call) or has **sources** (checkout redesign). An item
 
 | source | read | supplies | brd writes |
 |---|---|---|---|
-| docs | the stage directories of a repo, frontmatter and status block | title, stage, priority, the PRs and open rulings its status block names | the priority and ticket in the frontmatter |
+| docs | the stage directories of a repo, frontmatter and status block | title, stage, priority, the PRs its status block names | the priority and ticket in the frontmatter |
 | jira | one JQL search, REST v3 | ticket status, type, assignee, epic, comments | status, priority, assignee, comment, description, create |
 | github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking, labels | the label that says a PR is ready for approval |
 | sentry | issues an item links | title, last seen, event count | nothing |
@@ -79,11 +79,8 @@ to another group. `is:` filters by them.
 | `question` | an agent's ask is open |
 | `refused` | Jira refused a write |
 | `recurred` | a linked Sentry issue has fired since the item was closed or that was seen |
-| `ruling` | a doc in a stage that needs a ticket leaves something to be ruled on |
 | `waiting`, `due` | it waits on someone; the date it waited until has come |
 | `differs` | something goes against a check, or a description brd pushed is behind its doc |
-| `ticket_closed` | the ticket is closed and a PR is still open: Jira closes it when any of its PRs merges |
-| `doc_left` | closed, and its track doc still exists |
 | `merged` | every PR is merged and the item is open |
 | `ci_failing`, `conflict`, `changes`, `threads`, `approved`, `ready`, `moved`, `review_asked`, `out`, `draft`, `stacked` | so for at least one open PR |
 
@@ -102,9 +99,10 @@ keeps a repo's PRs from holding up the rest of the item.
 - **Claim.** `brd claim <ref>` says a session is on an item, with its worktree. It is a lease: any brd
   command from that session renews it, and it goes stale after 30 minutes. One live claim per item;
   taking over needs `--take`.
-- **Ask.** `brd ask <ref> "question" -o A -o B --default A` puts a question with options in front of
+- **Ask.** For what only you can settle: what the product should do, its scope or priority, or something an agent can't reach.
+  Not for approving a design or an implementation choice, which belong in review. `brd ask <ref> "question" -o A -o B --default A` puts a question with options in front of
   you. The default is what the agent proceeds on meanwhile. `brd wait <ask>` blocks until it is
-  answered. A ruling a track's status block leaves open shows the same way.
+  answered.
 - **Seen.** `e` clears an item's mark, which comes back when something changes that you didn't do. A closed item
   with nothing to tell leaves `brd ls` once seen, which replaces archiving.
 - **Waiting.** On whom, and optionally until when.
@@ -207,9 +205,12 @@ brd board new|ls|show|sources|rename     brd serve
 
 A list and panels; nothing floats. Rows are one line: status, key, priority, title, PRs, who, age, and the facts the PR
 marks don't show. Panels tile beside or under the list: the item the cursor is on, and a command line at the bottom,
-which says the row in words and where filtering, pickers, help and asks happen. Everything has a key and icons carry
+where filtering, pickers, help and asks happen, and which shows what was done last. Everything has a key and icons carry
 the meaning, with words on hover and in `?`.
 
+- **Text is data or a label.** Data is shown as its source has it. A label is a few fixed words, and an icon replaces it where one
+  can; the words are on hover and in `?`. brd makes no sentence of the two, neither in a row, a tooltip nor a message:
+  what was done reads as the item, a sign and the value.
 - **One set of colours for tickets and PRs.** Grey not started, blue in progress, violet ready for approval, green through,
   amber unsettled (a question, a conflict, changes requested, a disagreement), red failed, teal an agent. Each state
   has its own shape too. A small blue square marks what changed since you looked.

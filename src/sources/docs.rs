@@ -153,15 +153,6 @@ fn parse(
         ticket: field(&fields.ticket).filter(|k| is_ticket_key(k)),
         priority: field(&fields.priority).and_then(|p| Priority::parse(&p)),
         lede: link(lede.join("\n\n")),
-        rulings: parts
-            .iter()
-            .filter(|(l, _)| {
-                let l = l.to_lowercase();
-                l.starts_with("open ") && (l.contains("ruling") || l.contains("question"))
-            })
-            .map(|(_, t)| link(t.clone()))
-            .filter(|t| !t.is_empty() && !t.to_lowercase().starts_with("none"))
-            .collect(),
         status: get("status"),
         next: get("next"),
         prs: prs(&block),
@@ -332,7 +323,7 @@ pub mod tests {
             "---\njira: PA-1068\npriority: high\n---\n\n# Drafts and small acts\n\n\
              > **Status:** built. In review as admin\n> [#2063](https://github.com/acme/admin/pull/2063), then \
              [#1177](https://github.com/acme/storefront/pull/1177).\n> **Next:** the **rest** of [the order](#how).\n>\n\
-             > **Open product ruling:** whether the switch stays.\n\n\
+             > **Open question:** whether the switch stays.\n\n\
              The [assistant](../docs/assistant.md) has two\nkinds of tool.\n\nSecond.\n\n## Why\n\nNot this.\n",
             Some("https://github.com/acme/spec/blob/main/"),
             &rules(EXAMPLE).unwrap().docs,
@@ -360,7 +351,6 @@ pub mod tests {
             d.next,
             "the **rest** of [the order](https://github.com/acme/spec/blob/main/feature/drafts.md#how)."
         );
-        assert_eq!(d.rulings, ["whether the switch stays."]);
         let prs: Vec<String> = d.prs.iter().map(PrId::short).collect();
         assert_eq!(prs, ["admin#2063", "storefront#1177"]);
     }
@@ -380,7 +370,6 @@ pub mod tests {
             (d.status.as_str(), d.lede.as_str()),
             ("Built. No open owner decisions.", "Why.")
         );
-        assert!(d.rulings.is_empty());
     }
 
     #[test]

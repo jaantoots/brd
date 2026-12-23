@@ -38,7 +38,6 @@ icons! {
     REVIEW_PR r#"<path d="M1.300 8S3.800 3.700 8 3.700c1.500 0 2.800.5 3.800 1.200M14.700 8S12.200 12.300 8 12.300 1.300 8 1.300 8M8 9.800a1.800 1.800 0 1 0 0-3.600 1.800 1.800 0 0 0 0 3.600M12.500 1.500v5M10 4h5"/>"#
     FINISH r#"<path d="M3 13l.7-3 7.600-7.600 2.300 2.300L6 12.300zM9.700 4l2.300 2.300"/>"#
     CLOSE_OUT r#"<path d="M13.500 7.500v6h-11v-11h7.500M5.200 7.500l2.600 2.700L14 3"/>"#
-    FOLD r#"<path d="M2.500 9v4.500h11V9M8 1.800v7.500M4.800 6.300L8 9.500l3.200-3.200"/>"#
     SYNC r#"<path d="M2.500 5.750h11M2.500 10.250h11M10.500 2l-5 12"/>"#
     CHASE r#"<circle cx="8" cy="8.800" r="5.200"/><path d="M8 5.800v3l2.200 1.500M6 1.500h4"/>"#
     START r#"<path d="M4.500 2.700v10.600L13 8z"/>"#
@@ -87,6 +86,7 @@ icons! {
     UNDO r#"<path d="M3 6.500h6.500a3.600 3.600 0 0 1 0 7.200H6M6 3L2.700 6.500 6 10"/>"#
     FIND r#"<circle cx="6.800" cy="6.800" r="4.300"/><path d="M10 10l4 4"/>"#
     HELP r#"<path d="M1.500 4h13v8.500h-13zM4 7h1.300M7.300 7h1.400M10.700 7H12M4.500 10h7"/>"#
+    COPY r#"<path d="M5.500 5.500h8v8h-8zM10.500 5.500v-3h-8v8h3"/>"#
     PLUS r#"<path d="M8 3v10M3 8h10"/>"#
     BOARD r#"<path d="M2.500 3.500h11M2.500 8h11M2.500 12.500h11"/>"#
     RIGHT r#"<path d="M5.700 3.500L10 8l-4.300 4.500"/>"#
@@ -97,14 +97,12 @@ icons! {
 
 pub fn fact(is: Is) -> Icon {
     match is {
-        Is::Question | Is::Ruling => ANSWER,
+        Is::Question => ANSWER,
         Is::Refused => RETRY,
         Is::Recurred => RECURRED,
         Is::Due => CHASE,
         Is::Waiting => WAIT,
         Is::Differs => SYNC,
-        Is::TicketClosed => DONE,
-        Is::DocLeft => FOLD,
         Is::Merged => MERGE,
         Is::CiFailing => FIX_CI,
         Is::Conflict => CONFLICT,

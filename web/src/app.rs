@@ -17,8 +17,8 @@ use crate::groups::{self, Filters, Layout, Line, Sel};
 use crate::keys::{self, Act, Ctx};
 use crate::mode::{Mode, Pick, Steps};
 use crate::settle::{Ready, Shown};
-use crate::undo::Done;
-use crate::{api, dom, news};
+use crate::undo::{Done, Note};
+use crate::{api, dom, icons};
 
 /// Panels, in Tab order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +53,7 @@ impl Loaded {
 /// The last thing done or refused, on the command line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Said {
-    pub words: String,
+    pub note: Note,
     pub bad: bool,
     pub undo: bool,
 }
@@ -64,7 +64,7 @@ struct About {
     /// The first read that shows what the message tells of.
     from: u64,
     /// What it said by then.
-    then: Option<String>,
+    then: Option<facts::Shape>,
 }
 
 /// An item to put the cursor on once it is read.
@@ -176,8 +176,6 @@ pub struct App {
     /// A prompt's text is being sent; it stays until that has worked.
     pub sending: StoredValue<bool>,
     pub sent: StoredValue<Vec<Sent>>,
-    /// The rows when you asked to read the sources, and the first read with what that found.
-    pub asked_news: StoredValue<Option<(Arc<Loaded>, Option<u64>)>>,
     cache: StoredValue<HashMap<String, Arc<Loaded>>>,
     cursors: StoredValue<HashMap<String, Sel>>,
     /// Where the cursor was before the filter.
@@ -245,7 +243,6 @@ impl App {
             unfinished: StoredValue::default(),
             sending: StoredValue::new(false),
             sent: StoredValue::new(vec![]),
-            asked_news: StoredValue::new(None),
             cache: StoredValue::default(),
             cursors: StoredValue::default(),
             before_filter: StoredValue::new(None),
@@ -501,7 +498,6 @@ impl App {
         }
         self.outcomes(&new, round);
         self.stale(&new, round);
-        self.tell_news(&new, round);
         let due = |e: &Expected| round >= e.from && new.row(e.item).is_some();
         if self.expected.with_value(|e| e.as_ref().is_some_and(due))
             && let Some(e) = self.expected.try_update_value(Option::take).flatten()
@@ -533,16 +529,9 @@ impl App {
             let name = row.map_or_else(|| format!("#{}", s.item), |r| r.name());
             let failed = row.and_then(|r| facts::failed(r).find(|o| o.id == s.op));
             if let Some(o) = failed {
-                let mut words = format!("{name} {} refused", o.write.field());
-                if matches!(s.end, End::Retried(_)) {
-                    words.push_str(" again");
-                }
-                // On its own row the line says why already.
-                if self.at_now() != Some(s.item) {
-                    let why = o.error.as_deref().unwrap_or("Jira gave no reason");
-                    words.push_str(&format!(": {why}"));
-                }
-                self.tell(Some(s.item), words, true, false);
+                let why = o.error.clone().unwrap_or_default();
+                let note = Note::new(icons::RETRY, "refused", why).on(name);
+                self.tell(Some(s.item), note, true, false);
                 continue;
             }
             match s.end {
@@ -555,11 +544,9 @@ impl App {
                         all.max_by_key(|l| l.id).map(Link::short_text)
                     };
                     let key = row.and_then(|r| r.key.clone().or_else(|| link(r)));
-                    let words = match key {
-                        Some(key) => format!("{key} is the ticket of #{}", s.item),
-                        None => format!("#{} has its ticket", s.item),
-                    };
-                    self.tell(Some(s.item), words, false, false);
+                    let key = key.unwrap_or_default();
+                    let note = Note::new(icons::JIRA, "ticket", key).on(format!("#{}", s.item));
+                    self.tell(Some(s.item), note, false, false);
                 }
             }
         }
@@ -570,7 +557,7 @@ impl App {
         let over = self.about.try_update_value(|about| {
             let a = about.as_mut().filter(|a| round >= a.from)?;
             let row = a.item.and_then(|id| new.row(id));
-            let now = row.map_or(String::new(), |r| facts::summary(r));
+            let now = facts::shape(row.map(|r| &**r));
             // A write that Jira has yet to take may still change it.
             if self
                 .sent
@@ -585,20 +572,6 @@ impl App {
         });
         if over.flatten().is_some() {
             self.said.set(None);
-        }
-    }
-
-    /// What reading the sources brought, when you asked for it.
-    fn tell_news(self, new: &Loaded, round: u64) {
-        let due = (self.asked_news).with_value(|a| {
-            let (was, from) = a.as_ref()?;
-            (round >= (*from)?).then(|| was.clone())
-        });
-        if let Some(was) = due {
-            self.asked_news.set_value(None);
-            if was.board.id == new.board.id {
-                self.say(news::between(&was.rows, &new.rows));
-            }
         }
     }
 
@@ -811,43 +784,47 @@ impl App {
     // ---- the line ----
 
     /// `item` is what it is about; `undo` says that `z` takes it back.
-    pub fn tell(self, item: Option<i64>, words: String, bad: bool, undo: bool) {
+    pub fn tell(self, item: Option<i64>, note: Note, bad: bool, undo: bool) {
         let from = self.next_round();
         self.about.set_value(Some(About {
             item,
             from,
             then: None,
         }));
-        self.said.set(Some(Said { words, bad, undo }));
+        self.said.set(Some(Said { note, bad, undo }));
     }
 
     /// Something about the row as it is now.
-    fn remark(self, words: String, bad: bool) {
+    fn remark(self, note: Note, bad: bool) {
         let row = self.row_now();
         self.about.set_value(Some(About {
             item: self.at_now(),
             from: 0,
-            then: Some(row.map_or(String::new(), |r| facts::summary(&r))),
+            then: Some(facts::shape(row.as_deref())),
         }));
         let undo = false;
-        self.said.set(Some(Said { words, bad, undo }));
+        self.said.set(Some(Said { note, bad, undo }));
     }
 
-    pub fn say(self, words: impl Into<String>) {
-        self.remark(words.into(), false);
+    pub fn say(self, words: &'static str) {
+        self.remark(Note::plain(words), false);
+    }
+
+    pub fn show_note(self, note: Note) {
+        self.remark(note, false);
     }
 
     pub fn complain(self, words: impl Into<String>) {
-        self.remark(words.into(), true);
+        self.remark(Note::plain(words), true);
     }
 
     /// A write that went wrong; the read after it may show why.
     pub fn refused(self, item: i64, words: String) {
-        self.tell(Some(item), words, true, false);
+        self.tell(Some(item), Note::plain(words), true, false);
     }
 
     pub fn did(self, d: Done) {
-        self.tell(Some(d.item), d.words.clone(), false, d.back.possible());
+        self.tell(Some(d.item), d.note.clone(), false, d.back.possible());
         self.done.update(|all| all.push(d));
     }
 }

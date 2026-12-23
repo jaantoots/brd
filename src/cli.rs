@@ -1199,11 +1199,6 @@ impl Out {
                 println!("  answered: {x}");
             }
         }
-        if let Some(doc) = &d.doc {
-            for q in &doc.rulings {
-                println!("\nopen in the doc: {q}");
-            }
-        }
         for o in &r.ops {
             let why = o.error.as_deref().unwrap_or("on its way");
             println!(

@@ -67,7 +67,6 @@ fn doc(name: &str, stage: &str, key: Option<&str>) -> Doc {
         lede: "Lede.".into(),
         status: "built".into(),
         next: String::new(),
-        rulings: vec![],
         prs: vec![],
         url: Some("https://h/feature/x.md".into()),
     }
@@ -319,7 +318,7 @@ fn work_ends_when_its_ticket_does() {
     assert_eq!(r.status, Status::Progress);
     assert!(r.is(Is::Merged));
     let r = row(&i, Local::default(), true, &[t(Phase::Done), d]);
-    assert_eq!((r.status, facts(&r)), (Status::Closed, vec![Is::DocLeft]));
+    assert_eq!((r.status, facts(&r)), (Status::Closed, vec![Is::Differs]));
     let r = row(&i, Local::default(), true, &[t(Phase::Done)]);
     assert!(r.over());
 }
@@ -444,25 +443,6 @@ fn a_write_shows_at_once_and_a_failed_one_says_so() {
     );
     let r = row(&i, op(OpState::Failed), true, &remotes);
     assert_eq!((r.phase, facts(&r)), (Some(Phase::Todo), vec![Is::Refused]));
-}
-
-#[test]
-fn only_an_open_tracks_ruling_is_told() {
-    let mut d = doc("x", "feature", Some("PA-1"));
-    d.rulings = vec!["whether it stays".into()];
-    let i = Item {
-        doc: Some("x".into()),
-        ..with_ticket("PA-1")
-    };
-    let ruling = |stage, phase| {
-        let mut d = d.clone();
-        d.stage = str::to_string(stage);
-        let t = Remote::Ticket(ticket("PA-1", phase));
-        row(&i, Local::default(), true, &[t, Remote::Doc(d)]).is(Is::Ruling)
-    };
-    assert!(ruling("feature", Phase::Progress));
-    assert!(!ruling("backlog", Phase::Todo));
-    assert!(!ruling("feature", Phase::Done));
 }
 
 #[test]
@@ -758,10 +738,7 @@ fn a_ticket_jira_closed_early_stays_open_with_its_prs() {
     // Also where it needs no approval: someone still has to merge it.
     for repo in ["storefront", "internal-documentation"] {
         let r = see(repo, PrState::Open);
-        assert_eq!(
-            (r.status, facts(&r)),
-            (Status::Progress, vec![Is::TicketClosed, Is::Out])
-        );
+        assert_eq!((r.status, facts(&r)), (Status::Progress, vec![Is::Out]));
     }
     assert!(see("storefront", PrState::Merged).over());
 }

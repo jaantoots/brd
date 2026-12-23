@@ -138,8 +138,6 @@ pub struct Doc {
     pub lede: String,
     pub status: String,
     pub next: String,
-    /// Rulings the status block leaves open.
-    pub rulings: Vec<String>,
     pub prs: Vec<PrId>,
     /// On the git host, when the checkout has one.
     pub url: Option<String>,

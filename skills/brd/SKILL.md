@@ -15,7 +15,7 @@ A `<ref>` is `PA-1068`, `storefront#1177`, a doc's name, an item id, or `.` for 
 |---|---|
 | you start on an item | `brd claim <ref>`: it shows as in your hands. If another session has it, work on something else or ask; don't `--take` |
 | you stop, done or not | `brd release <ref>` |
-| only the user can decide | `brd ask <ref> "question" -o "…" -o "…" --default 1`, then carry on with the default. `brd wait <ask>` blocks when you truly can't |
+| only the user can settle it | `brd ask <ref> "question" -o "…" -o "…" --default 1`, then carry on with the default. `brd wait <ask>` blocks when you truly can't |
 | someone else has to act | `brd hold <ref> "Ana" [--until 2026-12-24]` |
 | a problem has no ticket or doc | `brd ls --all <words>` to check it isn't there, then `brd add "title" --brief "…" -l <alert or thread URL>` |
 | it happens again | `brd seen <ref> "what differed" --at 2026-12-18T14:11:00Z --where EU` on the same item, never a longer brief |
@@ -24,6 +24,9 @@ A `<ref>` is `PA-1068`, `storefront#1177`, a doc's name, an item id, or `.` for 
 | the user says that PRs are ready for approval | `brd ready <ref>`, or `brd ready repo#n` for one. It is their decision, never yours to infer from green CI |
 | docs, PRs and Jira may disagree | `brd drift`; `brd diff <ref>` shows it, `brd push <ref>` settles the fields |
 
+- An ask is for what only the user can settle: what the product should do, its scope or priority, or something you can't
+  reach. Its answer changes what you build. Say each option as what a person using the product would see differ. Don't ask to
+  have a design or an implementation choice approved: decide it, and if a reviewer should know, say so in the PR.
 - Writes reach the team's Jira at once. `set`, `comment`, `ticket` and `push` need the same authority as doing it in Jira.
 - `brd push --description` replaces the ticket's text with the doc's opening. If it refuses because someone edited it in
   Jira, show the user `brd diff`; never `--force` on your own.

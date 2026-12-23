@@ -108,47 +108,34 @@ fn foreign(stack: &[&RowPr]) -> bool {
     stack[0].stacked_on.is_none() && !stack[0].pr.on_default
 }
 
-/// The PR's state in words, for its title.
+/// A PR for its title, a line each: its name, what it is about, and its states.
 pub fn say(p: &RowPr) -> String {
     let pr = &p.pr;
-    if !pr.state.live() {
-        return if pr.state == PrState::Merged {
-            "landed".into()
-        } else {
-            "closed unmerged".into()
-        };
-    }
-    let mut out = vec![
-        match reach(p) {
-            Reach::Draft => "draft",
-            Reach::Approved => "approved",
-            Reach::Ready => "ready for approval",
-            Reach::Out if pr.review == Review::Changes => "changes requested",
-            Reach::Out => "out of draft",
-        }
-        .to_string(),
-        match pr.ci {
-            Ci::None => "no CI",
-            Ci::Pending => "CI running",
-            Ci::Pass => "CI green",
-            Ci::Fail => "CI failing",
-        }
-        .into(),
+    let state = match (pr.state, reach(p)) {
+        (PrState::Merged, _) => "merged",
+        (PrState::Closed, _) => "closed",
+        (_, Reach::Draft) => "draft",
+        (_, Reach::Approved) => "approved",
+        (_, Reach::Ready) => "ready for approval",
+        (_, Reach::Out) => "out of draft",
+    };
+    let live = pr.state.live();
+    let ci = match pr.ci {
+        Ci::Pending => Some("CI running"),
+        Ci::Pass => Some("CI green"),
+        Ci::Fail => Some("CI failing"),
+        Ci::None => None,
+    };
+    let name = pr.id().short();
+    let also = [
+        ci,
+        (pr.review == Review::Changes).then_some("changes requested"),
+        pr.conflict.then_some("conflict"),
+        (pr.threads > 0).then_some("open threads"),
     ];
-    if pr.conflict {
-        out.push("conflicts".into());
-    }
-    match pr.threads {
-        0 => {}
-        1 => out.push("1 open thread".into()),
-        n => out.push(format!("{n} open threads")),
-    }
-    if let Some(n) = p.stacked_on {
-        out.push(format!("on #{n}"));
-    } else if !pr.on_default {
-        out.push(format!("on {}", pr.base));
-    }
-    out.join(", ")
+    let also = also.into_iter().flatten().filter(|_| live);
+    let all = [&name, pr.bare_title(), state].into_iter().chain(also);
+    all.collect::<Vec<_>>().join("\n")
 }
 
 /// Sizes of a bar.
@@ -226,12 +213,7 @@ pub fn bar(p: &RowPr, x: f64, ground: f64, d: &Dims) -> String {
 }
 
 fn title(p: &RowPr) -> String {
-    format!(
-        "<title>{} {} ({})</title>",
-        p.pr.id().short(),
-        esc(p.pr.bare_title()),
-        say(p)
-    )
+    format!("<title>{}</title>", esc(&say(p)))
 }
 
 fn pip(p: &RowPr, x: f64, y: f64, z: f64) -> String {
@@ -404,10 +386,10 @@ pub fn events(r: &Row) -> Vec<(f64, Event, String)> {
     }
     for s in &r.sentry {
         if let Some(t) = time::parse(&s.first_seen) {
-            fired(t, format!("{} first seen", s.id));
+            fired(t, s.id.clone());
         }
         if let Some(t) = time::parse(&s.last_seen) {
-            fired(t, format!("{} last seen, {} in all", s.id, s.count));
+            fired(t, s.id.clone());
         }
     }
     for l in r.links.iter().filter(|l| l.kind == "slack") {
@@ -467,7 +449,7 @@ fn draw_time(
     if let Some(t) = closed {
         let _ = write!(
             s,
-            r#"<g><title>{} closed</title><path class="ground" d="M{end:.1} {}V{}"/></g>"#,
+            r#"<g><title>{}</title><path class="ground" d="M{end:.1} {}V{}"/></g>"#,
             time::stamp(t),
             ground - tall * 0.4,
             ground + low + 2.0

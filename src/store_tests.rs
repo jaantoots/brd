@@ -78,7 +78,6 @@ fn doc(name: &str, key: Option<&str>) -> Doc {
         lede: "Lede.".into(),
         status: String::new(),
         next: String::new(),
-        rulings: vec![],
         prs: vec![],
         url: None,
     }
@@ -315,21 +314,12 @@ fn docs_tickets_and_prs_join_into_items() {
             theirs,
         ],
     );
-    let id = |s: &Store| {
-        s.rows(&s.board("synced").unwrap())
-            .unwrap()
-            .iter()
-            .find(|r| r.title == "idea doc")
-            .unwrap()
-            .id
-    };
-    let idea = id(&s);
     assert_eq!(
         names(&s),
         [
-            &format!("#{idea} idea doc"),
             "PA-1 a doc",
             "PA-2 PA-2 title",
+            "idea idea doc",
             "r#3 no ticket"
         ]
     );

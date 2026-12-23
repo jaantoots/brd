@@ -11,13 +11,14 @@ use crate::facts;
 use crate::groups::{self, Sel};
 use crate::keys::{self, Act, url_of};
 use crate::mode::{self, Choice, Known, Mode, Pick, Steps};
-use crate::undo::{self, Back, Done};
-use crate::{api, dom};
+use crate::undo::{self, Back, Done, Note};
+use crate::{api, dom, icons};
 
 impl App {
     pub fn run(self, act: Act, key: &str) {
         if !self.applies_now(act) {
-            return self.say(format!("{} does nothing here", keys::shown(key)));
+            let note = Note::plain("not here").on(keys::shown(key).into());
+            return self.show_note(note);
         }
         self.said.set(None);
         let lines = || self.lines.get_untracked();
@@ -108,15 +109,19 @@ impl App {
             Act::Comment => self.ask(Mode::Comment(id)),
             Act::Hold => self.hold(r),
             Act::Close => self.ask(Mode::Outcome(id)),
-            Act::Ack => self.write(id, "seen".into(), async move {
+            Act::Ack => self.write(id, Note::new(icons::CLOSED, "seen", ""), async move {
                 Ok(Back::Mark(api::ack(id).await?))
             }),
             Act::Diff => self.diff(id),
             Act::Ticket => self.ask(Mode::Ticket(id)),
-            Act::Release => self.write(id, "claim released".into(), async move {
-                api::release(id).await?;
-                Ok(Back::No("the agent must claim it again itself"))
-            }),
+            Act::Release => self.write(
+                id,
+                Note::new(icons::WORKING, "claim released", ""),
+                async move {
+                    api::release(id).await?;
+                    Ok(Back::No("the agent must claim it again itself"))
+                },
+            ),
             Act::Retry => self.ask(Mode::Retry(id)),
             Act::Mark => self.ask(Mode::Mark(id)),
             Act::Drop => self.drop_refused(r),
@@ -154,13 +159,13 @@ impl App {
         });
         match hidden {
             Some(id) => self.show(id),
-            None => self.say("nothing else here has changed"),
+            None => self.say("nothing new"),
         }
     }
 
     fn drop_refused(self, r: &Row) {
         let ops: Vec<i64> = facts::failed(r).map(|o| o.id).collect();
-        self.write(r.id, "refused write dropped".into(), async move {
+        self.write(r.id, Note::new(icons::FAIL, "dropped", ""), async move {
             for op in ops {
                 api::op(op, "drop").await?;
             }
@@ -185,10 +190,14 @@ impl App {
         if (self.mode).with_untracked(|m| matches!(m, Some(Mode::Reply(_, a)) if *a == ask)) {
             self.leave();
         }
-        self.write(id, format!("answered “{text}”"), async move {
-            api::answer(ask, &text).await?;
-            Ok(Back::No("the agent has the answer already"))
-        });
+        self.write(
+            id,
+            Note::new(icons::ANSWER, "answered", &text),
+            async move {
+                api::answer(ask, &text).await?;
+                Ok(Back::No("the agent has the answer already"))
+            },
+        );
     }
 
     /// Whether it worked shows only once Jira has answered.
@@ -203,12 +212,17 @@ impl App {
             let what = (r.ops.iter()).find(|o| o.id == op).map(|o| o.write.field());
             End::Retried(Box::new(Done {
                 item: id,
-                words: format!("{} {} written", r.name(), what.unwrap_or_default()),
+                note: Note::new(icons::UP, "written", what.unwrap_or_default()).on(r.name()),
                 back: Back::Ops(vec![op]),
             }))
         };
         let all: Vec<(i64, End)> = ops.iter().map(|op| (*op, written(*op))).collect();
-        self.tell(Some(id), format!("{} trying again", r.name()), false, false);
+        self.tell(
+            Some(id),
+            Note::new(icons::RETRY, "trying again", "").on(r.name()),
+            false,
+            false,
+        );
         spawn_local(async move {
             for (op, end) in all {
                 match api::op(op, "retry").await {
@@ -240,12 +254,8 @@ impl App {
     }
 
     fn push(self, id: i64, p: PushRequest) {
-        let what = if p.description {
-            "description sent to Jira"
-        } else {
-            "fields sent to Jira"
-        };
-        self.write(id, what.into(), async move {
+        let what = if p.description { "description" } else { "" };
+        self.write(id, Note::new(icons::UP, "sent to Jira", what), async move {
             let ops = api::push(id, &p).await?;
             if !p.description || ops.is_empty() {
                 return Ok(Back::ops(ops));
@@ -275,7 +285,7 @@ impl App {
         }
         match d.projection.as_ref().filter(|p| changes(p)) {
             None if fields => self.push(id, PushRequest::default()),
-            None => self.say("Jira already says what the doc does"),
+            None => self.say("no difference"),
             Some(p) if p.edited && !self.armed.get_untracked() => self.armed.set(true),
             Some(p) => {
                 self.armed.set(false);
@@ -291,30 +301,30 @@ impl App {
     // ---- writes ----
 
     /// Run a write, read the result back at once, and remember how to undo it.
-    fn write(self, id: i64, words: String, f: impl Future<Output = api::Result<Back>> + 'static) {
-        self.perform(id, words, None, f);
+    fn write(self, id: i64, note: Note, f: impl Future<Output = api::Result<Back>> + 'static) {
+        self.perform(id, note, None, f);
     }
 
     /// The same for what the open prompt holds. It stays until that has worked, so a refusal
     /// loses nothing typed.
-    fn send(self, id: i64, words: String, f: impl Future<Output = api::Result<Back>> + 'static) {
+    fn send(self, id: i64, note: Note, f: impl Future<Output = api::Result<Back>> + 'static) {
         if !self.sending.get_value() {
             self.sending.set_value(true);
-            self.perform(id, words, self.mode.get_untracked(), f);
+            self.perform(id, note, self.mode.get_untracked(), f);
         }
     }
 
     fn perform(
         self,
         id: i64,
-        words: String,
+        note: Note,
         from: Option<Mode>,
         f: impl Future<Output = api::Result<Back>> + 'static,
     ) {
         let row = untrack(|| self.row_of(id));
-        let words = match row {
-            Some(r) => format!("{} {words}", r.name()),
-            None => words,
+        let note = match row {
+            Some(r) => note.on(r.name()),
+            None => note,
         };
         spawn_local(async move {
             let got = f.await;
@@ -326,14 +336,14 @@ impl App {
             }
             let done = matches!(&got, Ok(b) if !matches!(b, Back::Ops(ops) if ops.is_empty()));
             match got {
-                Ok(_) if !done => self.say(format!("{words}: already so")),
+                Ok(_) if !done => self.show_note(Note::plain("no change").on(note.on)),
                 Ok(back) => {
                     if let Back::Ops(ops) = &back {
                         ops.iter().for_each(|op| self.track(*op, id, End::Shown));
                     }
                     self.did(Done {
                         item: id,
-                        words,
+                        note,
                         back,
                     });
                 }
@@ -359,13 +369,14 @@ impl App {
         spawn_local(async move {
             match undo::undo(&last).await {
                 Ok(()) => {
-                    let words = format!("undone: {}", last.words);
-                    self.tell(Some(last.item), words, false, false);
+                    let text = last.note.text.clone();
+                    let note = Note::new(icons::UNDO, "undone", text).on(last.note.on.clone());
+                    self.tell(Some(last.item), note, false, false);
                     if !last.back.deletes() {
                         self.expect(last.item, false);
                     }
                 }
-                Err(e) => self.refused(last.item, format!("not undone, {}: {e}", last.words)),
+                Err(e) => self.refused(last.item, e.to_string()),
             }
             self.refresh();
         });
@@ -373,7 +384,7 @@ impl App {
 
     fn copy(self, text: String) {
         let _ = window().navigator().clipboard().write_text(&text);
-        self.say(format!("copied {text}"));
+        self.show_note(Note::new(icons::COPY, "copied", text));
     }
 
     fn sync(self) {
@@ -382,19 +393,9 @@ impl App {
         }
         self.syncing.set(true);
         let slug = self.slug();
-        let was = self.view.get_untracked();
-        self.asked_news
-            .set_value(was.clone().map(|was| (was, None)));
         spawn_local(async move {
-            match api::sync(&slug).await {
-                Ok(_) => {
-                    let from = Some(self.next_round());
-                    self.asked_news.set_value(was.map(|was| (was, from)));
-                }
-                Err(e) => {
-                    self.asked_news.set_value(None);
-                    self.complain(e.to_string());
-                }
+            if let Err(e) = api::sync(&slug).await {
+                self.complain(e.to_string());
             }
             self.syncing.set(false);
             self.refresh();
@@ -660,17 +661,22 @@ impl App {
         let row = untrack(|| self.row_of(id));
         self.finish();
         match pick {
-            Pick::Status(p) => self.set_field(id, Write::Status(p), format!("→ {}", p.name())),
+            Pick::Status(p) => {
+                let note = Note::new(icons::phase(p), "status", p.name());
+                self.set_field(id, Write::Status(p), note);
+            }
             Pick::Assignee(p) => {
-                let who = p.as_ref().map_or("nobody".into(), |p| p.name.clone());
-                self.set_field(id, Write::Assignee(p), format!("→ {who}"));
+                let who = p.as_ref().map_or("Unassigned".into(), |p| p.name.clone());
+                let note = Note::new(icons::PERSON, "assignee", who);
+                self.set_field(id, Write::Assignee(p), note);
             }
             Pick::Priority(p) => {
                 let was = row.and_then(|r| r.priority);
                 if was == Some(p) {
-                    return self.say(format!("already {}", p.name().to_lowercase()));
+                    return self.say("no change");
                 }
-                self.write(id, format!("→ {} priority", p.name()), async move {
+                let note = Note::new(icons::priority(p), "priority", p.name());
+                self.write(id, note, async move {
                     api::priority(id, p).await?;
                     Ok(was.map_or(Back::No("it had no priority to go back to"), Back::Priority))
                 });
@@ -689,7 +695,7 @@ impl App {
                     closed: Some(closed),
                     ..Default::default()
                 };
-                self.patch(id, "reopened".into(), to(None), to(was));
+                self.patch(id, Note::new(icons::LOCAL, "open", ""), to(None), to(was));
             }
             Pick::Who(who) => self.ask(Mode::HoldUntil(id, who)),
             Pick::Resume => self.wait(id, None),
@@ -700,15 +706,12 @@ impl App {
                 }
             }
             Pick::Mark(prs, on) => {
-                let n = match prs.len() {
-                    1 => "1 PR".into(),
-                    n => format!("{n} PRs"),
+                let n = prs.len().to_string();
+                let note = match on {
+                    true => Note::new(icons::REVIEW, "ready for approval", n),
+                    false => Note::new(icons::FAIL, "not ready for approval", n),
                 };
-                let words = match on {
-                    true => format!("{n} ready for approval"),
-                    false => format!("{n} no longer ready for approval"),
-                };
-                self.write(id, words, async move {
+                self.write(id, note, async move {
                     Ok(Back::ops(api::mark(id, &MarkRequest { prs, on }).await?))
                 });
             }
@@ -728,43 +731,42 @@ impl App {
         }
     }
 
-    fn set_field(self, id: i64, w: Write, words: String) {
-        self.write(id, words, async move {
-            Ok(Back::ops(api::write(id, &w).await?))
-        });
+    fn set_field(self, id: i64, w: Write, note: Note) {
+        self.write(
+            id,
+            note,
+            async move { Ok(Back::ops(api::write(id, &w).await?)) },
+        );
     }
 
-    fn patch(self, id: i64, words: String, to: ItemPatch, back: ItemPatch) {
-        self.write(id, words, async move {
+    fn patch(self, id: i64, note: Note, to: ItemPatch, back: ItemPatch) {
+        self.write(id, note, async move {
             api::patch(id, &to).await?;
             Ok(Back::Patch(back))
         });
     }
 
     fn wait(self, id: i64, to: Option<Waiting>) {
-        let words = match &to {
+        let note = match &to {
             Some(Waiting { on, until }) => {
-                let on = on.as_ref().map_or(String::new(), |o| format!(" on {o}"));
-                let until = until
-                    .as_ref()
-                    .map_or(String::new(), |u| format!(" until {u}"));
-                format!("waits{on}{until}")
+                let what: Vec<&str> = on.iter().chain(until).map(String::as_str).collect();
+                Note::new(icons::WAIT, "waits", what.join(" "))
             }
-            None => "waits no longer".into(),
+            None => Note::new(icons::START, "waits no longer", ""),
         };
         let was = untrack(|| self.row_of(id)).and_then(|r| r.waiting.clone());
         let set = |w| ItemPatch {
             waiting: Some(w),
             ..Default::default()
         };
-        self.patch(id, words, set(to), set(was));
+        self.patch(id, note, set(to), set(was));
     }
 
     fn close(self, id: i64, outcome: Outcome, to: Option<String>, link: Option<String>) {
         let row = untrack(|| self.row_of(id));
         let (closed, waiting) = row.map_or((None, None), |r| (r.closed.clone(), r.waiting.clone()));
-        let words = format!("closed: {}", outcome.name().to_lowercase());
-        self.write(id, words, async move {
+        let note = Note::new(icons::outcome(outcome), "closed", outcome.name());
+        self.write(id, note, async move {
             if let Some(url) = link {
                 api::link(id, &url).await?;
             }
@@ -789,44 +791,53 @@ impl App {
         };
         let typed = self.text.with_untracked(|t| t.trim().to_string());
         let too_long = |n: usize| typed.chars().count() > n;
-        let limit = |n: usize| self.complain(format!("at most {n} characters"));
         match m {
             Mode::Filter => {
                 self.mode.set(None);
                 self.focus(Pane::List);
             }
             Mode::Comment(_) | Mode::Reply(..) | Mode::Link(_) if typed.is_empty() => {}
-            Mode::Comment(id) => self.send(id, "commented".into(), async move {
-                if let Some(op) = api::write(id, &Write::Comment(typed)).await? {
-                    self.track(op.id, id, End::Shown);
-                }
-                Ok(Back::No("the comment is on the ticket; delete it there"))
-            }),
+            Mode::Comment(id) => {
+                self.send(id, Note::new(icons::THREAD, "commented", ""), async move {
+                    if let Some(op) = api::write(id, &Write::Comment(typed)).await? {
+                        self.track(op.id, id, End::Shown);
+                    }
+                    Ok(Back::No("the comment is on the ticket; delete it there"))
+                })
+            }
             Mode::Reply(id, ask) => {
                 let row = untrack(|| self.row_of(id));
                 match facts::to_answer(row.as_deref(), ask) {
-                    Ok(_) if too_long(ENTRY_MAX) => limit(ENTRY_MAX),
-                    Ok(_) => self.send(id, format!("answered “{typed}”"), async move {
-                        api::answer(ask, &typed).await?;
-                        Ok(Back::No("the agent has the answer already"))
-                    }),
+                    Ok(_) if too_long(ENTRY_MAX) => self.complain("too long"),
+                    Ok(_) => self.send(
+                        id,
+                        Note::new(icons::ANSWER, "answered", &typed),
+                        async move {
+                            api::answer(ask, &typed).await?;
+                            Ok(Back::No("the agent has the answer already"))
+                        },
+                    ),
                     Err(why) => self.complain(why),
                 }
             }
             Mode::Link(id) => match mode::went(&typed, untrack(|| self.site()).as_deref()) {
-                Some(url) => self.send(id, "linked".into(), async move {
+                Some(url) => self.send(id, Note::new(icons::OUT, "linked", ""), async move {
                     Ok(Back::Link(api::link(id, &url).await?.id))
                 }),
                 None => self.complain("a URL, or a ticket key"),
             },
             Mode::Ticket(id) => {
                 self.finish();
-                self.write(id, "creating its ticket".into(), async move {
-                    if let Some(op) = api::ticket(id).await? {
-                        self.track(op.id, id, End::Ticket);
-                    }
-                    Ok(Back::No("the ticket is in Jira; close it there"))
-                });
+                self.write(
+                    id,
+                    Note::new(icons::JIRA, "creating a ticket", "…"),
+                    async move {
+                        if let Some(op) = api::ticket(id).await? {
+                            self.track(op.id, id, End::Ticket);
+                        }
+                        Ok(Back::No("the ticket is in Jira; close it there"))
+                    },
+                );
             }
             Mode::Went(_, Outcome::HandedOff) if typed.is_empty() => {}
             Mode::Went(id, o) => {
@@ -851,7 +862,7 @@ impl App {
                     (_, "") if last => self.create(s.with("")),
                     (_, "") => self.ask(Mode::New(s.with(""))),
                     (_, t) if mode::http(t).is_none() && room.is_some_and(too_long) => {
-                        limit(BRIEF_MAX);
+                        self.complain("too long");
                     }
                     (_, t) => self.ask(Mode::New(s.with(t).next())),
                 }
@@ -861,7 +872,7 @@ impl App {
                 self.ask(Mode::Edit(id, was, s.with(&typed).next()));
             }
             Mode::Edit(_, was, _) if too_long(BRIEF_MAX.max(was[1].chars().count())) => {
-                limit(BRIEF_MAX);
+                self.complain("too long");
             }
             Mode::Edit(id, was, s) => self.edit(id, was, s, typed),
             m => {
@@ -899,7 +910,7 @@ impl App {
         };
         if to.title.is_none() && to.brief.is_none() {
             self.finish();
-            return self.say("nothing changed");
+            return self.say("no change");
         }
         let long = to.brief.is_some() && was_brief.chars().count() > BRIEF_MAX;
         let back = if long {
@@ -911,7 +922,7 @@ impl App {
                 ..Default::default()
             })
         };
-        self.send(id, "edited".into(), async move {
+        self.send(id, Note::new(icons::FINISH, "edited", ""), async move {
             api::patch(id, &to).await?;
             Ok(back)
         });
@@ -935,7 +946,7 @@ impl App {
                     self.unfinished.set_value(Steps::default());
                     self.did(Done {
                         item: row.id,
-                        words: format!("new item “{}”", row.title),
+                        note: Note::new(icons::PLUS, "new", &row.title),
                         back: Back::Patch(ItemPatch {
                             deleted: Some(true),
                             ..Default::default()

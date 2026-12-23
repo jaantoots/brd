@@ -48,9 +48,8 @@ fn diff(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
             view! {
                 <div class="ln">
                     <span class="gutter"></span>
-                    <span class="verb">{f.field.clone()}</span>
                     {change(&f.field, &f.have, &f.want)}
-                    <span class="place">{format!("{} → {}", f.have, f.want)}</span>
+                    <span class="text rule-of">{f.rule.clone()}</span>
                 </div>
             }
         })

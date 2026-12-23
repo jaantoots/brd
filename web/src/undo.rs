@@ -3,11 +3,45 @@
 use brd_model::*;
 
 use crate::api::{self, ApiError, Result};
+use crate::icons::Icon;
+
+/// What was done or refused: on what, a sign, and the value as it is. No sentence is made of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Note {
+    pub on: String,
+    /// With what it says to a screen reader.
+    pub sign: Option<(Icon, &'static str)>,
+    pub text: String,
+}
+
+impl Note {
+    pub fn new(icon: Icon, says: &'static str, text: impl Into<String>) -> Self {
+        Self {
+            on: String::new(),
+            sign: Some((icon, says)),
+            text: text.into(),
+        }
+    }
+    /// One of brd's own few words.
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+    pub fn on(self, on: String) -> Self {
+        Self { on, ..self }
+    }
+    pub fn read_out(&self) -> String {
+        let says = self.sign.map_or("", |(_, s)| s);
+        [&self.on, says, &self.text].join(" ").trim().into()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Done {
     pub item: i64,
-    pub words: String,
+    pub note: Note,
     pub back: Back,
 }
 

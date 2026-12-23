@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use brd_model::*;
+use brd_model::{Write, *};
 use leptos::prelude::*;
 
 use crate::app::{App, Pane, Place, use_app};
@@ -153,12 +153,14 @@ fn cells(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
     };
     let key = match (r.kind.as_str(), &r.key, r.prs.first()) {
         ("pr", None, Some(p)) => format!("#{}", p.pr.number),
+        // Its name is its title.
+        ("idea", None, _) => String::new(),
         _ => r.name(),
     };
     let since = r.updated_at.clone();
-    let exactly = format!("last changed {}", time::stamp_of(&since));
+    let exactly = time::stamp_of(&since);
     let priority = r.priority.filter(|p| *p != Priority::Medium);
-    let priority = priority.map(|p| ic(icons::priority(p), format!("{} priority", p.name())));
+    let priority = priority.map(|p| ic(icons::priority(p), p.name()));
     // What it is, when that is not the usual.
     let kind = matches!(r.kind.as_str(), "epic" | "bug").then(|| ic(icons::kind(&r.kind), &r.kind));
     let unread = r.unread.then(|| {
@@ -177,7 +179,7 @@ fn cells(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
             <span class="age" title=exactly>
                 {move || time::ago(app.now.get(), &since)}
             </span>
-            <span class="notes">{notes(r)}</span>
+            <span class="notes">{notes(app, r)}</span>
         </a>
     }
 }
@@ -195,12 +197,10 @@ fn status_words(r: &Row) -> String {
 fn flags(r: &Row) -> impl IntoView + use<> {
     let bad = (r.signals.iter())
         .find(|s| s.state == SignalState::Bad)
-        .map(|s| view! { <span class="bad">{ic(icons::CONFLICT, format!("{}: bad", s.name))}</span> });
-    let sending: Vec<String> = facts::sending(r).map(facts::asked).collect();
-    let sending = (!sending.is_empty()).then(|| {
-        let t = format!("on its way: {}", sending.join(", "));
-        view! { <span class="pulse">{ic(icons::UP, t)}</span> }
-    });
+        .map(|s| view! { <span class="bad">{ic(icons::CONFLICT, &s.name)}</span> });
+    let sending = facts::sending(r)
+        .next()
+        .map(|_| view! { <span class="pulse">{ic(icons::UP, "on its way")}</span> });
     view! { {bad} {sending} }
 }
 
@@ -222,7 +222,7 @@ pub fn change(field: &str, from: &str, to: &str) -> impl IntoView + use<> {
         Some(i) => {
             let phase = Phase::parse(text).filter(|_| field == "status");
             let class = phase.map_or("", class_of_phase);
-            let i = ic(i, format!("{field} {}", text.to_lowercase()));
+            let i = ic(i, text);
             view! { <span class=format!("value {class}")>{i}</span> }.into_any()
         }
         None => view! { <span>{text.to_string()}</span> }.into_any(),
@@ -231,18 +231,55 @@ pub fn change(field: &str, from: &str, to: &str) -> impl IntoView + use<> {
     view! { <span class="change">{a} <span class="to">"→"</span> {b}</span> }
 }
 
+/// What a write says, as signs and values.
+pub fn written(o: &Op) -> AnyView {
+    match (&o.write, &o.from) {
+        (Write::Label(l), _) => {
+            let pr = o.target.as_deref().unwrap_or_default();
+            let pr = pr.rsplit('/').next().unwrap_or_default().to_string();
+            let sign = if l.on { icons::REVIEW } else { icons::FAIL };
+            view! { <span class="change">{ic(sign, &l.name)} {pr}</span> }.into_any()
+        }
+        (Write::Comment(_), _) => ic(icons::THREAD, "comment"),
+        (Write::Description(_), _) => ic(icons::TEXT, "description"),
+        (Write::Create(t), _) => {
+            view! { <span class="change">{ic(icons::JIRA, "new ticket")} {t.title.clone()}</span> }
+                .into_any()
+        }
+        (w, from) => {
+            let from = from.as_ref().map_or(String::new(), Write::text);
+            change(w.field(), &from, &w.text()).into_any()
+        }
+    }
+}
+
+/// Something that goes against a rule: what the ticket has, and what it would be set to.
+pub fn against(d: &Drift) -> AnyView {
+    match (&d.fix, d.field.as_str()) {
+        (_, "description") => ic(icons::TEXT, "description"),
+        (Some(_), f) => change(f, &d.have, &d.want).into_any(),
+        (None, f) => match icons::value(f, &d.have) {
+            Some(i) => {
+                let class = Phase::parse(&d.have).map_or("", class_of_phase);
+                view! { <span class=format!("value {class}")>{ic(i, &d.have)}</span> }.into_any()
+            }
+            None => ic(icons::JIRA, "ticket"),
+        },
+    }
+}
+
 /// The class that colours a fact: red when something failed, amber when something is unsettled.
 pub fn weight(is: Is) -> &'static str {
     match is {
         Is::Refused | Is::Recurred => "bad",
-        Is::Question | Is::Due | Is::Differs | Is::Moved | Is::TicketClosed => "warn",
+        Is::Question | Is::Due | Is::Differs | Is::Moved => "warn",
         _ => "",
     }
 }
 
-/// The facts that the PRs' marks don't show, by sign with a few words; for a closed item, where
-/// it went.
-fn notes(r: &Row) -> impl IntoView + use<> {
+/// The facts that the PRs' marks don't show: a sign, and the value as its source has it. For a
+/// closed item, where it went.
+fn notes(app: App, r: &Row) -> impl IntoView + use<> {
     let went = (r.closed.as_ref().filter(|_| r.status == Status::Closed)).map(|c| {
         let link = (r.links.iter())
             .find(|l| matches!(l.kind.as_str(), "jira" | "github_pr"))
@@ -251,44 +288,30 @@ fn notes(r: &Row) -> impl IntoView + use<> {
     });
     let text =
         |t: String| view! { <span class="text" title=t.clone()>{t.clone()}</span> }.into_any();
-    let all: Vec<_> = (r
-        .facts
-        .iter()
-        .filter(|f| !f.is.of_pr() || f.is == Is::Moved))
-    .map(|f| {
-        let on = f.target.clone().unwrap_or_default();
-        let what = match f.is {
-            Is::Question => text(facts::open_ask(r).map_or(on, |a| a.question.clone())),
-            Is::Ruling if f.count > 1 => text(format!("{} rulings", f.count)),
-            Is::Ruling => text("ruling".into()),
-            Is::Refused => text(
-                facts::failed(r)
-                    .map(facts::asked)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            ),
-            Is::Recurred => text("fired again".into()),
-            Is::Differs => (r.drift.iter())
-                .map(|d| match (&d.fix, d.field.as_str()) {
-                    (_, "description") => {
-                        ic(icons::TEXT, "the doc changed since it was pushed").into_any()
-                    }
-                    (Some(_), f) => change(f, &d.have, &d.want).into_any(),
-                    (None, f) => text(f.into()),
-                })
-                .collect::<Vec<_>>()
-                .into_any(),
-            Is::Waiting | Is::Due => text(on),
-            Is::TicketClosed => text(format!("already {on}")),
-            _ => ().into_any(),
-        };
-        view! {
-            <span class=format!("note-of {}", weight(f.is))>
-                {ic(icons::fact(f.is), facts::words(r, f))} {what}
-            </span>
-        }
-    })
-    .collect();
+    let all: Vec<_> = (r.facts.iter())
+        .filter(|f| !f.is.of_pr() || f.is == Is::Moved)
+        .map(|f| {
+            let what = match f.is {
+                Is::Question => {
+                    text(facts::open_ask(r).map_or(String::new(), |a| a.question.clone()))
+                }
+                Is::Refused => facts::failed(r).map(written).collect::<Vec<_>>().into_any(),
+                Is::Recurred => {
+                    let last = (r.sentry.iter()).map(|s| s.last_seen.clone()).max();
+                    let last = last.unwrap_or_default();
+                    (move || time::ago(app.now.get(), &last)).into_any()
+                }
+                Is::Differs => r.drift.iter().map(against).collect::<Vec<_>>().into_any(),
+                Is::Waiting | Is::Due => text(f.target.clone().unwrap_or_default()),
+                _ => ().into_any(),
+            };
+            view! {
+                <span class=format!("note-of {}", weight(f.is))>
+                    {ic(icons::fact(f.is), f.is.words())} {what}
+                </span>
+            }
+        })
+        .collect();
     view! { {went} {all} }
 }
 
@@ -316,17 +339,9 @@ pub fn ring(app: App, c: &Claim) -> impl IntoView + use<> {
         let age = time::parse(&c.beat).map_or(0.0, |t| (now - t) / 60_000.0);
         let left = (1.0 - age / CLAIM_MINUTES as f64).clamp(0.0, 1.0) * 100.0;
         let stale = c.stale || left == 0.0;
-        let title = format!(
-            "{} in {}, {} {}",
-            c.actor,
-            c.place,
-            if stale {
-                "silent for"
-            } else {
-                "last heard from"
-            },
-            time::ago(now, &c.beat)
-        );
+        let title = [&c.actor, &c.place, &time::ago(now, &c.beat)]
+            .map(String::as_str)
+            .join("\n");
         let drawn = format!(
             r#"<title>{}</title><circle class="bed" cx="8" cy="8" r="5.5"/>{}"#,
             marks::esc(&title),
@@ -381,7 +396,7 @@ fn fold(app: App, s: Status) -> impl IntoView {
             aria-selected=move || on().to_string()
             aria-expanded=move || open().to_string()
             tabindex="-1"
-            title=format!("{what}: {}", tip(act))
+            title=tip(act)
             on:click=move |_| app.fold(s)
         >
             <span class="turn">
@@ -406,12 +421,7 @@ pub fn held(s: Status, rows: &[&Arc<Row>]) -> Vec<(Icon, &'static str, String, u
     if s == Status::Idea {
         for p in Priority::ALL {
             let count = n(&|r| r.priority == Some(p));
-            parts.push((
-                icons::priority(p),
-                "",
-                format!("{} priority", p.name()),
-                count,
-            ));
+            parts.push((icons::priority(p), "", p.name().into(), count));
         }
     } else {
         let again = n(&|r| r.is(Is::Recurred));
@@ -424,8 +434,8 @@ pub fn held(s: Status, rows: &[&Arc<Row>]) -> Vec<(Icon, &'static str, String, u
             let count = n(&|r| r.closed.is_none() && r.phase == Some(p));
             parts.push((icons::phase(p), class_of_phase(p), p.name().into(), count));
         }
-        let left = n(&|r| r.is(Is::DocLeft));
-        parts.push((icons::FOLD, "", "doc still there".into(), left));
+        let left = n(&|r| r.is(Is::Differs));
+        parts.push((icons::SYNC, "warn", "differs".into(), left));
     }
     parts.retain(|(.., n)| *n > 0);
     parts

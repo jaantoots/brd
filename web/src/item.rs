@@ -9,7 +9,7 @@ use crate::app::{App, Beside, Pane, Place, use_app};
 use crate::groups::Sel;
 use crate::icons::{self, Icon, ic};
 use crate::keys::{self, Act, tip};
-use crate::list::{change, class_of_phase, held, ring, weight};
+use crate::list::{against, class_of_phase, held, ring, weight, written};
 use crate::marks::{self, SMALL};
 use crate::mode::http;
 use crate::{facts, md, time};
@@ -39,7 +39,6 @@ pub fn Item() -> impl IntoView {
                 _ => None,
             }}
             {move || row.get().map(|r| top(app, &r))}
-            {move || detail.get().and_then(|d| rulings(&d))}
             {move || row.get().map(|r| evidence(app, &r))}
             {move || detail.get().map(|d| texts(app, &d))}
             {move || row.get().map(|r| links(&r))}
@@ -48,7 +47,10 @@ pub fn Item() -> impl IntoView {
 }
 
 fn top(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
-    let key = r.key.clone().unwrap_or_else(|| format!("#{}", r.id));
+    let key = match r.kind.as_str() {
+        "idea" => String::new(),
+        _ => r.name(),
+    };
     let key = match r.url.as_deref().and_then(http) {
         Some(url) => view! {
             <a class="key" href=url.to_string() target="_blank" rel="noopener" tabindex="-1" title=tip(Act::Browse)>
@@ -110,21 +112,23 @@ fn fields(app: App, r: &Row) -> impl IntoView + use<> {
         let who = r.assignee.as_ref().map_or("Unassigned", |p| &p.name);
         fact(Act::Assign, icons::PERSON, who.into())
     });
+    let due = r.is(Is::Due);
     let waiting = r.waiting.as_ref().map(|w| {
-        let on = w.on.as_deref().unwrap_or_default();
-        let until = w
-            .until
-            .as_ref()
-            .map_or(String::new(), |u| format!(" until {u}"));
-        fact(Act::Hold, icons::WAIT, format!("{on}{until}").trim().into())
+        let on = (w.on.clone()).map(|on| fact(Act::Hold, icons::WAIT, on));
+        let until = (w.until.clone()).map(|u| fact(Act::Hold, icons::CLOCK, u));
+        view! { <span class="pair" class:warn=due>{on} {until}</span> }
     });
     let closed = r.closed.as_ref().map(|c| {
-        let to = c.to.as_ref().map_or(String::new(), |t| format!(", {t}"));
+        let how = fact(
+            Act::Close,
+            icons::outcome(c.outcome),
+            c.outcome.name().into(),
+        );
+        let to = c.to.clone().map(|t| view! { <span>{t}</span> });
         let at =
             c.at.as_deref()
-                .map_or(String::new(), |t| format!(", {}", time::stamp_of(t)));
-        let text = format!("{}{to}{at}", c.outcome.name());
-        fact(Act::Close, icons::outcome(c.outcome), text)
+                .map(|t| view! { <span>{time::stamp_of(t)}</span> });
+        view! { <span class="pair">{how} {to} {at}</span> }
     });
     let slug = app.slug();
     let parent = r.parent.as_ref().map(|p| {
@@ -134,7 +138,7 @@ fn fields(app: App, r: &Row) -> impl IntoView + use<> {
                 .find(|r| r.key.as_deref() == Some(&p.key))
                 .map(|r| r.id)
         });
-        let title = format!("epic {}", p.key);
+        let title = p.key.clone();
         let text = view! { {ic(icons::EPIC, &title)} {p.title.clone()} };
         match epic {
             Some(id) => {
@@ -154,7 +158,7 @@ fn fields(app: App, r: &Row) -> impl IntoView + use<> {
                 SignalState::Busy => (icons::RUNNING, "agent", "busy"),
                 SignalState::Bad => (icons::FAIL, "bad", "bad"),
             };
-            let title = format!("{}: {state}", s.name);
+            let title = format!("{}\n{state}", s.name);
             let text = view! { {ic(icon, &title)} {s.name.clone()} };
             match s.url.as_deref().and_then(http) {
                 Some(u) => view! {
@@ -185,16 +189,15 @@ fn fields(app: App, r: &Row) -> impl IntoView + use<> {
 
 // ---- facts ----
 
-/// What the PRs below and the fields above don't say, each with the key that opens or settles it.
+/// What the PRs below, the fields above and an open question don't show: a sign, the values, and the
+/// key that opens or settles it.
 fn told(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
-    let all: Vec<_> = (r.facts.iter())
-        .filter(|f| !f.is.of_pr() && f.is != Is::Waiting)
+    let shown = |f: &&Fact| matches!(f.is, Is::Refused | Is::Recurred | Is::Differs);
+    let all: Vec<_> = (r.facts.iter().filter(shown))
         .map(|f| {
-            let words = facts::words(r, f);
             let act = facts::key(r, f.is);
             let inner = view! {
                 <span class=format!("gutter {}", weight(f.is))>{ic(icons::fact(f.is), f.is.words())}</span>
-                <span class="verb">{f.is.words()}</span>
                 <span class="on-what">{on_what(r, f)}</span>
                 {act.map(|a| view! { <kbd class="go">{keys::shown(keys::of(a).keys[0])}</kbd> })}
             };
@@ -202,13 +205,13 @@ fn told(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
                 Some(act) => {
                     let press = move |_| app.run(act, keys::of(act).keys[0]);
                     view! {
-                        <button class="ln fact" data-stop=f.is.words() tabindex="-1" title=format!("{words}: {}", tip(act)) on:click=press>
+                        <button class="ln fact" data-stop=f.is.words() tabindex="-1" title=tip(act) on:click=press>
                             {inner}
                         </button>
                     }
                     .into_any()
                 }
-                None => view! { <div class="ln fact" title=words>{inner}</div> }.into_any(),
+                None => view! { <div class="ln fact">{inner}</div> }.into_any(),
             }
         })
         .collect();
@@ -216,54 +219,20 @@ fn told(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
 }
 
 fn on_what(r: &Row, f: &Fact) -> AnyView {
-    let text =
-        |t: String| view! { <span class="text" title=t.clone()>{t.clone()}</span> }.into_any();
     match f.is {
         Is::Differs => (r.drift.iter())
-            .map(|d| {
-                view! {
-                    <span class="field">{d.field.clone()}</span>
-                    {change(&d.field, &d.have, &d.want)}
-                    <span class="text rule-of">{d.rule.clone()}</span>
-                }
-            })
+            .map(|d| view! { {against(d)} <span class="text rule-of">{d.rule.clone()}</span> })
             .collect::<Vec<_>>()
             .into_any(),
         Is::Refused => facts::failed(r)
             .map(|o| {
                 let why = o.error.clone().unwrap_or_default();
-                view! {
-                    <b>{facts::asked(o)}</b>
-                    <span class="bad text" title=why.clone()>{why.clone()}</span>
-                }
+                view! { {written(o)} <span class="bad text" title=why.clone()>{why.clone()}</span> }
             })
             .collect::<Vec<_>>()
             .into_any(),
-        Is::Question => text(facts::open_ask(r).map_or(String::new(), |a| a.question.clone())),
-        _ => {
-            let on = f.target.as_deref().unwrap_or_default();
-            text(match f.count {
-                0 | 1 => on.to_string(),
-                c => format!("{on} +{}", c - 1),
-            })
-        }
+        _ => view! { <span class="text">{f.target.clone()}</span> }.into_any(),
     }
-}
-
-/// The questions the doc leaves open, in its words.
-fn rulings(d: &Detail) -> Option<impl IntoView + use<>> {
-    let doc = d.doc.as_ref().filter(|d| !d.rulings.is_empty())?;
-    let all: Vec<_> = (doc.rulings.iter())
-        .map(|q| {
-            view! {
-                <div class="block">
-                    <span class="gutter">{ic(icons::ANSWER, "a ruling the doc leaves open")}</span>
-                    <div class="prose" inner_html=md::html(q, false)></div>
-                </div>
-            }
-        })
-        .collect();
-    Some(view! { <div class="sec rulings">{all}</div> })
 }
 
 // ---- pull requests ----
@@ -299,7 +268,7 @@ fn prs(r: &Row) -> impl IntoView + use<> {
         .into_iter()
         .map(|p| {
             let dropped = p.pr.state != PrState::Merged;
-            let title = format!("{} ({})", p.pr.title, marks::say(p));
+            let title = marks::say(p);
             view! {
                 <a class:dropped=dropped href=p.pr.url.clone() target="_blank" rel="noopener" tabindex="-1" title=title>
                     {p.pr.id().short()}
@@ -341,44 +310,32 @@ fn pr(p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView + use<> 
         (_, Review::Approved) => Some((
             "done",
             icons::APPROVED,
-            format!("approved by {}", p.pr.reviewers.join(", ")),
+            format!("approved\n{}", p.pr.reviewers.join("\n")),
         )),
         (_, Review::Changes) => Some(("warn", icons::CHANGES, "changes requested".into())),
         _ if p.is.contains(&Is::Ready) => {
             let l = p.mark.as_deref().and_then(|m| p.pr.label(m));
-            let since =
-                l.and_then(|l| Some(format!(" since {}", time::stamp_of(l.at.as_deref()?))));
-            let by = l.and_then(|l| Some(format!(", says {}", l.by.as_deref()?)));
-            let title = format!(
-                "ready for approval{}{}",
-                since.unwrap_or_default(),
-                by.unwrap_or_default()
-            );
+            let at = l.and_then(|l| Some(time::stamp_of(l.at.as_deref()?)));
+            let by = l.and_then(|l| l.by.clone());
+            let title = Some("ready for approval".to_string())
+                .into_iter()
+                .chain(by)
+                .chain(at);
+            let title = title.collect::<Vec<_>>().join("\n");
             Some(("review", icons::REVIEW, title))
         }
         _ => None,
     };
-    let conflict = (p.pr.conflict).then(|| sign(icons::CONFLICT, "conflicts with its base".into()));
-    let moved = (p.is.contains(&Is::Moved)).then(|| {
-        sign(
-            icons::REFRESH,
-            "committed to since it was marked ready".into(),
-        )
-    });
+    let conflict = (p.pr.conflict).then(|| sign(icons::CONFLICT, "conflict".into()));
+    let moved = (p.is.contains(&Is::Moved)).then(|| sign(icons::REFRESH, Is::Moved.words().into()));
     let threads = (p.pr.threads > 0).then(|| {
         let n = p.pr.threads;
-        view! { <span class="threads">{ic(icons::THREAD, format!("{n} open threads"))}<span>{n}</span></span> }
+        view! { <span class="threads">{ic(icons::THREAD, "open threads")}<span>{n}</span></span> }
     });
     let base = (!p.pr.on_default && p.stacked_on.is_none()).then(|| {
-        view! { <span class="base" title=format!("onto {}", p.pr.base)>{p.pr.base.clone()}</span> }
+        view! { <span class="base" title=p.pr.base.clone()>{p.pr.base.clone()}</span> }
     });
-    let title = format!(
-        "{}: {}, +{} −{}",
-        p.pr.id().short(),
-        marks::say(p),
-        p.pr.additions,
-        p.pr.deletions
-    );
+    let title = format!("{}\n+{} −{}", marks::say(p), p.pr.additions, p.pr.deletions);
     view! {
         <a
             class="ln pr"
@@ -526,7 +483,7 @@ fn texts(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
                 .map(time::stamp_of)
                 .unwrap_or_default();
             Some(view! {
-                <div class="ln answered" title=format!("asked by {}, answered {at}", a.by)>
+                <div class="ln answered" title=format!("{}\n{at}", a.by)>
                     <span class="gutter">{ic(icons::ANSWER, "answered")}</span>
                     <span class="text">{a.question.clone()}</span>
                     <b>{said}</b>
@@ -550,9 +507,9 @@ fn texts(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
         let show = move |_| app.beside.set(Some(Beside::Activity));
         view! {
             <div class="sec">
-                <button class="ln" data-stop="activity" tabindex="-1" title=format!("activity: {}", tip(Act::Side)) on:click=show>
+                <button class="ln" data-stop="activity" tabindex="-1" title=tip(Act::Side) on:click=show>
                     <span class="gutter">{ic(icons::CLOCK, "activity")}</span>
-                    <span class="place">{format!("{n} {}", if n == 1 { "change" } else { "changes" })}</span>
+                    <span class="place">{n}</span>
                     <span class="age">{move || time::ago(app.now.get(), &last)}</span>
                 </button>
             </div>

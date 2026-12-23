@@ -304,7 +304,7 @@ impl<'a> World<'a> {
         let facts = if gone {
             vec![]
         } else {
-            self.facts(item, over, ticket, doc, &prs, &sentry, &local, &drift)
+            self.facts(item, over, &prs, &sentry, &local, &drift)
         };
 
         let news = self.news_of(item, &prs, &local);
@@ -349,6 +349,7 @@ impl<'a> World<'a> {
             },
             status,
             stage: doc.map(|d| d.stage.clone()),
+            doc: doc.map(|d| d.name.clone()),
             phase: ticket.map(|t| t.phase),
             priority: doc
                 .and_then(|d| d.priority)
@@ -418,8 +419,6 @@ impl<'a> World<'a> {
         &self,
         item: &Item,
         over: bool,
-        ticket: Option<&Ticket>,
-        doc: Option<&Doc>,
         prs: &[&Pr],
         sentry: &[&Sentry],
         local: &Local,
@@ -462,27 +461,14 @@ impl<'a> World<'a> {
                 again.len(),
             );
         }
-        if let Some(d) = doc {
-            let about = || (Some(d.name.clone()), d.url.clone());
-            let (name, url) = about();
-            if over {
-                say(Is::DocLeft, name, url, 1);
-            } else if self.rules.needs_ticket(&d.stage).is_some() {
-                // Before that an open question is part of the idea.
-                say(Is::Ruling, name, url, d.rulings.len());
-            }
-        }
+        let fields: Vec<&str> = drift.iter().map(|d| d.field.as_str()).collect();
+        say(Is::Differs, Some(fields.join(", ")), None, fields.len());
         if !over {
-            if let Some(t) = ticket.filter(|t| self.synced && t.phase.closed()) {
-                say(Is::TicketClosed, Some(t.phase.name().into()), None, 1);
-            }
             if let Some(w) = &item.waiting {
                 let due = w.until.as_deref().is_some_and(|d| d <= &self.now[..10]);
                 let who = w.on.clone().or_else(|| w.until.clone());
                 say(if due { Is::Due } else { Is::Waiting }, who, None, 1);
             }
-            let fields: Vec<&str> = drift.iter().map(|d| d.field.as_str()).collect();
-            say(Is::Differs, Some(fields.join(", ")), None, fields.len());
             let merged = prs.iter().filter(|p| p.state == PrState::Merged).count();
             if !prs.iter().any(|p| p.state.live()) {
                 say(Is::Merged, None, None, merged);

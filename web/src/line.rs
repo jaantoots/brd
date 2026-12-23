@@ -7,8 +7,9 @@ use leptos::prelude::*;
 use crate::app::{App, Place, use_app};
 use crate::icons::{self, ic};
 use crate::keys::{self, Act, BOARD, tip};
-use crate::list::{change, ring};
+use crate::list::{ring, weight, written};
 use crate::mode::{Mode, Pick};
+use crate::undo::Note;
 use crate::{facts, marks, time};
 
 #[component]
@@ -39,7 +40,7 @@ pub fn Foot() -> impl IntoView {
     view! {
         <footer>
             <div class="heard" role="status" aria-live="polite">
-                {move || app.said.get().map(|s| s.words)}
+                {move || app.said.get().map(|s| s.note.read_out())}
             </div>
             {move || app.map.get().then(|| view! { <Map /> })}
             {move || asking.get().map(|(id, a, c)| question(app, id, &a, c.as_ref()))}
@@ -59,13 +60,8 @@ fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + us
             let default = a.default.as_ref() == Some(o) && !over;
             let text = o.clone();
             let answer = move |_| app.answer(id, ask, text.clone());
-            let title = if default {
-                format!("{}: what the agent goes on with meanwhile", i + 1)
-            } else {
-                format!("answer with {}", i + 1)
-            };
             view! {
-                <button class="option" class:default=default disabled=over tabindex="-1" title=title on:click=answer>
+                <button class="option" class:default=default disabled=over tabindex="-1" on:click=answer>
                     <kbd>{i + 1}</kbd>
                     <span>{o.clone()}</span>
                     {default.then(|| view! { <span class="meanwhile">"default"</span> })}
@@ -77,10 +73,10 @@ fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + us
     let answered = a
         .answer
         .clone()
-        .map(|t| view! { <b>{format!("answered “{t}”")}</b> });
+        .map(|t| view! { {ic(icons::PASS, "answered")} <b>{t}</b> });
     view! {
         <div class="ask">
-            <span class="turn warn">{ic(icons::ANSWER, "a question for you")}</span>
+            <span class="turn warn">{ic(icons::ANSWER, Is::Question.words())}</span>
             <div>
                 <p>
                     <span>{a.question.clone()}</span>
@@ -101,20 +97,15 @@ fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + us
     }
 }
 
-/// The row under the cursor in words, and what was done last.
+/// What was done last.
 #[component]
 fn Says() -> impl IntoView {
     let app = use_app();
-    let row = Memo::new(move |_| app.row());
     let next = move || {
-        let said = row.get().map(|r| {
-            let words = facts::summary(&r);
-            view! { <span class="words idle" title=words.clone()>{words.clone()}</span> }
-        });
         let none = app.no_match().then(|| {
             view! { <span class="words idle">"no match · esc clears"</span> }
         });
-        view! { <span class="turn"></span> {said} {none} }
+        view! { <span class="turn"></span> {none} }
     };
     let said = move || {
         app.said.get().map(|s| {
@@ -128,7 +119,7 @@ fn Says() -> impl IntoView {
             });
             view! {
                 <span class="said" class:bad=s.bad>
-                    <span class="words" title=s.words.clone()>{s.words.clone()}</span>
+                    {note(&s.note)}
                     {undo}
                 </span>
             }
@@ -149,6 +140,16 @@ fn Says() -> impl IntoView {
     }
 }
 
+fn note(n: &Note) -> impl IntoView + use<> {
+    let sign = n.sign.map(|(i, says)| ic(i, says));
+    let text = n.text.clone();
+    view! {
+        <span class="key">{n.on.clone()}</span>
+        {sign}
+        <span class="words" title=text.clone()>{text.clone()}</span>
+    }
+}
+
 /// The filter, how fresh the sources are, and the boards.
 #[component]
 fn State() -> impl IntoView {
@@ -162,13 +163,13 @@ fn State() -> impl IntoView {
         let mut title: Vec<String> = (sources.iter())
             .map(|s| {
                 let at = s.at.as_deref().map_or("never".into(), time::stamp_of);
-                format!("{} read {at}", s.source)
+                format!("{} {at}", s.source)
             })
             .collect();
         title.push(tip(Act::Sync));
         let failed: Vec<_> = (sources.iter())
             .filter_map(|s| {
-                let why = format!("{}: {}", s.source, s.error.as_ref()?);
+                let why = format!("{}\n{}", s.source, s.error.as_ref()?);
                 let icon = ic(icons::FAIL, &why);
                 Some(view! { <span class="bad" title=why>{icon} {s.source.clone()}</span> })
             })
@@ -204,10 +205,13 @@ fn State() -> impl IntoView {
         (app.boards.get().into_iter())
             .map(|b| {
                 let slug = b.board.slug.clone();
-                let title = format!(
-                    "{}: {} open, {} ideas, {} questions for you, {} changed since you looked",
-                    b.board.name, b.open, b.ideas, b.questions, b.unread
-                );
+                let title = [
+                    ("open", b.open),
+                    ("ideas", b.ideas),
+                    ("questions", b.questions),
+                    ("changed", b.unread),
+                ];
+                let title = title.map(|(what, n)| format!("{what} {n}")).join("\n");
                 let class = if slug == here { "board here" } else { "board" };
                 let place = Place { slug, item: None };
                 view! {
@@ -242,28 +246,33 @@ fn Prompt() -> impl IntoView {
     let about = move || {
         let m = mode.get()?;
         let row = m.item().and_then(|id| app.row_of(id));
+        let text = |t: String| view! { <span title=t.clone()>{t.clone()}</span> }.into_any();
         let so_far = match &m {
-            Mode::New(s) => {
-                let said: Vec<String> = s.others().cloned().collect();
-                Some(said.join(" · ")).filter(|s| !s.is_empty())
-            }
-            Mode::Edit(_, _, s) if s.at() > 0 => s.others().next().cloned(),
-            Mode::Went(_, o) => Some(o.name().into()),
-            Mode::Retry(_) => (row.as_ref()).map(|r| {
-                facts::failed(r)
-                    .map(facts::asked)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }),
-            Mode::Ticket(_) => row.as_ref().map(|r| {
-                let project = app
-                    .view
-                    .with(|v| v.as_ref()?.board.sources.jira.clone()?.project);
-                let epic = r.parent.as_ref().map(|p| format!("{} {}", p.key, p.title));
-                let parts = [project, Some(r.title.clone()), epic];
-                parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
-            }),
-            _ => None,
+            Mode::New(s) => (s.others().cloned())
+                .map(text)
+                .collect::<Vec<_>>()
+                .into_any(),
+            Mode::Edit(_, _, s) if s.at() > 0 => s.others().next().cloned().map(text).into_any(),
+            Mode::Went(_, o) => ic(icons::outcome(*o), o.name()),
+            Mode::HoldUntil(_, who) => text(who.clone()),
+            Mode::Retry(_) => (row.iter().flat_map(|r| facts::failed(r)).map(written))
+                .collect::<Vec<_>>()
+                .into_any(),
+            Mode::Ticket(_) => (row.as_ref())
+                .map(|r| {
+                    let project = app
+                        .view
+                        .with(|v| v.as_ref()?.board.sources.jira.clone()?.project);
+                    let had = r.links.iter().find(|l| l.kind == "jira");
+                    let had = had.map(|l| {
+                        view! { <span class="warn">{ic(icons::JIRA, "it has one")} {l.short_text()}</span> }
+                    });
+                    let epic = r.parent.as_ref().map(|p| p.title.clone());
+                    let epic = epic.map(|t| view! { {ic(icons::EPIC, "epic")} {text(t)} });
+                    view! { {had} {project.map(text)} {text(r.title.clone())} {epic} }
+                })
+                .into_any(),
+            _ => ().into_any(),
         };
         // The cursor can be elsewhere by now.
         let away = m.item().is_some_and(|id| app.at() != Some(id));
@@ -271,22 +280,11 @@ fn Prompt() -> impl IntoView {
         Some(view! {
             <span class="turn">{ic(m.icon(), m.asks())}</span>
             {on.map(|(k, t)| view! { <span class="key" class:away=away title=t>{k}</span> })}
-            {so_far.map(|t| view! { <span class="so-far" class:shown=matches!(m, Mode::Ticket(_) | Mode::Retry(_)) title=t.clone()>{t.clone()}</span> })}
+            <span class="so-far" class:shown=matches!(m, Mode::Ticket(_) | Mode::Retry(_))>{so_far}</span>
         })
     };
     let typed = Memo::new(move |_| mode.with(|m| m.as_ref().is_some_and(Mode::typed)));
-    let asks = Memo::new(move |_| {
-        let m = mode.get()?;
-        let has = matches!(m, Mode::Ticket(_)).then(|| {
-            let r = app.row_of(m.item()?)?;
-            let l = r.links.iter().find(|l| l.kind == "jira")?;
-            Some(format!(
-                "⏎ creates another ticket: it has {} already",
-                l.short_text()
-            ))
-        });
-        has.flatten().or_else(|| Some(m.asks()))
-    });
+    let asks = Memo::new(move |_| Some(mode.get()?.asks()));
     let asks = move || asks.get().unwrap_or_default();
     let field = move || match typed.get() {
         true => view! {
@@ -325,7 +323,7 @@ fn Prompt() -> impl IntoView {
     };
     let refused = move || {
         let s = app.said.get().filter(|s| s.bad)?;
-        Some(view! { <span class="said bad" title=s.words.clone()>{s.words.clone()}</span> })
+        Some(view! { <span class="said bad">{note(&s.note)}</span> })
     };
     // What Enter would write, once another value is highlighted.
     let writes = move || {
@@ -341,14 +339,14 @@ fn Prompt() -> impl IntoView {
             let names: Vec<String> = names.collect();
             let what = match names.len() {
                 1 => names[0].clone(),
-                n => format!("these {n} PRs"),
+                n => n.to_string(),
             };
-            let does = if *on { "labels" } else { "takes the label off" };
+            let sign = if *on { icons::REVIEW } else { icons::FAIL };
             return Some(
                 view! {
-                    <span class="writes" title=names.join(", ")>
-                        <kbd>"⏎"</kbd> {does} <span>{what}</span>
-                        <b>{label}</b>
+                    <span class="writes" title=names.join("\n")>
+                        {ic(sign, &label)} <span>{label.clone()}</span> <b>{what}</b>
+                        <kbd>"⏎"</kbd> {ic(icons::PR, "to GitHub")}
                     </span>
                 }
                 .into_any(),
@@ -359,12 +357,14 @@ fn Prompt() -> impl IntoView {
             Mode::Priority(_) => ("priority", r.priority.map(Priority::name)),
             _ => ("assignee", r.assignee.as_ref().map(|p| p.name.as_str())),
         };
-        let from = from.unwrap_or("none");
+        let value = |t: &str| {
+            view! { {icons::value(field, t).map(|i| ic(i, t))} <span>{t.to_string()}</span> }
+        };
         Some(
             view! {
                 <span class="writes">
-                    {change(field, from, &to.text)} <span>{format!("{from} → {}", to.text)}</span>
-                    <kbd>"⏎"</kbd> "writes it to Jira"
+                    {from.map(value)} <span class="to">"→"</span> {value(&to.text)}
+                    <kbd>"⏎"</kbd> {ic(icons::JIRA, "to Jira")}
                 </span>
             }
             .into_any(),
@@ -389,10 +389,7 @@ fn Choices() -> impl IntoView {
             .map(|(i, c)| {
                 let pick = c.pick.clone();
                 let count = matches!(c.pick, Pick::Board(_));
-                let title = match c.now {
-                    true => format!("{}, as it is now", c.text),
-                    false => c.text.clone(),
-                };
+                let title = c.text.clone();
                 let note = (!c.note.is_empty()).then(|| {
                     let class = if count { "count some" } else { "note" };
                     view! { <span class=class>{c.note.clone()}</span> }
@@ -471,5 +468,22 @@ fn Map() -> impl IntoView {
             }
         })
         .collect();
-    view! { <div id="map">{rows} <div class="legend">{legend}</div></div> }
+    let signs = [
+        Is::Question,
+        Is::Differs,
+        Is::Moved,
+        Is::Refused,
+        Is::Recurred,
+        Is::Waiting,
+        Is::Due,
+    ];
+    let signs = signs.map(|is| {
+        view! { <span class=weight(is)>{ic(icons::fact(is), is.words())} {is.words()}</span> }
+    });
+    let new = view! { <span><span class="new"></span> "changed since you looked"</span> };
+    view! {
+        <div id="map">
+            {rows} <div class="legend">{legend}</div> <div class="legend">{signs.into_iter().collect::<Vec<_>>()} {new}</div>
+        </div>
+    }
 }

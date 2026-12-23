@@ -428,17 +428,11 @@ pub enum Is {
     Refused,
     /// A linked Sentry issue has fired since the item was closed.
     Recurred,
-    /// The doc leaves something to be ruled on.
-    Ruling,
     /// The date it waited until has come.
     Due,
     Waiting,
     /// The ticket disagrees with its doc or PRs.
     Differs,
-    /// Its ticket is closed, and a PR is still open.
-    TicketClosed,
-    /// Closed, and its track doc is still there.
-    DocLeft,
     /// Every PR is merged and the item is open.
     Merged,
     CiFailing,
@@ -510,6 +504,9 @@ pub struct Row {
     pub status: Status,
     /// The directory of its doc.
     pub stage: Option<String>,
+    /// The name of its doc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
     pub phase: Option<Phase>,
     pub priority: Option<Priority>,
     pub assignee: Option<Person>,
@@ -542,10 +539,11 @@ impl Row {
     pub fn over(&self) -> bool {
         self.status == Status::Closed && !self.unread && self.facts.is_empty()
     }
-    /// The short name people use for it: its key, else its PR, else its id.
+    /// The short name people use for it: its key, else its doc or PR, else its number here.
     pub fn name(&self) -> String {
         match (&self.key, self.kind.as_str(), self.prs.first()) {
             (Some(k), ..) => k.clone(),
+            (None, "idea", _) if self.doc.is_some() => self.doc.clone().unwrap_or_default(),
             (None, "pr", Some(p)) => p.pr.id().short(),
             _ => format!("#{}", self.id),
         }
@@ -660,19 +658,16 @@ impl Status {
 impl Is {
     /// Said by the PRs' own marks already.
     pub fn of_pr(self) -> bool {
-        self >= Self::CiFailing
+        self >= Self::Merged
     }
     pub fn words(self) -> &'static str {
         match self {
             Self::Question => "question",
             Self::Refused => "write refused",
             Self::Recurred => "fired again",
-            Self::Ruling => "ruling open",
-            Self::Due => "wait is over",
-            Self::Waiting => "waiting on",
-            Self::Differs => "differs from Jira",
-            Self::TicketClosed => "ticket already",
-            Self::DocLeft => "doc still there",
+            Self::Due => "waited until",
+            Self::Waiting => "waiting",
+            Self::Differs => "differs",
             Self::Merged => "all PRs merged",
             Self::CiFailing => "CI failing",
             Self::Conflict => "conflict",

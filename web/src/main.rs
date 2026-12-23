@@ -15,7 +15,6 @@ mod list;
 mod marks;
 mod md;
 mod mode;
-mod news;
 mod settle;
 mod side;
 mod time;
