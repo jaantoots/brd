@@ -1,35 +1,30 @@
-/* Hue answers one question. Yellow: your turn. Blue: an agent's. Red: it failed. All else is grey,
-   and told apart by shape. Every mark that says something is at least 3:1 on the page and on the
-   cursor's row. */
+/* One set of colours for tickets and PRs. Grey: not started. Blue: in progress. Violet: in review.
+   Green: through. Amber: something unsettled. Red: it failed. Teal: an agent. Each also has a shape.
+   Every mark that says something is at least 3:1 on the page and on the cursor's row. */
 :root {
   color-scheme: light dark;
-  /* The scheme that isn't in use. */
-  --other: dark;
   --bg: light-dark(#fcfcfb, #181a1b);
   --raise: light-dark(#f1f2f2, #212425);
   --hover: light-dark(#f0f1f1, #232627);
-  --sel: light-dark(#e8eaeb, #313638);
+  --sel: light-dark(#e8eaeb, #2c3134);
+  --cursor: light-dark(#dce7f4, #293a4d);
   --rule: light-dark(#dcdfe0, #34393b);
   --ink: light-dark(#131617, #eceeee);
   --mid: light-dark(#434a4e, #bcc2c5);
   --dim: light-dark(#5d656a, #9aa2a6);
   --faint: light-dark(#7f888d, #7d868a);
 
-  --you: light-dark(#ffd21f, #f2c81b);
-  --on-you: #151200;
-  --you-edge: light-dark(#8f6c00, #f2c81b);
-  --agent: light-dark(#00638a, #62c2e8);
+  --progress: light-dark(#1d63c0, #7fb2f5);
+  --review: light-dark(#7844bd, #bd9ff2);
+  --done: light-dark(#1d7a42, #72c98f);
+  --warn: light-dark(#9a5a00, #e6ad4e);
   --bad: light-dark(#bd1129, #ff7d83);
+  --agent: light-dark(#00707f, #55c6cf);
 
   --gutter: 44px;
   --row: 26px;
   font: 13.5px/1.35 "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif;
   font-variant-numeric: tabular-nums lining-nums;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --other: light;
-  }
 }
 
 * {
@@ -92,8 +87,33 @@ svg {
   fill: currentColor;
   stroke: none;
 }
+.progress {
+  --c: var(--progress);
+}
+.review {
+  --c: var(--review);
+}
+.done {
+  --c: var(--done);
+}
+.warn {
+  --c: var(--warn);
+}
+.fail,
 .bad {
-  color: var(--bad);
+  --c: var(--bad);
+}
+.open,
+.todo,
+.idea,
+.closed,
+.wont,
+.draft,
+.past {
+  --c: var(--dim);
+}
+:is(.warn, .bad, .fresh.sum, .sum.done, .sign, .phase, .gutter):is(.progress, .review, .done, .warn, .bad) {
+  color: var(--c);
 }
 .agent,
 .live {
@@ -143,7 +163,7 @@ svg {
   box-shadow: inset 0 3px var(--ink);
 }
 
-/* ---- the turn column ---- */
+/* ---- the first column ---- */
 
 .turn {
   width: var(--gutter);
@@ -157,14 +177,18 @@ svg {
   width: 16px;
   height: 16px;
 }
-.turn.mine {
-  background: var(--you);
-  color: var(--on-you);
+.turn.warn {
+  color: var(--warn);
 }
-/* Housekeeping: yours, but nobody waits for it. */
-.turn.mine.soft {
-  background: linear-gradient(var(--you), var(--you)) left / 5px 100% no-repeat;
+.turn.press {
+  background: var(--sel);
   color: var(--ink);
+}
+.turn.press:hover {
+  background: var(--cursor);
+}
+:is(.row, .group) > .turn {
+  color: var(--c, var(--dim));
 }
 .flash {
   animation: flash 0.24s steps(1);
@@ -174,9 +198,6 @@ svg {
     background: var(--ink);
     color: var(--bg);
   }
-}
-.turn.agent {
-  color: var(--agent);
 }
 
 /* ---- the list ---- */
@@ -209,26 +230,31 @@ svg {
   --cols: 40px 10px minmax(0, 720px) 36px 128px 76px 34px minmax(160px, 1fr);
 }
 .row .key,
-.target,
+.notes,
 .who {
   font-size: 12.5px;
 }
 .row .title {
-  color: var(--mid);
-}
-.row.you .title,
-.row.agents .title,
-.row.head .title {
   color: var(--ink);
+}
+.row:is(.done, .wont, .idea, .closed) .title {
+  color: var(--mid);
 }
 .row.fresh .title {
   font-weight: 500;
 }
+.value {
+  color: var(--c, inherit);
+}
+.title .i {
+  margin-right: 5px;
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+  color: var(--dim);
+}
 .row.head .title {
   font-weight: 700;
-}
-.row.agents .turn {
-  color: var(--agent);
 }
 .rest .prio {
   overflow: visible;
@@ -245,7 +271,7 @@ svg {
   top: calc(50% - 2px);
   width: 4px;
   height: 4px;
-  background: var(--ink);
+  background: var(--progress);
 }
 .row .prio .i {
   width: 12px;
@@ -266,33 +292,32 @@ svg {
 .rest .strip {
   overflow: visible;
 }
-.target {
+.notes {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 12px;
   padding-left: 18px;
 }
-.target .i {
+.note-of {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+}
+.note-of:not(:last-child) {
+  flex: none;
+  max-width: 70%;
+}
+.notes .i {
   width: 14px;
   height: 14px;
   flex: none;
   vertical-align: -2.5px;
 }
-.target b {
-  flex: none;
-  font-weight: 500;
-  color: var(--mid);
-}
-.you .target b {
-  color: var(--ink);
-}
 .text,
 .repo {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.more {
-  flex: none;
 }
 .change {
   display: inline-flex;
@@ -357,24 +382,40 @@ svg {
   background: var(--rule);
 }
 
+/* A status and what is under it. */
+.group,
 .row.fold {
+  display: flex;
   align-items: center;
-  grid-template-columns: var(--gutter) 60px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--c, var(--dim));
 }
-.local .row.fold {
-  grid-template-columns: var(--gutter) 40px minmax(0, 1fr);
+.group {
+  height: 24px;
 }
-.fold .key {
-  padding-left: 12px;
+:is(.group, .fold):not(:first-child) {
+  margin-top: 7px;
+}
+:is(.group, .fold) > .turn {
+  margin-right: 4px;
+}
+:is(.group, .fold) > :nth-child(2) {
+  font-weight: 600;
+}
+/* The rows under it say the same. */
+.group .turn .i {
+  display: none;
+}
+.n {
+  color: var(--dim);
 }
 .sums {
   display: flex;
   gap: 14px;
-  padding-left: 34px;
-  overflow: hidden;
-}
-.local .sums {
   padding-left: 12px;
+  overflow: hidden;
+  color: var(--dim);
 }
 .sum {
   display: inline-flex;
@@ -414,21 +455,11 @@ svg {
 .row.on {
   background: var(--sel);
 }
-/* The cursor turns the line to the other scheme, so every mark on it keeps its contrast. A cell
-   that is solid yellow stays yellow. */
-#list.focus .row.on :is(.rest, .turn:not(.mine), .soft),
-#list.focus .row.fold.on,
+/* The cursor: a tint and a bar at the edge, in the panel that has the keys. */
+#list.focus .row.on,
 .focus :is(.ln, .link)[data-stop]:focus {
-  color-scheme: var(--other);
-  background-color: light-dark(#e9ebeb, #17191a);
-  color: var(--dim);
-}
-#list.focus .row.agents.on .turn:not(.mine) {
-  color: var(--agent);
-}
-#list.focus .row.on .turn.mine.soft,
-.focus :is(.ln, .link)[data-stop]:focus {
-  color: var(--ink);
+  background-color: var(--cursor);
+  box-shadow: inset 3px 0 var(--progress);
 }
 .none {
   padding: 14px;
@@ -442,7 +473,7 @@ svg {
   .local .rest {
     --cols: 36px 10px minmax(0, 1fr) 20px 126px 60px 30px 110px;
   }
-  .target {
+  .notes {
     padding-left: 12px;
   }
 }
@@ -451,7 +482,7 @@ svg {
   #panes.item .local .rest {
     --cols: 36px 10px minmax(0, 1fr) 20px 66px 30px;
   }
-  #panes.item .local :is(.strip, .target) {
+  #panes.item .local :is(.strip, .notes) {
     display: none;
   }
 }
@@ -467,16 +498,13 @@ svg {
   .flags > :not(:first-child) {
     display: none;
   }
-  .target .repo,
-  .target .text,
-  .target .more {
+  .notes .text {
     display: none;
   }
   .who {
     font-size: 0;
   }
   .sums {
-    padding-left: 24px;
     gap: 10px;
   }
 }
@@ -489,25 +517,15 @@ svg {
 .m {
   fill: var(--c);
 }
-.m.you {
-  --c: var(--you);
-  stroke: var(--you-edge);
-  stroke-width: 1;
-}
-.m.agents {
-  --c: var(--agent);
-}
-.m.review {
-  --c: light-dark(#596165, #b1b8bb);
-}
-.m.stacked {
-  --c: var(--faint);
-}
 .m.past {
   --c: var(--faint);
 }
-.m.fail {
-  --c: var(--bad);
+/* When it happened, which is no status. */
+.m.fired {
+  --c: light-dark(#596165, #b1b8bb);
+}
+.m .dot {
+  fill: var(--warn);
 }
 .struck {
   stroke: var(--faint);
@@ -602,7 +620,7 @@ h1 a:hover {
   border-top: 1px solid var(--rule);
   padding: 6px 0;
 }
-.sec.moves {
+.sec.told {
   padding: 0;
 }
 .ln {
@@ -629,15 +647,17 @@ h1 a:hover {
 .ln[data-stop]:hover {
   background-color: var(--hover);
 }
-.move {
+.fact {
   height: 25px;
   gap: 12px;
 }
-.move.still {
+.go {
+  margin-left: auto;
+  flex: none;
   color: var(--dim);
 }
 .verb {
-  width: 88px;
+  width: 112px;
   flex: none;
 }
 .on-what {
@@ -678,21 +698,10 @@ h1 a:hover {
   font-size: 12.5px;
   color: var(--dim);
 }
-.num.yours {
-  color: var(--ink);
-  font-weight: 700;
-}
-.pr.agents .num {
-  color: var(--agent);
-  font-weight: 600;
-}
 .pr-title {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.pr.stacked .pr-title {
-  color: var(--mid);
 }
 .pr .repo,
 .pr .base,
@@ -709,6 +718,8 @@ h1 a:hover {
 .sign {
   width: 15px;
   flex: none;
+}
+.sign:not([class*=" "]) {
   color: var(--dim);
 }
 .pr .i {
@@ -716,7 +727,7 @@ h1 a:hover {
   height: 14px;
 }
 .threads {
-  color: var(--ink);
+  color: var(--warn);
 }
 .landed {
   color: var(--dim);
@@ -969,17 +980,6 @@ footer {
   overflow: hidden;
   clip-path: inset(50%);
 }
-.offer {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  margin-right: 14px;
-}
-.offer:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
 .said {
   display: flex;
   gap: 10px;
@@ -1046,9 +1046,20 @@ footer {
   font-weight: 400;
 }
 .count.some {
-  background: var(--you);
-  color: var(--on-you);
+  background: var(--warn);
+  color: var(--bg);
   font-weight: 600;
+}
+.count .new {
+  position: static;
+  display: inline-block;
+  vertical-align: 3px;
+}
+.writes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
 }
 #prompt {
   flex: 1;
@@ -1142,8 +1153,11 @@ footer {
   background: var(--sel);
 }
 .option.default {
-  background: var(--you);
-  color: var(--on-you);
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+.meanwhile {
+  color: var(--dim);
+  font-size: 12.5px;
 }
 
 .choices {
@@ -1167,12 +1181,8 @@ footer {
   background: var(--sel);
 }
 .choice.hot {
-  background: var(--ink);
-  color: var(--bg);
-}
-.choice.hot kbd,
-.choice.hot .note {
-  color: inherit;
+  background: var(--cursor);
+  box-shadow: inset 0 -2px var(--progress);
 }
 .choice.now .what {
   text-decoration: underline;
@@ -1257,8 +1267,7 @@ button.cap:hover {
   font-weight: 400;
 }
 .cap.hot kbd {
-  background: var(--you);
-  color: var(--on-you);
+  color: var(--warn);
 }
 .legend {
   display: flex;

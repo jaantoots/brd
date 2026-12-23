@@ -1,15 +1,15 @@
-//! The list: one line an item, the yellow column down its left edge.
+//! The list: one line an item, under its status.
 
 use std::sync::Arc;
 
-use brd_model::{Write, *};
+use brd_model::*;
 use leptos::prelude::*;
 
 use crate::app::{App, Pane, Place, use_app};
-use crate::groups::{Line, Section, Sel, section};
+use crate::groups::{Line, Sel};
 use crate::icons::{self, Icon, ic};
 use crate::keys::{Act, tip};
-use crate::{dom, marks, moves, time};
+use crate::{dom, facts, marks, time};
 
 #[component]
 pub fn List() -> impl IntoView {
@@ -64,6 +64,14 @@ fn line(app: App, l: Line) -> AnyView {
             </div>
         }
         .into_any(),
+        Line::Head(s, n) => view! {
+            <div class=format!("group {}", class_of(s)) role="presentation">
+                <span class="turn">{ic(icons::group(s), s.words())}</span>
+                <span>{s.words()}</span>
+                <span class="n">{n}</span>
+            </div>
+        }
+        .into_any(),
         Line::Fold(s) => fold(app, s).into_any(),
         Line::Item { id, kid, last } => item(app, id, kid, last).into_any(),
     }
@@ -76,7 +84,7 @@ fn item(app: App, id: i64, kid: bool, last: bool) -> impl IntoView {
     let class = move || {
         let tone = row.with(|r| r.as_ref().map_or("", |r| tone(r)));
         let head = is(|r| r.kind == "epic") && app.layout.with(|l| l.by_epic);
-        let fresh = is(|r| r.unread && !r.quiet);
+        let fresh = is(|r| r.unread);
         let mut class = format!("row {tone}");
         for (yes, name) in [
             (on.get(), " on"),
@@ -103,17 +111,41 @@ fn item(app: App, id: i64, kid: bool, last: bool) -> impl IntoView {
     }
 }
 
+/// The class that colours a status.
+pub fn class_of(s: Status) -> &'static str {
+    match s {
+        Status::Progress => "progress",
+        Status::Review => "review",
+        Status::Open => "open",
+        Status::Todo => "todo",
+        Status::Idea => "idea",
+        Status::Closed => "closed",
+    }
+}
+
+/// The same for a ticket's own status, which tells done from won't do.
+pub fn class_of_phase(p: Phase) -> &'static str {
+    match p {
+        Phase::Todo => "todo",
+        Phase::Progress => "progress",
+        Phase::Review => "review",
+        Phase::Done => "done",
+        Phase::Wont => "wont",
+    }
+}
+
 fn tone(r: &Row) -> &'static str {
-    match section(r) {
-        Section::You => "you",
-        Section::Agents => "agents",
-        Section::Others => "others",
-        Section::Queue | Section::Aside => "folded",
+    match (r.status, r.phase) {
+        (_, Some(p)) => class_of_phase(p),
+        (Status::Closed, None) => match &r.closed {
+            Some(c) if c.outcome == Outcome::Fixed => "done",
+            _ => "closed",
+        },
+        (s, None) => class_of(s),
     }
 }
 
 fn cells(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
-    let head = r.next.first();
     let place = Place {
         slug: app.slug(),
         item: Some(r.id),
@@ -122,103 +154,52 @@ fn cells(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
         ("pr", None, Some(p)) => format!("#{}", p.pr.number),
         _ => r.name(),
     };
-    let since = head.and_then(|n| n.since.clone());
-    let since = since.unwrap_or_else(|| r.updated_at.clone());
-    let exactly = format!("since {}", time::stamp_of(&since));
+    let since = r.updated_at.clone();
+    let exactly = format!("last changed {}", time::stamp_of(&since));
     let priority = r.priority.filter(|p| *p != Priority::Medium);
     let priority = priority.map(|p| ic(icons::priority(p), format!("{} priority", p.name())));
-    let unread = (r.unread && !r.quiet).then(|| {
+    // What it is, when that is not the usual.
+    let kind = matches!(r.kind.as_str(), "epic" | "bug").then(|| ic(icons::kind(&r.kind), &r.kind));
+    let unread = r.unread.then(|| {
         let t = "changed since you looked";
         view! { <span class="new" role="img" title=t aria-label=t></span> }
     });
     view! {
-        {turn_cell(app, r)}
+        <span class="turn">{ic(icons::status(r), status_words(r))}</span>
         <a class="rest" href=place.path() tabindex="-1" on:click=app.follow(place)>
             <span class="key" title=r.name()>{key}</span>
             <span class="prio">{unread} {priority}</span>
-            <span class="title" title=r.title.clone()>{r.title.clone()}</span>
+            <span class="title" title=r.title.clone()>{kind} {r.title.clone()}</span>
             <span class="flags">{flags(r)}</span>
             <span class="strip">{strip(app, r)}</span>
             <span class="who">{who(app, r)}</span>
             <span class="age" title=exactly>
                 {move || time::ago(app.now.get(), &since)}
             </span>
-            <span class="target">{head.map(|n| target(r, n))}</span>
+            <span class="notes">{notes(r)}</span>
         </a>
     }
 }
 
-/// Yellow when the move is yours, with the move in it; pressing it makes the move.
-fn turn_cell(app: App, r: &Arc<Row>) -> AnyView {
-    let Some(n) = r.next.first() else {
-        return view! { <span class="turn"></span> }.into_any();
-    };
-    let words = moves::of(r, n).words;
-    if section(r) == Section::You {
-        let (row, n) = (r.clone(), n.clone());
-        let icon = ic(icons::verb(n.verb), &words);
-        let class = cell(&n);
-        let press = move |_| {
-            app.go(Some(Sel::Item(row.id)));
-            app.make(&row, &n);
-        };
-        return view! {
-            <button class=class tabindex="-1" title=words on:click=press>{icon}</button>
-        }
-        .into_any();
-    }
-    let (icon, words) = match (section(r), n.verb) {
-        (Section::Aside, _) if r.quiet => {
-            (icons::ASIDE, format!("set aside until it changes: {words}"))
-        }
-        (Section::Aside, _) => {
-            let icon = match (&r.closed, r.phase) {
-                (Some(c), _) => icons::outcome(c.outcome),
-                (None, Some(p)) if p.closed() => icons::phase(p),
-                _ => icons::CLOSED,
-            };
-            (icon, words)
-        }
-        (Section::Queue, Verb::Queued) => (icons::kind(&r.kind), format!("queued {}", r.kind)),
-        (_, v) => (icons::verb(v), words),
-    };
-    view! { <span class="turn">{ic(icon, words)}</span> }.into_any()
-}
-
-/// How a move's cell looks: solid yellow when someone or something is held up by you, a strip of
-/// it for housekeeping, blue for an agent's.
-pub fn cell(n: &Next) -> &'static str {
-    match n.turn {
-        Turn::You if n.verb.housekeeping() => "turn mine soft",
-        Turn::You => "turn mine",
-        Turn::Agents => "turn agent",
-        _ => "turn",
+fn status_words(r: &Row) -> String {
+    match (&r.closed, r.phase) {
+        (Some(c), None) if r.status == Status::Closed => c.outcome.name().into(),
+        (_, Some(p)) => p.name().into(),
+        _ => r.status.words().into(),
     }
 }
 
-/// What is amiss besides the headline: a write under way or refused, drift, a bad signal.
+/// A write under way, or a signal that is bad.
 fn flags(r: &Row) -> impl IntoView + use<> {
-    let headline = r.next.first().map(|n| n.verb);
     let bad = (r.signals.iter())
         .find(|s| s.state == SignalState::Bad)
         .map(|s| view! { <span class="bad">{ic(icons::CONFLICT, format!("{}: bad", s.name))}</span> });
-    let failed = moves::failed(r).next().map(|o| {
-        let why = o.error.as_deref().unwrap_or_default();
-        let t = format!("{} not written: {why}", o.write.field());
-        view! { <span class="bad">{ic(icons::CHANGES, t)}</span> }
-    });
-    let sending: Vec<&str> = moves::sending(r).map(|o| o.write.field()).collect();
+    let sending: Vec<String> = facts::sending(r).map(facts::asked).collect();
     let sending = (!sending.is_empty()).then(|| {
-        let t = format!("writing {} to Jira", sending.join(", "));
+        let t = format!("on its way to Jira: {}", sending.join(", "));
         view! { <span class="pulse">{ic(icons::UP, t)}</span> }
     });
-    let drift: Vec<&str> = (r.drift.iter())
-        .filter(|d| d.fix.is_some() && headline != Some(Verb::Sync))
-        .map(|d| d.field.as_str())
-        .collect();
-    let drift =
-        (!drift.is_empty()).then(|| ic(icons::SYNC, format!("Jira differs: {}", drift.join(", "))));
-    view! { {bad} {failed} {sending} {drift} }
+    view! { {bad} {sending} }
 }
 
 /// PRs, or on call, once none is open, when it happened.
@@ -233,73 +214,76 @@ fn strip(app: App, r: &Arc<Row>) -> AnyView {
     (move || marks::timeline(&r, minute.get() * 60_000.0).map(draw)).into_any()
 }
 
-fn more(n: u32) -> impl IntoView {
-    (n > 1).then(|| view! { <span class="more">{format!("+{}", n - 1)}</span> })
-}
-
 /// `from → to`, as signs where the field has them.
 pub fn change(field: &str, from: &str, to: &str) -> impl IntoView + use<> {
     let sign = |text: &str| match icons::value(field, text) {
-        Some(i) => ic(i, format!("{field} {}", text.to_lowercase())).into_any(),
+        Some(i) => {
+            let phase = Phase::parse(text).filter(|_| field == "status");
+            let class = phase.map_or("", class_of_phase);
+            let i = ic(i, format!("{field} {}", text.to_lowercase()));
+            view! { <span class=format!("value {class}")>{i}</span> }.into_any()
+        }
         None => view! { <span>{text.to_string()}</span> }.into_any(),
     };
     let (a, b) = (sign(from), sign(to));
     view! { <span class="change">{a} <span class="to">"→"</span> {b}</span> }
 }
 
-/// What the headline is on, unless the row says so already.
-fn target(r: &Row, n: &Next) -> AnyView {
-    let on = n.target.clone().unwrap_or_default();
+/// The class that colours a fact: red when something failed, amber when something is unsettled.
+pub fn weight(is: Is) -> &'static str {
+    match is {
+        Is::Refused | Is::Recurred => "bad",
+        Is::Question | Is::Due | Is::Differs => "warn",
+        _ => "",
+    }
+}
+
+/// The facts that the PRs' marks don't show, by sign with a few words; for a closed item, where
+/// it went.
+fn notes(r: &Row) -> impl IntoView + use<> {
+    let went = (r.closed.as_ref().filter(|_| r.status == Status::Closed)).map(|c| {
+        let link = (r.links.iter())
+            .find(|l| matches!(l.kind.as_str(), "jira" | "github_pr"))
+            .map(Link::short_text);
+        view! { <span class="note-of">{c.to.clone().or(link)}</span> }
+    });
     let text =
         |t: String| view! { <span class="text" title=t.clone()>{t.clone()}</span> }.into_any();
-    if section(r) == Section::Aside && !r.quiet {
-        let to = r.closed.as_ref().and_then(|c| c.to.clone());
-        return text(to.unwrap_or_default());
-    }
-    match n.verb {
-        Verb::Answer => text(match moves::open_ask(r) {
-            Some(a) => a.question.clone(),
-            None if n.count > 1 => format!("{} rulings", n.count),
-            None => "a ruling".into(),
-        }),
-        Verb::Retry => match moves::failed(r).next() {
-            Some(o) => match &o.from {
-                Some(from) if !matches!(o.write, Write::Description(_)) => {
-                    change(o.write.field(), &from.text(), &o.write.text()).into_any()
-                }
-                _ => text(o.write.field().into()),
-            },
-            None => text(on),
-        },
-        Verb::Sync => (r.drift.iter())
-            .filter(|d| d.fix.is_some())
-            .map(|d| match d.field.as_str() {
-                "description" => ic(icons::TEXT, "the doc changed since it was pushed").into_any(),
-                f => change(f, &d.have, &d.want).into_any(),
-            })
-            .collect::<Vec<_>>()
-            .into_any(),
-        Verb::Check => {
-            let link = (r.links.iter())
-                .find(|l| matches!(l.kind.as_str(), "jira" | "github_pr"))
-                .map(|l| view! { <b>{l.short_text()}</b> });
-            let sign = Outcome::parse(&on).map(|o| ic(icons::outcome(o), o.name()));
-            view! { {sign} {link} }.into_any()
-        }
-        Verb::Theirs | Verb::Working | Verb::Queued | Verb::Held | Verb::Fold => ().into_any(),
-        _ => match on.split_once('#').filter(|_| !on.contains(' ')) {
-            Some((repo, _)) if r.kind == "pr" && n.count < 2 => {
-                view! { <span class="repo">{repo.to_string()}</span> }.into_any()
+    let all: Vec<_> = (r.facts.iter().filter(|f| !f.is.of_pr()))
+        .map(|f| {
+            let on = f.target.clone().unwrap_or_default();
+            let what = match f.is {
+                Is::Question => text(facts::open_ask(r).map_or(on, |a| a.question.clone())),
+                Is::Ruling if f.count > 1 => text(format!("{} rulings", f.count)),
+                Is::Ruling => text("ruling".into()),
+                Is::Refused => text(
+                    facts::failed(r)
+                        .map(facts::asked)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+                Is::Recurred => text("fired again".into()),
+                Is::Differs => (r.drift.iter())
+                    .filter(|d| d.fix.is_some())
+                    .map(|d| match d.field.as_str() {
+                        "description" => {
+                            ic(icons::TEXT, "the doc changed since it was pushed").into_any()
+                        }
+                        f => change(f, &d.have, &d.want).into_any(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into_any(),
+                Is::Waiting | Is::Due => text(on),
+                _ => ().into_any(),
+            };
+            view! {
+                <span class=format!("note-of {}", weight(f.is))>
+                    {ic(icons::fact(f.is), facts::words(r, f))} {what}
+                </span>
             }
-            Some((repo, number)) => view! {
-                <span class="repo">{repo.to_string()}</span>
-                <b>{format!("#{number}")}</b>
-                {more(n.count)}
-            }
-            .into_any(),
-            None => view! { {text(on)} {more(n.count)} }.into_any(),
-        },
-    }
+        })
+        .collect();
+    view! { {went} {all} }
 }
 
 /// The agent on it, with how fresh its claim is, else the assignee when that isn't you.
@@ -311,7 +295,7 @@ fn who(app: App, r: &Row) -> AnyView {
     }
     match &r.assignee {
         Some(p) if !r.mine => {
-            let first = moves::first_name(&p.name).to_string();
+            let first = facts::first_name(&p.name).to_string();
             view! { <span title=p.name.clone()>{first}</span> }.into_any()
         }
         _ => ().into_any(),
@@ -356,34 +340,36 @@ pub fn ring(app: App, c: &Claim) -> impl IntoView + use<> {
 }
 
 /// A folded group: how many, and of what.
-fn fold(app: App, s: Section) -> impl IntoView {
+fn fold(app: App, s: Status) -> impl IntoView {
     let on = move || app.sel.get() == Some(Sel::Fold(s));
     let open = move || {
         app.layout.with(|l| match s {
-            Section::Queue => l.queue,
-            _ => l.aside,
+            Status::Idea => l.ideas,
+            _ => l.closed,
         })
     };
     let (act, what) = match s {
-        Section::Queue => (Act::Queue, "queued and held"),
-        _ => (Act::Aside, "closed and set aside"),
+        Status::Idea => (Act::Ideas, "ideas"),
+        _ => (Act::Closed, "closed"),
     };
     let sums = move || {
         app.view.with(|v| {
             let rows: Vec<&Arc<Row>> = (v.iter().flat_map(|v| &v.rows))
-                .filter(|r| section(r) == s)
+                .filter(|r| r.status == s)
                 .collect();
             let count = rows.len();
             let sums: Vec<_> = (held(s, &rows).into_iter())
-                .map(|(i, t, n)| view! { <span class="sum">{ic(i, t)} {n}</span> })
+                .map(|(i, class, t, n)| {
+                    view! { <span class=format!("sum {class}")>{ic(i, t)} {n}</span> }
+                })
                 .collect();
-            view! { <span class="key">{count}</span> <span class="sums">{sums}</span> }
+            view! { <span class="what">{what}</span> <span class="n">{count}</span> <span class="sums">{sums}</span> }
         })
     };
     view! {
         <button
             id=format!("fold-{s:?}")
-            class="row fold"
+            class=format!("row fold {}", class_of(s))
             class:on=on
             role="option"
             aria-selected=move || on().to_string()
@@ -402,34 +388,41 @@ fn fold(app: App, s: Section) -> impl IntoView {
     }
 }
 
-/// What a folded group holds: a sign, what it means, how many.
-pub fn held(s: Section, rows: &[&Arc<Row>]) -> Vec<(Icon, String, usize)> {
+/// What a folded group holds: a sign, its colour, what it means, how many.
+pub fn held(s: Status, rows: &[&Arc<Row>]) -> Vec<(Icon, &'static str, String, usize)> {
     let n = |f: &dyn Fn(&Row) -> bool| rows.iter().filter(|r| f(r)).count();
-    let mut parts = vec![];
-    if s == Section::Queue {
-        let held = |r: &Row| r.next.first().is_some_and(|n| n.verb == Verb::Held);
+    let mut parts = vec![(
+        icons::DOT,
+        "fresh",
+        "changed since you looked".into(),
+        n(&|r| r.unread),
+    )];
+    if s == Status::Idea {
+        let designed = |r: &Row| r.stage == Some(Stage::Design);
+        parts.push((icons::HELD, "", "designed".into(), n(&designed)));
         for p in Priority::ALL {
-            let count = n(&|r| !held(r) && r.priority == Some(p));
-            parts.push((icons::priority(p), format!("{} priority", p.name()), count));
+            let count = n(&|r| r.priority == Some(p));
+            parts.push((
+                icons::priority(p),
+                "",
+                format!("{} priority", p.name()),
+                count,
+            ));
         }
-        let none = n(&|r| !held(r) && r.priority.is_none());
-        parts.push((icons::QUEUED, "no priority".into(), none));
-        parts.push((icons::HELD, "held behind a trigger".into(), n(&held)));
     } else {
+        let again = n(&|r| r.is(Is::Recurred));
+        parts.push((icons::RECURRED, "bad", "fired again since".into(), again));
         for o in Outcome::ALL {
-            let count = n(&|r| !r.quiet && r.closed.as_ref().map(|c| c.outcome) == Some(o));
-            parts.push((icons::outcome(o), o.name().into(), count));
+            let count = n(&|r| r.closed.as_ref().map(|c| c.outcome) == Some(o));
+            parts.push((icons::outcome(o), "", o.name().into(), count));
         }
         for p in [Phase::Done, Phase::Wont] {
-            let count = n(&|r| !r.quiet && r.closed.is_none() && r.phase == Some(p));
-            parts.push((icons::phase(p), p.name().into(), count));
+            let count = n(&|r| r.closed.is_none() && r.phase == Some(p));
+            parts.push((icons::phase(p), class_of_phase(p), p.name().into(), count));
         }
-        parts.push((
-            icons::ASIDE,
-            "set aside until it changes".into(),
-            n(&|r| r.quiet),
-        ));
+        let left = n(&|r| r.is(Is::DocLeft));
+        parts.push((icons::FOLD, "", "doc still there".into(), left));
     }
-    parts.retain(|(_, _, n)| *n > 0);
+    parts.retain(|(.., n)| *n > 0);
     parts
 }

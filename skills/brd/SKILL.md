@@ -1,11 +1,11 @@
 ---
 name: brd
-description: Coordinate work through brd, the user's list of whose turn each item is, joined from track docs, Jira, GitHub PRs and Sentry. USE WHEN starting or finishing work on a ticket, track, PR or on-call item; when you need a decision from the user while they are away; when changing a Jira status, priority, assignee, comment or description; when recording an on-call problem or its recurrence; or when asked what is open, what is next or who is working on what.
+description: Coordinate work through brd, the user's list of work by status, joined from track docs, Jira, GitHub PRs and Sentry. USE WHEN starting or finishing work on a ticket, track, PR or on-call item; when you need a decision from the user while they are away; when changing a Jira status, priority, assignee, comment or description; when recording an on-call problem or its recurrence; or when asked what is open, what is next or who is working on what.
 ---
 
 # brd
 
-`brd` lists work by whose turn it is. State comes from docs, Jira, GitHub and Sentry, so there is no status to
+`brd` lists work by status, with what is true of each item. State comes from docs, Jira, GitHub and Sentry, so there is no status to
 update: push the PR, link the ticket, and the item moves by itself. You say only what those can't.
 
 Run `brd brief` first: it prints this branch's item, your claims, answers to your questions, and what is open.
@@ -19,7 +19,7 @@ A `<ref>` is `PA-1068`, `storefront#1177`, a doc's name, an item id, or `.` for 
 | someone else has to act | `brd hold <ref> "Ana" [--until 2026-12-24]` |
 | a problem has no ticket or doc | `brd ls --all <words>` to check it isn't there, then `brd add "title" --brief "…" -l <alert or thread URL>` |
 | it happens again | `brd seen <ref> "what differed" --at 2026-12-18T14:11:00Z --where EU` on the same item, never a longer brief |
-| a local item is finished | `brd close <ref> fixed [PR]`, `recorded PA-123`, `answered`, `handed_off "Ana"`, `no_action` or `wont_do`. The user checks it off |
+| a local item is finished | `brd close <ref> fixed [PR]`, `recorded PA-123`, `answered`, `handed_off "Ana"`, `no_action` or `wont_do`. It stays in sight until the user has seen it |
 | Jira should change | `brd set <ref> status\|priority\|assignee <value>`, `brd comment <ref> "…"`, `brd ticket <ref>` |
 | docs, PRs and Jira may disagree | `brd drift`; `brd diff <ref>` shows it, `brd push <ref>` settles the fields |
 

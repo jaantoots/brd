@@ -17,7 +17,7 @@ use crate::{ops, server, sync};
 use brd_model::*;
 
 #[derive(Parser)]
-#[command(name = "brd", version, about = "Whose turn is it: work across docs, Jira and GitHub", after_help = HELP)]
+#[command(name = "brd", version, about = "Work across docs, Jira and GitHub, in one list", after_help = HELP)]
 pub struct Cli {
     /// SQLite database path [default: $XDG_DATA_HOME/brd/brd.db]
     #[arg(long, env = "BRD_DB", global = true)]
@@ -40,9 +40,9 @@ Jira. $BRD_ACTOR names an agent.";
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// List items, your turn first (the default command)
+    /// List items by status, the last changed first (the default command)
     Ls {
-        /// Words to match, or turn:you, is:epic, who:ana
+        /// Words to match, or status:review, is:ci-failing, who:ana
         filter: Vec<String>,
         /// Include closed items and those set aside
         #[arg(short, long)]
@@ -142,7 +142,7 @@ enum Cmd {
     Hold {
         reference: String,
         who: Option<String>,
-        /// YYYY-MM-DD; from then on it is your turn to chase
+        /// YYYY-MM-DD; from then on it says that the wait is over
         #[arg(long)]
         until: Option<String>,
     },
@@ -157,7 +157,7 @@ enum Cmd {
     },
     /// Open a closed local item again
     Reopen { reference: String },
-    /// Acknowledge: quiet until something changes that you didn't do
+    /// Mark seen, until something changes that you didn't do
     Ack { reference: String },
     /// Delete a local item (kept in history)
     Rm { reference: String },
@@ -233,7 +233,7 @@ enum BoardCmd {
         #[arg(long)]
         name: Option<String>,
     },
-    /// List boards, with whose turn it is
+    /// List boards, with what is open on each
     Ls {
         #[arg(long)]
         json: bool,
@@ -434,17 +434,11 @@ impl App {
                 let slug = self.slug()?;
                 let view = self.s().view(&slug, all)?;
                 let f = Filter::parse(&filter.join(" "));
-                let rows: Vec<&Row> = (view.rows.iter())
-                    .filter(|r| (all || !r.quiet || !f.is_empty()) && f.matches(r))
-                    .collect();
+                let rows: Vec<&Row> = (view.rows.iter()).filter(|r| f.matches(r)).collect();
                 if json {
                     return print_json(&rows);
                 }
                 out.list(&rows, all || !f.is_empty());
-                let aside = view.rows.iter().filter(|r| r.quiet).count();
-                if aside > 0 && !all && f.is_empty() {
-                    println!("{}", out.dim(&format!("{aside} set aside (--all)")));
-                }
                 for s in view.sync.iter().filter(|s| s.error.is_some()) {
                     eprintln!("{}: {}", s.source, s.error.as_deref().unwrap_or_default());
                 }
@@ -640,7 +634,7 @@ impl App {
             Cmd::Ack { reference } => {
                 let id = self.item(&reference)?;
                 self.s().mark(id, Some(&store::now()))?;
-                println!("{} is quiet until it changes", self.name(id)?);
+                println!("{} seen", self.name(id)?);
             }
             Cmd::Rm { reference } => {
                 let id = self.item(&reference)?;
@@ -724,12 +718,9 @@ impl App {
                         None => println!("{}: read", s.source),
                     }
                 }
-                let you = v
-                    .rows
-                    .iter()
-                    .filter(|r| r.turn() == Turn::You && !r.quiet)
-                    .count();
-                println!("{} open, {you} on you", v.rows.len());
+                let open = v.rows.iter().filter(|r| r.status != Status::Closed).count();
+                let unread = v.rows.iter().filter(|r| r.unread).count();
+                println!("{open} open, {unread} changed since you looked");
                 if failed {
                     bail!("some sources couldn't be read; their last state stands");
                 }
@@ -934,17 +925,13 @@ impl App {
                 self.out.item(&d);
             }
         }
-        let on = |t| -> Vec<&Row> {
-            (view.rows.iter())
-                .filter(|r| r.turn() == t && !r.quiet)
-                .collect()
-        };
         println!("\n## Open");
-        let mut rows = on(Turn::You);
-        rows.extend(on(Turn::Agents));
+        let rows: Vec<&Row> = (view.rows.iter())
+            .filter(|r| !matches!(r.status, Status::Todo | Status::Closed))
+            .collect();
         self.out.list(&rows, false);
-        let (others, queue) = (on(Turn::Others).len(), on(Turn::Queue).len());
-        println!("{others} with others, {queue} queued (`brd ls`)");
+        let todo = view.rows.iter().filter(|r| r.status == Status::Todo);
+        println!("{} to do (`brd ls status:to-do`)", todo.count());
         println!(
             "\n`brd claim <ref>` before working on an item; `brd ask` for a decision; `brd --help` for the rest."
         );
@@ -964,8 +951,8 @@ impl App {
                 }
                 for b in all {
                     println!(
-                        "{:<20} {:>3} you {:>3} agents {:>3} others {:>3} queued  {}",
-                        b.board.slug, b.you, b.agents, b.others, b.queue, b.board.name
+                        "{:<20} {:>3} open {:>3} ideas {:>3} questions {:>3} changed  {}",
+                        b.board.slug, b.open, b.ideas, b.questions, b.unread, b.board.name
                     );
                 }
             }
@@ -1089,36 +1076,31 @@ impl Out {
         }
     }
 
-    fn mv(&self, n: &Next) -> String {
-        let mut s = n.verb.words().to_string();
-        if let Some(t) = &n.target {
-            let t = match &n.url {
+    fn fact(&self, f: &Fact) -> String {
+        let mut s = f.is.words().to_string();
+        if let Some(t) = &f.target {
+            let t = match &f.url {
                 Some(u) => self.link(u, t),
                 None => t.clone(),
             };
             s.push_str(&format!(" {t}"));
         }
-        if n.count > 1 && n.verb != Verb::Sync {
-            s.push_str(&format!(" +{}", n.count - 1));
+        if f.count > 1 && f.is != Is::Differs {
+            s.push_str(&format!(" +{}", f.count - 1));
         }
         s
     }
 
-    fn list(&self, rows: &[&Row], queue: bool) {
-        for t in [
-            Turn::You,
-            Turn::Agents,
-            Turn::Others,
-            Turn::Queue,
-            Turn::Closed,
-        ] {
-            let rows: Vec<&&Row> = rows.iter().filter(|r| r.turn() == t).collect();
+    /// By status. Ideas are only counted, unless `ideas` asks for them.
+    fn list(&self, rows: &[&Row], ideas: bool) {
+        for status in Status::ALL {
+            let rows: Vec<&&Row> = rows.iter().filter(|r| r.status == status).collect();
             if rows.is_empty() {
                 continue;
             }
-            let head = format!("{} {}", t.words(), rows.len());
-            if t == Turn::Queue && !queue {
-                println!("{}", self.dim(&format!("{head} (brd ls turn:queue)")));
+            let head = format!("{} {}", status.words(), rows.len());
+            if status == Status::Idea && !ideas {
+                println!("{}", self.dim(&format!("{head} (brd ls status:idea)")));
                 continue;
             }
             println!("{}", self.bold(&head));
@@ -1129,16 +1111,15 @@ impl Out {
                     .url
                     .as_deref()
                     .map_or(name.clone(), |u| self.link(u, &name));
-                let next = r.next.first().map(|n| self.mv(n)).unwrap_or_default();
-                let more = match r.next.len() {
-                    0 | 1 => String::new(),
-                    n => format!(" (+{} more)", n - 1),
-                };
+                let mut facts: Vec<String> = r.facts.iter().map(|f| self.fact(f)).collect();
+                if let Some(c) = r.claim.as_ref().filter(|c| !c.stale) {
+                    facts.insert(0, format!("claimed by {}", c.actor));
+                }
                 let new = if r.unread { "*" } else { " " };
                 println!(
                     " {new}{name}{pad} {}  {}",
                     r.title,
-                    self.dim(&format!("{next}{more}"))
+                    self.dim(&facts.join(" · "))
                 );
             }
         }
@@ -1158,8 +1139,8 @@ impl Out {
         );
         facts.extend(d.doc.as_ref().map(|d| d.path.clone()));
         println!("{}", self.dim(&facts.join(" · ")));
-        for n in &r.next {
-            println!("  {:<7} {}", n.turn.words(), self.mv(n));
+        for f in &r.facts {
+            println!("  {}", self.fact(f));
         }
         if let Some(c) = &r.claim {
             let stale = if c.stale { ", stale" } else { "" };
@@ -1212,9 +1193,13 @@ impl Out {
                 .stacked_on
                 .map(|n| format!(" on #{n}"))
                 .unwrap_or_default();
-            let next = p.next.map(Verb::words).unwrap_or_default();
+            let is =
+                p.is.iter()
+                    .map(|i| i.words())
+                    .collect::<Vec<_>>()
+                    .join(", ");
             println!(
-                "  {:<22} {next}{on}  {}",
+                "  {:<22} {is}{on}  {}",
                 self.link(&p.pr.url, &p.pr.id().short()),
                 self.dim(p.pr.bare_title())
             );

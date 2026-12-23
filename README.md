@@ -1,6 +1,6 @@
 # brd
 
-A keyboard-driven list of work that answers one question: whose turn is it, and what is the move? State is derived
+A keyboard-driven list of work, by status, with what is true of each item now. State is read
 from track docs, Jira, GitHub and Sentry; brd keeps only what they can't: who is on an item, what an agent needs
 decided, what you have seen, and work without a ticket. [DESIGN.md](DESIGN.md) says how and why.
 

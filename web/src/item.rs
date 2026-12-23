@@ -1,18 +1,18 @@
-//! The item panel: every move on it, its PRs, what its doc or ticket says, and what happened.
+//! The item panel: what is true of it, its PRs, what its doc or ticket says, and what happened.
 
 use std::sync::Arc;
 
-use brd_model::{Write, *};
+use brd_model::*;
 use leptos::prelude::*;
 
 use crate::app::{App, Beside, Pane, Place, use_app};
-use crate::groups::{Section, Sel, section};
+use crate::groups::Sel;
 use crate::icons::{self, Icon, ic};
 use crate::keys::{self, Act, tip};
-use crate::list::{cell, change, held, ring};
-use crate::marks::{self, SMALL, Tone};
+use crate::list::{change, class_of_phase, held, ring, weight};
+use crate::marks::{self, SMALL};
 use crate::mode::http;
-use crate::{md, moves, time};
+use crate::{facts, md, time};
 
 #[component]
 pub fn Item() -> impl IntoView {
@@ -63,10 +63,10 @@ fn top(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
             <span class="gutter">{ic(icons::kind(&r.kind), &r.kind)}</span>
             <div>
                 <h1>{key} " " {r.title.clone()}</h1>
-                {facts(app, r)}
+                {fields(app, r)}
             </div>
         </header>
-        {moves_list(app, r)}
+        {told(app, r)}
     }
 }
 
@@ -75,16 +75,16 @@ fn evidence(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
 }
 
 /// What a folded group holds, by sign and in words.
-fn folded(app: App, s: Section) -> AnyView {
+fn folded(app: App, s: Status) -> AnyView {
     app.view.with(|v| {
         let rows: Vec<&Arc<Row>> = (v.iter().flat_map(|v| &v.rows))
-            .filter(|r| section(r) == s)
+            .filter(|r| r.status == s)
             .collect();
         let all: Vec<_> = (held(s, &rows).into_iter())
-            .map(|(i, t, n)| {
+            .map(|(i, class, t, n)| {
                 view! {
                     <div class="ln">
-                        <span class="gutter">{ic(i, &t)}</span>
+                        <span class=format!("gutter {class}")>{ic(i, &t)}</span>
                         <span class="num">{n}</span>
                         <span>{t}</span>
                     </div>
@@ -95,7 +95,7 @@ fn folded(app: App, s: Section) -> AnyView {
     })
 }
 
-fn facts(app: App, r: &Row) -> impl IntoView + use<> {
+fn fields(app: App, r: &Row) -> impl IntoView + use<> {
     let fact = |act: Act, icon: Icon, text: String| {
         let run = move |_| app.run(act, keys::of(act).keys[0]);
         view! {
@@ -104,7 +104,7 @@ fn facts(app: App, r: &Row) -> impl IntoView + use<> {
     };
     let phase = r
         .phase
-        .map(|p| fact(Act::Status, icons::phase(p), p.name().into()));
+        .map(|p| view! { <span class=format!("phase {}", class_of_phase(p))>{fact(Act::Status, icons::phase(p), p.name().into())}</span> });
     let priority = (r.priority).map(|p| fact(Act::Priority, icons::priority(p), p.name().into()));
     let who = (r.key.is_some()).then(|| {
         let who = r.assignee.as_ref().map_or("Unassigned", |p| &p.name);
@@ -183,46 +183,42 @@ fn facts(app: App, r: &Row) -> impl IntoView + use<> {
     }
 }
 
-// ---- moves ----
+// ---- facts ----
 
-fn moves_list(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
-    let all: Vec<_> = (r.next.iter())
-        .filter(|n| !matches!(n.verb, Verb::Working | Verb::Queued | Verb::Closed))
-        .map(|n| {
-            let words = moves::of(r, n).words;
-            let since = n.since.clone();
-            let age = move || {
-                since.as_deref().map(|s| time::ago(app.now.get(), s)).unwrap_or_default()
-            };
+/// What the PRs below and the fields above don't say, each with the key that opens or settles it.
+fn told(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
+    let all: Vec<_> = (r.facts.iter())
+        .filter(|f| !f.is.of_pr() && f.is != Is::Waiting)
+        .map(|f| {
+            let words = facts::words(r, f);
+            let act = facts::key(f.is);
             let inner = view! {
-                <span class=cell(n)>{ic(icons::verb(n.verb), format!("{} turn", n.turn.words()))}</span>
-                <span class="verb">{n.verb.words()}</span>
-                <span class="on-what">{on_what(r, n)}</span>
-                <span class="age">{age}</span>
+                <span class=format!("gutter {}", weight(f.is))>{ic(icons::fact(f.is), f.is.words())}</span>
+                <span class="verb">{f.is.words()}</span>
+                <span class="on-what">{on_what(r, f)}</span>
+                {act.map(|a| view! { <kbd class="go">{keys::shown(keys::of(a).keys[0])}</kbd> })}
             };
-            if n.turn == Turn::You {
-                let (row, n) = (r.clone(), n.clone());
-                let stop = format!("move {}", n.verb.words());
-                let press = move |_| app.make(&row, &n);
-                view! {
-                    <button class="ln move" data-stop=stop tabindex="-1" title=words on:click=press>
-                        {inner}
-                    </button>
+            match act {
+                Some(act) => {
+                    let press = move |_| app.run(act, keys::of(act).keys[0]);
+                    view! {
+                        <button class="ln fact" data-stop=f.is.words() tabindex="-1" title=format!("{words}: {}", tip(act)) on:click=press>
+                            {inner}
+                        </button>
+                    }
+                    .into_any()
                 }
-                .into_any()
-            } else {
-                view! { <div class="ln move still" title=words>{inner}</div> }.into_any()
+                None => view! { <div class="ln fact" title=words>{inner}</div> }.into_any(),
             }
         })
         .collect();
-    // Disagreements brd can't settle, beyond those a move already names.
+    // Disagreements brd can't settle.
     let unsettled: Vec<_> = (r.drift.iter())
         .filter(|d| d.fix.is_none() && d.field == "ticket")
         .map(|d| {
-            let title = format!("{}: {} → {}", d.field, d.have, d.want);
             view! {
-                <div class="ln move still" title=title>
-                    <span class="turn">{ic(icons::CONFLICT, "docs and Jira disagree")}</span>
+                <div class="ln fact">
+                    <span class="gutter warn">{ic(icons::CONFLICT, "docs and Jira disagree")}</span>
                     <span class="verb">{d.field.clone()}</span>
                     <span class="on-what">
                         <span class="text">{format!("{} → {}", d.have, d.want)}</span>
@@ -232,31 +228,14 @@ fn moves_list(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
         })
         .collect();
     (!all.is_empty() || !unsettled.is_empty())
-        .then(|| view! { <div class="sec moves">{all} {unsettled}</div> })
+        .then(|| view! { <div class="sec told">{all} {unsettled}</div> })
 }
 
-/// The PRs, fields, doc or person a move is on. PRs by name: the list below has their titles.
-fn on_what(r: &Row, n: &Next) -> AnyView {
-    let mut repos: Vec<(&str, Vec<String>)> = vec![];
-    for p in r.prs.iter().filter(|p| p.next == Some(n.verb)) {
-        let number = format!("#{}", p.pr.number);
-        match repos.iter_mut().find(|(r, _)| *r == p.pr.repo) {
-            Some((_, all)) => all.push(number),
-            None => repos.push((&p.pr.repo, vec![number])),
-        }
-    }
-    if !repos.is_empty() {
-        return (repos.into_iter())
-            .map(|(repo, all)| {
-                view! { <span class="repo">{repo.to_string()}</span> <b>{all.join(" ")}</b> }
-            })
-            .collect::<Vec<_>>()
-            .into_any();
-    }
+fn on_what(r: &Row, f: &Fact) -> AnyView {
     let text =
         |t: String| view! { <span class="text" title=t.clone()>{t.clone()}</span> }.into_any();
-    match n.verb {
-        Verb::Sync => (r.drift.iter())
+    match f.is {
+        Is::Differs => (r.drift.iter())
             .filter(|d| d.fix.is_some())
             .map(|d| {
                 view! {
@@ -266,32 +245,20 @@ fn on_what(r: &Row, n: &Next) -> AnyView {
             })
             .collect::<Vec<_>>()
             .into_any(),
-        Verb::Retry => moves::failed(r)
+        Is::Refused => facts::failed(r)
             .map(|o| {
-                let to = match &o.write {
-                    Write::Description(_) | Write::Comment(_) => String::new(),
-                    w => w.text(),
-                };
                 let why = o.error.clone().unwrap_or_default();
                 view! {
-                    <span class="field">{o.write.field()}</span>
-                    <b>{to}</b>
+                    <b>{facts::asked(o)}</b>
                     <span class="bad text" title=why.clone()>{why.clone()}</span>
                 }
             })
             .collect::<Vec<_>>()
             .into_any(),
-        Verb::Answer if moves::open_ask(r).is_some() => text(
-            moves::open_ask(r)
-                .map(|a| a.question.clone())
-                .unwrap_or_default(),
-        ),
-        Verb::Check => Outcome::parse(n.target.as_deref().unwrap_or_default())
-            .map(Outcome::name)
-            .into_any(),
+        Is::Question => text(facts::open_ask(r).map_or(String::new(), |a| a.question.clone())),
         _ => {
-            let on = n.target.as_deref().unwrap_or_default();
-            text(match n.count {
+            let on = f.target.as_deref().unwrap_or_default();
+            text(match f.count {
                 0 | 1 => on.to_string(),
                 c => format!("{on} +{}", c - 1),
             })
@@ -339,7 +306,7 @@ fn prs(r: &Row) -> impl IntoView + use<> {
         let mut first = true;
         for stack in repo {
             for (i, p) in stack.iter().enumerate() {
-                all.push(pr(r, p, i > 0, i + 1 < stack.len(), first));
+                all.push(pr(p, i > 0, i + 1 < stack.len(), first));
                 first = false;
             }
         }
@@ -368,36 +335,39 @@ fn prs(r: &Row) -> impl IntoView + use<> {
 }
 
 /// `under` stands on the PR of the line above; `more` carries the one below.
-fn pr(r: &Row, p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView + use<> {
-    let tone = marks::tone(p, r);
+fn pr(p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView + use<> {
     let ground = match (under, more) {
         (true, true) => "M16.5 -6V24M16.5 19.5H33",
         (true, false) => "M16.5 -6V19.5H33",
         (false, true) => "M33 19.5H16.5V24",
         (false, false) => "M22 19.5H33",
     };
-    let bar = marks::bar(p, 24.0, 19.0, &SMALL, tone);
+    let bar = marks::bar(p, 24.0, 19.0, &SMALL);
     let rail = format!(r#"{bar}<path class="ground" d="{ground}"/>"#);
     let sign = |icon: Icon, title: String| ic(icon, title);
     let ci = match p.pr.ci {
         Ci::None => None,
         Ci::Pending => Some(("", icons::RUNNING, "CI running")),
-        Ci::Pass => Some(("", icons::PASS, "CI green")),
+        Ci::Pass => Some(("done", icons::PASS, "CI green")),
         Ci::Fail => Some(("bad", icons::FAIL, "CI failing")),
     };
     let ci = ci.map(|(class, i, t)| view! { <span class=class>{sign(i, t.into())}</span> });
     let review = match (p.pr.state, p.pr.review) {
-        (PrState::Draft, _) => Some((icons::FINISH, "draft".to_string())),
+        (PrState::Draft, _) => Some(("", icons::FINISH, "draft".to_string())),
         (_, Review::None) => None,
-        (_, Review::Required) if p.pr.requested.is_empty() => {
-            Some((icons::REVIEW, "needs a review, nobody asked".into()))
-        }
+        (_, Review::Required) if p.pr.requested.is_empty() => Some((
+            "review",
+            icons::REVIEW,
+            "needs a review, nobody asked".into(),
+        )),
         (_, Review::Required) => Some((
+            "review",
             icons::REVIEW,
             format!("asked: {}", p.pr.requested.join(", ")),
         )),
-        (_, Review::Changes) => Some((icons::CHANGES, "changes requested".into())),
+        (_, Review::Changes) => Some(("warn", icons::CHANGES, "changes requested".into())),
         (_, Review::Approved) => Some((
+            "done",
             icons::APPROVED,
             format!("approved by {}", p.pr.reviewers.join(", ")),
         )),
@@ -419,7 +389,7 @@ fn pr(r: &Row, p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView
     );
     view! {
         <a
-            class=format!("ln pr {}", tone.class())
+            class="ln pr"
             data-stop=p.pr.url.clone()
             href=p.pr.url.clone()
             target="_blank"
@@ -428,14 +398,14 @@ fn pr(r: &Row, p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView
             title=title
         >
             <svg class="marks rail" width="44" height="24" inner_html=rail></svg>
-            <span class="num" class:yours=tone == Tone::You>{p.pr.number}</span>
+            <span class="num">{p.pr.number}</span>
             <span class="pr-title">{p.pr.bare_title().to_string()}</span>
             {base}
             {first.then(|| view! { <span class="repo">{p.pr.repo.clone()}</span> })}
             {threads}
-            <span class="sign">{conflict}</span>
+            <span class="sign warn">{conflict}</span>
             <span class="sign">{ci}</span>
-            <span class="sign">{review.map(|(i, t)| sign(i, t))}</span>
+            {review.map(|(class, i, t)| view! { <span class=format!("sign {class}")>{sign(i, t)}</span> })}
         </a>
     }
 }

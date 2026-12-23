@@ -1,6 +1,6 @@
-# brd — whose turn is it
+# brd
 
-A keyboard-driven list of work whose state is **derived** from the places that already hold it:
+A keyboard-driven list of work whose state is **read** from the places that already hold it:
 track docs, Jira, GitHub and Sentry. brd stores only what none of them can: who is on an item right
 now, what an agent needs from you, what you have already seen, and work that has no ticket.
 
@@ -10,10 +10,11 @@ Single binary (Rust): CLI, HTTP server and embedded Leptos web UI over one SQLit
 
 - **No hand-kept status.** On the on-call board, 72 items took 109 column moves and 114 note edits.
   The notes restated linked state ("Recorded as PA-1059", "storefront#1127 awaits review"), an
-  outcome ("No action: self-healed"), or who is being waited on. The first is derived; the other two
+  outcome ("No action: self-healed"), or who is being waited on. The first is read; the other two
   are structured. There are no columns and no status note.
-- **The list answers one question: whose turn is it, and what is the move?** On the checkout data,
-  166 items reduce to about a dozen where the next move is yours.
+- **Descriptive, not prescriptive.** An item shows the status its ticket has and the facts about it. brd doesn't
+  say whose turn it is or what to do next: that judgement needs what only you know. An earlier version did, and
+  one key acted on it, so a stray press wrote to Jira.
 - **Not another thing to manage.** A synced board has no items of its own to keep up to date: they
   appear and close with their docs, tickets and PRs. What brd writes, it writes to the authority.
 - **Reads are automatic; writes are explicit.** Sync never changes Jira or a doc. Every write is a
@@ -40,28 +41,32 @@ synced board adopts that ticket.
 A source implements one trait (`fetch(&Config, &[Ref]) -> Vec<Remote>`), and every remote has a
 normalised shape in `brd-model`. Derivation reads only those shapes, never a source.
 
-## Turns
+## Status and facts
 
-`derive(item) -> [Next]` is a pure function in `brd-model`, shared by server, CLI and UI. Each `Next`
-is `{turn, verb, target, count, since}`; the first is the row's headline.
+`derive(item) -> {status, facts}` is a pure function in `brd-model`, shared by server, CLI and UI. The list groups by
+status, the last changed first.
 
-| turn | verb | when |
-|---|---|---|
-| you | `answer` | an agent's ask is open |
-| you | `retry` | a write to Jira failed |
-| you | `recurred` | a linked Sentry issue has fired since the item was closed |
-| you | `merge` | approved, CI not failing, no conflict, not stacked on an open PR |
-| you\* | `fix_ci`, `rebase`, `address`, `finish` | CI failing, conflict, changes requested or open threads, draft |
-| you\* | `close_out` | every PR is merged and the ticket is still open |
-| you\* | `fold` | the ticket is closed and its track doc still exists |
-| you | `sync` | the ticket disagrees with its doc or PRs in a way brd can fix |
-| you | `chase` | the date you were waiting until has passed |
-| you | `check` | closed by someone else and you haven't seen it |
-| you\* | `start`, `pick_up` | open with nothing in flight |
-| agents | `working` | claimed; every \* verb is also the agents' while a claim is live |
-| others | `review`, `stacked`, `wait`, `theirs` | awaiting review, behind another PR, waiting on someone, assigned to someone else |
-| queue | `queued`, `held` | backlog; designed and held behind its trigger |
-| closed | | done and seen |
+| status | when |
+|---|---|
+| in progress, in review, to do | the ticket's own status |
+| open | no ticket: a local item, a PR without a key, a doc in `feature/` |
+| idea | no ticket: a doc in `backlog/` or `design/`; folded |
+| closed | the ticket, the local item or the PR has ended; folded |
+
+A fact is `{is, target, count}`. All that hold are shown, none is ranked as the one that matters, and none moves an item
+to another group. `is:` filters by them.
+
+| fact | true when |
+|---|---|
+| `question` | an agent's ask is open |
+| `refused` | Jira refused a write |
+| `recurred` | a linked Sentry issue has fired since the item was closed or that was seen |
+| `ruling` | the doc in `feature/` leaves something to be ruled on |
+| `waiting`, `due` | it waits on someone; the date it waited until has come |
+| `differs` | the ticket disagrees with its doc or PRs in a way brd can write |
+| `doc_left` | closed, and its track doc still exists |
+| `merged` | every PR is merged and the item is open |
+| `ci_failing`, `conflict`, `changes`, `threads`, `approved`, `review_asked`, `in_review`, `draft`, `stacked` | so for at least one open PR |
 
 ## Local state
 
@@ -71,8 +76,8 @@ is `{turn, verb, target, count, since}`; the first is the row's headline.
 - **Ask.** `brd ask <ref> "question" -o A -o B --default A` puts a question with options in front of
   you. The default is what the agent proceeds on meanwhile. `brd wait <ask>` blocks until it is
   answered. A ruling a track's status block leaves open shows the same way.
-- **Seen.** `e` acknowledges an item; it stays quiet until something changes that you didn't do. A closed item
-  leaves the list once acknowledged, which replaces archiving.
+- **Seen.** `e` clears an item's mark, which comes back when something changes that you didn't do. A closed item
+  with nothing to tell leaves `brd ls` once seen, which replaces archiving.
 - **Waiting.** On whom, and optionally until when.
 - **Outcome.** Closing a local item names one: `fixed`, `recorded`, `answered`, `handed_off`,
   `no_action`, `wont_do`. `recorded` needs a Jira link and `handed_off` needs a name, so the
@@ -133,8 +138,8 @@ Sources are set only from the CLI, since an exec source is a command.
 
 | method | path | |
 |---|---|---|
-| GET | `/api/boards` | boards with a count per turn |
-| GET | `/api/boards/:slug` | `{board, rows: Row[], sync}`; `?all=1` adds closed and seen |
+| GET | `/api/boards` | boards with counts: open, ideas, questions, unread |
+| GET | `/api/boards/:slug` | `{board, rows: Row[], sync}`; `?all=1` adds what is closed and seen |
 | POST | `/api/boards/:slug/items` | `{title, brief?, links?}` |
 | POST | `/api/boards/:slug/sync` | fetch now |
 | GET | `/api/items/:id` | `Row` plus doc text, description, comments, activity |
@@ -151,7 +156,7 @@ A `<ref>` is an item id, a ticket key, `repo#n`, a doc's name, or `.` for the cu
 Board: `-b` > `$BRD_BOARD` > nearest `.brd` file > the only board.
 
 ```
-brd [ls] [filter…] [--all] [--json]      the list, your turn first
+brd [ls] [filter…] [--all] [--json]      the list, by status
 brd show|log|diff|open <ref>
 brd add <title> [--brief T] [-l url]     brd edit <ref> [--title T] [--brief T]
 brd link <ref> <url>                     brd unlink <link>
@@ -170,21 +175,20 @@ brd board new|ls|show|sources|rename     brd serve
 
 ## Web UI
 
-A list and panels; nothing floats. Rows are one line: turn, key, priority, title, PRs, who, age, and
-what the next move is on when the row doesn't say so already. Panels tile beside or under the list: the
-item the cursor is on, and a command line at the bottom where filtering, pickers, help and asks happen.
-Everything has a key and icons carry the meaning, with words on hover and in `?`.
+A list and panels; nothing floats. Rows are one line: status, key, priority, title, PRs, who, age, and the facts the PR
+marks don't show. Panels tile beside or under the list: the item the cursor is on, and a command line at the bottom,
+which says the row in words and where filtering, pickers, help and asks happen. Everything has a key and icons carry
+the meaning, with words on hover and in `?`.
 
-- **Yellow is your turn.** The turn cell is solid yellow when someone or something is held up by you and
-  a strip of it for housekeeping (`check`, `fold`, `sync`). Boards count the first in yellow and the rest
-  plainly. Blue is an agent's, red failed, and everything else is grey and told apart by shape. A small
-  square marks what changed since you looked.
-- **Keys act on what you saw.** Space, the digits and Enter on a choice are ignored, with a blink of the
-  turn cell, for 400 ms after what they act on changed by itself, and the second press of a double press
-  is ignored too. Held keys only move and scroll. A reply belongs to its question: if that was answered
-  meanwhile, nothing is sent and the text stays. A row that the filter hides can't be acted on.
-- **The cursor follows the work.** When none of a row's moves is yours any more it goes to your next item
-  below, then to your first; `.` goes there from anywhere. When a board has nothing left for you, the line
-  offers the next one that has.
+- **One set of colours for tickets and PRs.** Grey not started, blue in progress, violet in review, green through,
+  amber unsettled (a question, a conflict, changes requested, a disagreement), red failed, teal an agent. Each state
+  has its own shape too. A small blue square marks what changed since you looked.
+- **No key writes to Jira by itself.** Space only shows the item or puts it away. A field has its own key, whose choices only
+  highlight; the line then says `To do → In progress` and Enter writes it. `=` and `R` show what they would write first.
+- **Keys act on what you saw.** The digits and Enter on a choice are ignored, with a blink, for 400 ms after what they act on
+  changed by itself, and the second press of a double press is ignored too. Held keys only move and scroll. A reply
+  belongs to its question: if that was answered meanwhile, nothing is sent and the text stays. A row that the
+  filter hides can't be acted on.
+- **The cursor stays on its item**, also when that moves to another group. `.` goes to the next one that changed.
 - **What can't be undone is shown first.** A new ticket and a description are previewed before they are
   written; the line says when `z` takes the last change back.

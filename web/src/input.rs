@@ -17,7 +17,7 @@ pub fn listen(app: App) {
         }
         let handled = match app.mode.get_untracked() {
             Some(m) => prompt(app, &m, &e),
-            None => !e.ctrl_key() && press(app, &name(&e), e.repeat()),
+            None => !e.ctrl_key() && press(app, &e.key(), e.repeat()),
         };
         if handled {
             e.prevent_default();
@@ -40,14 +40,6 @@ pub fn listen(app: App) {
             }
         }
     });
-}
-
-/// A key as the registry names it. Shift shows in the letters; Space has to be told.
-fn name(e: &ev::KeyboardEvent) -> String {
-    match e.key() {
-        key if key == " " && e.shift_key() => keys::SHIFT_SPACE.into(),
-        key => key,
-    }
 }
 
 /// `held` keys repeat; only moving and scrolling do.
@@ -75,13 +67,12 @@ fn press(app: App, key: &str, held: bool) -> bool {
     match k.act {
         Act::Down if pane != Pane::List => dom::step_in(pane, 1),
         Act::Up if pane != Pane::List => dom::step_in(pane, -1),
-        Act::Open | Act::Move if pane != Pane::List && dom::on_stop() => {
+        Act::Open if pane != Pane::List && dom::on_stop() => {
             if app.ready() {
                 dom::press_stop();
             }
         }
-        Act::Move | Act::MoveSeen | Act::Choose if !app.applies_now(k.act) => app.run(k.act, key),
-        Act::Move | Act::MoveSeen | Act::Choose if !app.ready() => {}
+        Act::Choose if app.applies_now(k.act) && !app.ready() => {}
         _ => app.run(k.act, key),
     }
     true
@@ -119,7 +110,11 @@ fn prompt(app: App, m: &Mode, e: &ev::KeyboardEvent) -> bool {
     let digit = key.chars().all(|c| c.is_ascii_digit());
     if !typed || (digit && matches!(m, Mode::Assign(_))) {
         if let Some(c) = (untrack(|| app.choices()).into_iter()).find(|c| c.key == key) {
-            if !e.repeat() && app.ready_to_choose() {
+            if e.repeat() {
+            } else if m.writes() {
+                // It goes to Jira: the key points, and Enter writes what the line then says.
+                app.point(c.pick);
+            } else if app.ready_to_choose() {
                 app.choose(c.pick);
             }
             return true;

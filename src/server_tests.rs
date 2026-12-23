@@ -50,7 +50,7 @@ async fn a_local_item_from_new_to_closed() {
         json!({"title": "Fix it", "links": ["https://acme.atlassian.net/browse/NEG-9"]}),
     )
     .await;
-    assert_eq!(item["next"][0]["verb"], "pick_up");
+    assert_eq!(item["status"], "open");
     let at = format!("/api/items/{}", item["id"]);
     post(
         format!("{at}/seen"),
@@ -72,17 +72,17 @@ async fn a_local_item_from_new_to_closed() {
     let patch = async |body: Value| call(&app, "PATCH", &at, Some(body)).await;
     let (st, held) = patch(json!({"waiting": {"on": "Ana"}})).await;
     assert_eq!(
-        (st, &held["next"][0]["verb"]),
-        (StatusCode::OK, &json!("wait"))
+        (st, &held["facts"][0]["is"]),
+        (StatusCode::OK, &json!("waiting"))
     );
     let (_, free) = patch(json!({"waiting": null})).await;
-    assert_eq!(free["next"][0]["verb"], "pick_up");
+    assert_eq!(free["facts"], json!([]));
     let (st, _) = patch(json!({"base_rev": 1, "title": "stale"})).await;
     assert_eq!(st, StatusCode::CONFLICT);
     let (st, _) = patch(json!({"status": "done"})).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (_, closed) = patch(json!({"closed": {"outcome": "recorded"}})).await;
-    assert_eq!(closed["next"][0]["verb"], "closed");
+    assert_eq!(closed["status"], "closed");
 
     let (_, v) = call(&app, "GET", "/api/boards/ops", None).await;
     assert_eq!(v["rows"], json!([]));
@@ -101,12 +101,16 @@ async fn acknowledging_can_be_undone() {
             title: "x".into(),
             ..Default::default()
         };
-        s.create_item("ops", new).unwrap().id
+        let id = s.create_item("ops", new).unwrap().id;
+        s.actor = "claude".into();
+        s.add_occurrence(id, Occurrence::default()).unwrap();
+        s.actor = "web".into();
+        id
     };
     let at = format!("/api/items/{id}");
     let (_, v) = call(&app, "POST", &format!("{at}/ack"), Some(json!({}))).await;
     assert_eq!(v["prior"], Value::Null);
-    assert!(store.lock().unwrap().row(id).unwrap().quiet);
+    assert!(!store.lock().unwrap().row(id).unwrap().unread);
     call(
         &app,
         "POST",
@@ -114,7 +118,7 @@ async fn acknowledging_can_be_undone() {
         Some(json!({"at": v["prior"]})),
     )
     .await;
-    assert!(!store.lock().unwrap().row(id).unwrap().quiet);
+    assert!(store.lock().unwrap().row(id).unwrap().unread);
 }
 
 #[tokio::test]

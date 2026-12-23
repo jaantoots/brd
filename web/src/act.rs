@@ -7,10 +7,10 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::app::{App, Beside, End, Pane, Place, Sent};
-use crate::groups::{self, Section, Sel};
+use crate::facts;
+use crate::groups::{self, Sel};
 use crate::keys::{self, Act, url_of};
 use crate::mode::{self, Choice, Known, Mode, Pick, Steps};
-use crate::moves::{self, Do};
 use crate::undo::{self, Back, Done};
 use crate::{api, dom};
 
@@ -29,21 +29,24 @@ impl App {
             Act::Bottom => self.go(groups::step(&lines(), sel, 9999)),
             Act::NextGroup => self.go(groups::jump(&lines(), sel, true)),
             Act::PrevGroup => self.go(groups::jump(&lines(), sel, false)),
-            Act::Yours => {
-                let yours = |id| untrack(|| self.row_of(id)).is_some_and(|r| moves::mine(&r));
-                match groups::next_yours(&lines(), &lines(), sel, yours) {
-                    None => self.say("nothing else here is yours"),
-                    to => self.go(to),
+            Act::Look => match (sel, self.opened()) {
+                (Some(Sel::Fold(s)), _) => self.fold(s),
+                (_, None) => self.open(self.at_now()),
+                (_, Some(_)) => {
+                    self.beside.set(None);
+                    self.focus(Pane::List);
+                    self.open(None);
                 }
-            }
+            },
+            Act::Unread => self.next_unread(),
             Act::ScrollDown => dom::scroll_panel(self.pane.get_untracked(), 1.0),
             Act::ScrollUp => dom::scroll_panel(self.pane.get_untracked(), -1.0),
             Act::Open => self.enter(),
             Act::Back => self.back(),
             Act::Pane => self.next_pane(),
             Act::Side => self.side(),
-            Act::Queue => self.fold(Section::Queue),
-            Act::Aside => self.fold(Section::Aside),
+            Act::Ideas => self.fold(Status::Idea),
+            Act::Closed => self.fold(Status::Closed),
             Act::Epics => self.layout.update(|l| l.by_epic = !l.by_epic),
             Act::Keys => self.map.update(|m| *m = !*m),
             Act::Go => self.going.set(true),
@@ -58,7 +61,7 @@ impl App {
             Act::Command => self.ask(Mode::Command),
             Act::Boards => {
                 self.ask(Mode::Board);
-                // `b` then Enter goes to where something waits, else to the next one.
+                // `b` then Enter goes to where something is asked or new, else to the next one.
                 match untrack(|| self.next_board()) {
                     Some(b) => self.warm(|c| c.pick == Pick::Board(b.board.slug.clone())),
                     None => self.step_choice(1),
@@ -78,25 +81,16 @@ impl App {
     fn run_on(self, act: Act, key: &str, r: &Row) {
         let id = r.id;
         match act {
-            Act::Move | Act::MoveSeen => {
-                let Some(n) = moves::yours(r) else { return };
-                let link = matches!(moves::of(r, n).act, Do::Url(_) | Do::Doc);
-                self.make(r, n);
-                // Any other move changes the row itself, or asks something first.
-                if act == Act::MoveSeen && link {
-                    self.ack(r);
-                }
-            }
             Act::Choose => {
                 let i: usize = key.parse().unwrap_or(0);
-                if let Some(a) = moves::open_ask(r)
+                if let Some(a) = facts::open_ask(r)
                     && let Some(option) = a.options.get(i.wrapping_sub(1))
                 {
                     self.answer(id, a.id, option.clone());
                 }
             }
             Act::Reply => {
-                if let Some(a) = moves::open_ask(r) {
+                if let Some(a) = facts::open_ask(r) {
                     self.ask(Mode::Reply(id, a.id));
                 }
             }
@@ -114,22 +108,17 @@ impl App {
             Act::Comment => self.ask(Mode::Comment(id)),
             Act::Hold => self.hold(r),
             Act::Close => self.ask(Mode::Outcome(id)),
-            Act::Ack => self.ack(r),
+            Act::Ack => self.write(id, "seen".into(), async move {
+                Ok(Back::Mark(api::ack(id).await?))
+            }),
             Act::Diff => self.diff(id),
             Act::Ticket => self.ask(Mode::Ticket(id)),
             Act::Release => self.write(id, "claim released".into(), async move {
                 api::release(id).await?;
                 Ok(Back::No("the agent must claim it again itself"))
             }),
-            Act::Drop => {
-                let ops: Vec<i64> = moves::failed(r).map(|o| o.id).collect();
-                self.write(id, "refused write dropped".into(), async move {
-                    for op in ops {
-                        api::op(op, "drop").await?;
-                    }
-                    Ok(Back::No("a dropped write must be made again"))
-                });
-            }
+            Act::Retry => self.ask(Mode::Retry(id)),
+            Act::Drop => self.drop_refused(r),
             Act::CopyKey => self.copy(r.name()),
             Act::CopyUrl => self.copy(url_of(r).unwrap_or_default().into()),
             Act::Browse => dom::open_url(url_of(r).unwrap_or_default()),
@@ -148,32 +137,34 @@ impl App {
         }
     }
 
-    // ---- moves ----
-
-    /// Make a move that is yours.
-    pub fn make(self, r: &Row, n: &Next) {
-        let id = r.id;
-        match moves::of(r, n).act {
-            Do::Answer(ask, text) => self.answer(id, ask, text),
-            Do::Reply(ask) => self.ask(Mode::Reply(id, ask)),
-            Do::Retry(ops) => self.retry(r, ops),
-            Do::Url(url) => dom::open_url(&url),
-            Do::Doc => self.open_doc(id),
-            Do::Done => {
-                self.ask(Mode::Status(id));
-                self.warm(|c| c.pick == Pick::Status(Phase::Done));
-            }
-            Do::Close => {
-                self.ask(Mode::Outcome(id));
-                self.warm(|c| c.pick == Pick::Outcome(Outcome::Fixed));
-            }
-            Do::Ack => self.ack(r),
-            Do::Chase => self.hold(r),
-            Do::Push => self.push(id, PushRequest::default()),
-            Do::Diff => self.show_diff(id),
-            Do::Show => self.open(Some(id)),
-            Do::Nothing => {}
+    /// The next item with news, in a folded group if need be.
+    fn next_unread(self) {
+        let unread = |id| untrack(|| self.row_of(id)).is_some_and(|r| r.unread);
+        let lines = self.lines.get_untracked();
+        if let Some(to) = groups::next_that(&lines, self.sel.get_untracked(), unread) {
+            return self.go(Some(to));
         }
+        let hidden = (self.view).with_untracked(|v| {
+            let rows = &v.as_ref()?.rows;
+            let folded = |r: &&std::sync::Arc<Row>| {
+                r.unread && !lines.iter().any(|l| l.sel() == Some(Sel::Item(r.id)))
+            };
+            rows.iter().find(folded).map(|r| r.id)
+        });
+        match hidden {
+            Some(id) => self.show(id),
+            None => self.say("nothing else here has changed"),
+        }
+    }
+
+    fn drop_refused(self, r: &Row) {
+        let ops: Vec<i64> = facts::failed(r).map(|o| o.id).collect();
+        self.write(r.id, "refused write dropped".into(), async move {
+            for op in ops {
+                api::op(op, "drop").await?;
+            }
+            Ok(Back::No("a dropped write must be made again"))
+        });
     }
 
     fn open_doc(self, id: i64) {
@@ -199,19 +190,14 @@ impl App {
         });
     }
 
-    fn ack(self, r: &Row) {
-        if let Some(why) = moves::loud(r) {
-            return self.say(format!("{} {why}", r.name()));
-        }
-        let id = r.id;
-        self.write(id, "seen".into(), async move {
-            Ok(Back::Mark(api::ack(id).await?))
-        });
-    }
-
     /// Whether it worked shows only once Jira has answered.
-    fn retry(self, r: &Row, ops: Vec<i64>) {
+    fn retry(self, r: &Row) {
         let id = r.id;
+        // Trying a description again could overwrite what was written there since.
+        if facts::failed(r).any(|o| matches!(o.write, Write::Description(_))) {
+            return self.show_diff(id);
+        }
+        let ops: Vec<i64> = facts::failed(r).map(|o| o.id).collect();
         let written = |op: i64| {
             let what = (r.ops.iter()).find(|o| o.id == op).map(|o| o.write.field());
             End::Retried(Box::new(Done {
@@ -221,7 +207,6 @@ impl App {
             }))
         };
         let all: Vec<(i64, End)> = ops.iter().map(|op| (*op, written(*op))).collect();
-        self.leave_after(id, true);
         self.tell(Some(id), format!("{} trying again", r.name()), false, false);
         spawn_local(async move {
             for (op, end) in all {
@@ -230,7 +215,6 @@ impl App {
                     Err(e) => self.refused(id, e.to_string()),
                 }
             }
-            self.acted(id, true);
             self.refresh();
         });
     }
@@ -284,7 +268,7 @@ impl App {
         let Some(d) = untrack(|| self.detail(id)) else {
             return;
         };
-        let fields = moves::fields(&d.row).count() > 0;
+        let fields = facts::fields(&d.row).count() > 0;
         if !self.ready_to_write() {
             return;
         }
@@ -327,9 +311,6 @@ impl App {
         f: impl Future<Output = api::Result<Back>> + 'static,
     ) {
         let row = untrack(|| self.row_of(id));
-        if row.as_ref().is_some_and(|r| moves::mine(r)) {
-            self.leave_after(id, false);
-        }
         let words = match row {
             Some(r) => format!("{} {words}", r.name()),
             None => words,
@@ -343,7 +324,6 @@ impl App {
                 }
             }
             let done = matches!(&got, Ok(b) if !matches!(b, Back::Ops(ops) if ops.is_empty()));
-            self.acted(id, done);
             match got {
                 Ok(_) if !done => self.say(format!("{words}: already so")),
                 Ok(back) => {
@@ -431,11 +411,11 @@ impl App {
         }
     }
 
-    pub fn fold(self, s: Section) {
+    pub fn fold(self, s: Status) {
         self.layout.update(|l| {
             let open = match s {
-                Section::Queue => &mut l.queue,
-                _ => &mut l.aside,
+                Status::Idea => &mut l.ideas,
+                _ => &mut l.closed,
             };
             *open = !*open;
         });
@@ -505,7 +485,7 @@ impl App {
     fn side(self) {
         let Some(id) = self.at_now() else { return };
         let differs = untrack(|| self.detail(id)).is_some_and(|d| {
-            moves::fields(&d.row).count() > 0 || d.projection.as_ref().is_some_and(changes)
+            facts::fields(&d.row).count() > 0 || d.projection.as_ref().is_some_and(changes)
         });
         self.open(Some(id));
         self.armed.set(false);
@@ -542,6 +522,12 @@ impl App {
     fn warm(self, f: impl Fn(&Choice) -> bool) {
         let fits = untrack(|| self.choices()).into_iter().find(f);
         self.hot.set(fits.map(|c| c.pick));
+        self.chose();
+    }
+
+    /// Highlight a choice without taking it.
+    pub fn point(self, pick: Pick) {
+        self.hot.set(Some(pick));
         self.chose();
     }
 
@@ -712,6 +698,16 @@ impl App {
                     self.wait(id, Some(Waiting { on, until }));
                 }
             }
+            Pick::Again => {
+                if let Some(r) = row {
+                    self.retry(&r);
+                }
+            }
+            Pick::Drop => {
+                if let Some(r) = row {
+                    self.drop_refused(&r);
+                }
+            }
             Pick::Pr(url) => dom::open_url(&url),
             Pick::Board(slug) => self.navigate(&Place { slug, item: None }, false),
             Pick::Run(act) => self.run(act, keys::of(act).keys[0]),
@@ -794,7 +790,7 @@ impl App {
             }),
             Mode::Reply(id, ask) => {
                 let row = untrack(|| self.row_of(id));
-                match moves::to_answer(row.as_deref(), ask) {
+                match facts::to_answer(row.as_deref(), ask) {
                     Ok(_) if too_long(ENTRY_MAX) => limit(ENTRY_MAX),
                     Ok(_) => self.send(id, format!("answered “{typed}”"), async move {
                         api::answer(ask, &typed).await?;

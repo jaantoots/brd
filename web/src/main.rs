@@ -4,6 +4,7 @@ mod act;
 mod api;
 mod app;
 mod dom;
+mod facts;
 mod groups;
 mod icons;
 mod input;
@@ -14,7 +15,6 @@ mod list;
 mod marks;
 mod md;
 mod mode;
-mod moves;
 mod news;
 mod settle;
 mod side;
@@ -59,7 +59,7 @@ fn Page() -> impl IntoView {
         let here = app.place.with(|p| p.slug.clone());
         let title = app.boards.with(|all| {
             let b = all.iter().find(|b| b.board.slug == here)?;
-            Some(match b.pressing {
+            Some(match b.questions {
                 0 => b.board.name.clone(),
                 n => format!("{n} · {}", b.board.name),
             })

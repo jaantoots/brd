@@ -7,9 +7,9 @@ use leptos::prelude::*;
 use crate::app::{App, Place, use_app};
 use crate::icons::{self, ic};
 use crate::keys::{self, Act, BOARD, tip};
-use crate::list::{cell, ring};
+use crate::list::{change, ring};
 use crate::mode::{Mode, Pick};
-use crate::{marks, moves, time};
+use crate::{facts, marks, time};
 
 #[component]
 pub fn Foot() -> impl IntoView {
@@ -19,7 +19,7 @@ pub fn Foot() -> impl IntoView {
         let (r, ask) = match app.mode.get() {
             None => {
                 let r = app.row()?;
-                let ask = moves::open_ask(&r)?.clone();
+                let ask = facts::open_ask(&r)?.clone();
                 (r, ask)
             }
             Some(Mode::Reply(id, ask)) => {
@@ -49,7 +49,7 @@ pub fn Foot() -> impl IntoView {
     }
 }
 
-/// An agent's question with its options by number, the default under Space.
+/// An agent's question with its options by number.
 fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + use<> {
     let ask = a.id;
     let at = a.at.clone();
@@ -60,7 +60,7 @@ fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + us
             let text = o.clone();
             let answer = move |_| app.answer(id, ask, text.clone());
             let title = if default {
-                format!("{}, or space: what the agent goes on with", i + 1)
+                format!("{}: what the agent goes on with meanwhile", i + 1)
             } else {
                 format!("answer with {}", i + 1)
             };
@@ -68,7 +68,7 @@ fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + us
                 <button class="option" class:default=default disabled=over tabindex="-1" title=title on:click=answer>
                     <kbd>{i + 1}</kbd>
                     <span>{o.clone()}</span>
-                    {default.then(|| ic(icons::SPACE, "space"))}
+                    {default.then(|| view! { <span class="meanwhile">"default"</span> })}
                 </button>
             }
         })
@@ -80,7 +80,7 @@ fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + us
         .map(|t| view! { <b>{format!("answered “{t}”")}</b> });
     view! {
         <div class="ask">
-            <span class="turn mine">{ic(icons::ANSWER, "a question for you")}</span>
+            <span class="turn warn">{ic(icons::ANSWER, "a question for you")}</span>
             <div>
                 <p>
                     <span>{a.question.clone()}</span>
@@ -101,59 +101,20 @@ fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + us
     }
 }
 
-/// What Space will do here, and what was done last.
+/// The row under the cursor in words, and what was done last.
 #[component]
 fn Says() -> impl IntoView {
     let app = use_app();
     let row = Memo::new(move |_| app.row());
     let next = move || {
-        let r = row.get();
-        let mine = r.as_ref().filter(|r| moves::mine(r));
-        let yours = mine.and_then(|r| r.next.iter().find(|n| n.turn == Turn::You));
-        let said = (r.as_ref())
-            .and_then(|r| Some(moves::of(r, yours.or(r.next.first())?)))
-            .map(|m| {
-                view! {
-                    <span class="words" class:idle=yours.is_none() title=m.words.clone()>
-                        {m.words.clone()}
-                    </span>
-                    {m.error.map(|e| view! { <span class="words bad" title=e.clone()>{e.clone()}</span> })}
-                }
-            });
-        let space = match (&r, yours) {
-            (Some(r), Some(n)) => {
-                let does = moves::of(r, n).words;
-                // The default answer is filled above, and one such mark is enough.
-                let default = moves::open_ask(r).is_some_and(|a| a.default.is_some());
-                let class = if default { "turn" } else { cell(n) };
-                view! {
-                    <button class=class tabindex="-1" title=format!("{does} (space)") aria-label=does on:click=move |_| app.run(Act::Move, " ")>
-                        {ic(icons::SPACE, "space")}
-                    </button>
-                }
-                .into_any()
-            }
-            _ => view! { <span class="turn"></span> }.into_any(),
-        };
+        let said = row.get().map(|r| {
+            let words = facts::summary(&r);
+            view! { <span class="words idle" title=words.clone()>{words.clone()}</span> }
+        });
         let none = app.no_match().then(|| {
             view! { <span class="words idle">"no match · esc clears"</span> }
         });
-        view! { {space} {said} {none} }
-    };
-    // Nothing left here: where something is.
-    let elsewhere = move || {
-        let b = app
-            .next_board()
-            .filter(|_| !app.some_yours() && !app.no_match())?;
-        let to = app.follow(Place {
-            slug: b.board.slug.clone(),
-            item: None,
-        });
-        Some(view! {
-            <a class="offer" href=format!("/b/{}", b.board.slug) tabindex="-1" title=tip(Act::Boards) on:click=to>
-                <kbd>"b"</kbd> {b.board.name.clone()} <span class="count some">{b.pressing}</span>
-            </a>
-        })
+        view! { <span class="turn"></span> {said} {none} }
     };
     let said = move || {
         app.said.get().map(|s| {
@@ -184,7 +145,7 @@ fn Says() -> impl IntoView {
     };
     move || match app.going.get() {
         true => going().into_any(),
-        false => view! { {next} {elsewhere} {said} }.into_any(),
+        false => view! { {next} {said} }.into_any(),
     }
 }
 
@@ -244,22 +205,16 @@ fn State() -> impl IntoView {
             .map(|b| {
                 let slug = b.board.slug.clone();
                 let title = format!(
-                    "{}: {} held up by you, {} more yours, {} with agents, {} with others, {} queued",
-                    b.board.name,
-                    b.pressing,
-                    b.you - b.pressing,
-                    b.agents,
-                    b.others,
-                    b.queue
+                    "{}: {} open, {} ideas, {} questions for you, {} changed since you looked",
+                    b.board.name, b.open, b.ideas, b.questions, b.unread
                 );
-                let rest = b.you - b.pressing;
                 let class = if slug == here { "board here" } else { "board" };
                 let place = Place { slug, item: None };
                 view! {
                     <a class=class href=place.path() tabindex="-1" title=title on:click=app.follow(place)>
                         <span class="name">{b.board.name.clone()}</span>
-                        {(b.pressing > 0).then(|| view! { <span class="count some">{b.pressing}</span> })}
-                        {(rest > 0).then(|| view! { <span class="count">{rest}</span> })}
+                        {(b.questions > 0).then(|| view! { <span class="count some">{b.questions}</span> })}
+                        {(b.unread > 0).then(|| view! { <span class="count"><span class="new"></span> {b.unread}</span> })}
                     </a>
                 }
             })
@@ -294,6 +249,12 @@ fn Prompt() -> impl IntoView {
             }
             Mode::Edit(_, _, s) if s.at() > 0 => s.others().next().cloned(),
             Mode::Went(_, o) => Some(o.name().into()),
+            Mode::Retry(_) => (row.as_ref()).map(|r| {
+                facts::failed(r)
+                    .map(facts::asked)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }),
             Mode::Ticket(_) => row.as_ref().map(|r| {
                 let project = app
                     .view
@@ -310,7 +271,7 @@ fn Prompt() -> impl IntoView {
         Some(view! {
             <span class="turn">{ic(m.icon(), m.asks())}</span>
             {on.map(|(k, t)| view! { <span class="key" class:away=away title=t>{k}</span> })}
-            {so_far.map(|t| view! { <span class="so-far" class:shown=matches!(m, Mode::Ticket(_)) title=t.clone()>{t.clone()}</span> })}
+            {so_far.map(|t| view! { <span class="so-far" class:shown=matches!(m, Mode::Ticket(_) | Mode::Retry(_)) title=t.clone()>{t.clone()}</span> })}
         })
     };
     let typed = Memo::new(move |_| mode.with(|m| m.as_ref().is_some_and(Mode::typed)));
@@ -366,7 +327,26 @@ fn Prompt() -> impl IntoView {
         let s = app.said.get().filter(|s| s.bad)?;
         Some(view! { <span class="said bad" title=s.words.clone()>{s.words.clone()}</span> })
     };
-    view! { {about} {field} {nothing} {left} {refused} }
+    // What Enter would write, once another value is highlighted.
+    let writes = move || {
+        let m = mode.get().filter(Mode::writes)?;
+        let all = app.choices();
+        let to = all.get(app.hot_of(&all)).filter(|c| !c.now)?;
+        let r = app.row_of(m.item()?)?;
+        let (field, from) = match m {
+            Mode::Status(_) => ("status", r.phase.map(Phase::name)),
+            Mode::Priority(_) => ("priority", r.priority.map(Priority::name)),
+            _ => ("assignee", r.assignee.as_ref().map(|p| p.name.as_str())),
+        };
+        let from = from.unwrap_or("none");
+        Some(view! {
+            <span class="writes">
+                {change(field, from, &to.text)} <span>{format!("{from} → {}", to.text)}</span>
+                <kbd>"⏎"</kbd> "writes it to Jira"
+            </span>
+        })
+    };
+    view! { {about} {field} {writes} {nothing} {left} {refused} }
 }
 
 /// What a prompt offers, by key.
@@ -428,7 +408,7 @@ fn Map() -> impl IntoView {
         let on = Memo::new(move |_| app.applies(k.applies));
         let digits = k.act == Act::Choose;
         let shown = if digits { "1–9" } else { keys::shown(key) };
-        let hot = move || on.get() && matches!(k.act, Act::Move | Act::Choose);
+        let hot = move || on.get() && k.act == Act::Choose;
         Some(view! {
             <button
                 class="cap"

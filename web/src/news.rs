@@ -55,7 +55,7 @@ fn some(names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::moves::tests::row;
+    use crate::facts::tests::row;
 
     #[test]
     fn says_what_changed() {

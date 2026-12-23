@@ -12,7 +12,7 @@ use crate::icons::{self, ic};
 use crate::keys::{Act, tip};
 use crate::list::change;
 use crate::words::{self, Side as In};
-use crate::{moves, time};
+use crate::{facts, time};
 
 #[component]
 pub fn Side() -> impl IntoView {
@@ -43,7 +43,7 @@ pub fn Side() -> impl IntoView {
 
 fn diff(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
     let id = d.row.id;
-    let fields: Vec<_> = moves::fields(&d.row)
+    let fields: Vec<_> = facts::fields(&d.row)
         .map(|f| {
             view! {
                 <div class="ln">
@@ -77,7 +77,7 @@ fn diff(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
     } else {
         let write = move |_| app.diff(id);
         view! {
-            <button class="turn mine" tabindex="-1" title=tip(Act::Diff) on:click=write>
+            <button class="turn press" tabindex="-1" title=tip(Act::Diff) on:click=write>
                 <kbd>"="</kbd>
             </button>
         }

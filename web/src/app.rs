@@ -12,10 +12,10 @@ use leptos::task::spawn_local;
 use leptos_router::NavigateOptions;
 use leptos_router::hooks::{use_location, use_navigate};
 
-use crate::groups::{self, Filters, Layout, Line, Section, Sel, section};
+use crate::facts::{self, Target};
+use crate::groups::{self, Filters, Layout, Line, Sel};
 use crate::keys::{self, Act, Ctx};
 use crate::mode::{Mode, Pick, Steps};
-use crate::moves::{self, Target};
 use crate::settle::{Ready, Shown};
 use crate::undo::Done;
 use crate::{api, dom, news};
@@ -63,19 +63,8 @@ struct About {
     item: Option<i64>,
     /// The first read that shows what the message tells of.
     from: u64,
-    /// Its moves by then.
-    then: Option<Vec<Next>>,
-}
-
-/// An item you acted on: the cursor leaves it when none of its moves is yours any more.
-struct Leaving {
-    item: i64,
-    /// The list when you acted: the next item is the one below where this one was.
-    lines: Vec<Line>,
-    /// The first read that will show the result, once the write is in.
-    from: Option<u64>,
-    /// Not before Jira has answered.
-    settled: bool,
+    /// What it said by then.
+    then: Option<String>,
 }
 
 /// An item to put the cursor on once it is read.
@@ -173,7 +162,7 @@ pub struct App {
     pub said: RwSignal<Option<Said>>,
     pub done: RwSignal<Vec<Done>>,
 
-    /// What Space and the digits act on, as last seen.
+    /// What the digits act on, as last seen.
     row_shown: StoredValue<Shown<Target>>,
     /// What a prompt offers, as last seen.
     choices_shown: StoredValue<Shown<Offered>>,
@@ -196,7 +185,6 @@ pub struct App {
     /// An item to show even if its group is folded.
     wanted: StoredValue<Option<i64>>,
     expected: StoredValue<Option<Expected>>,
-    leaving: StoredValue<Option<Leaving>>,
     about: StoredValue<Option<About>>,
     round: StoredValue<u64>,
     busy: StoredValue<bool>,
@@ -263,7 +251,6 @@ impl App {
             before_filter: StoredValue::new(None),
             wanted: StoredValue::new(None),
             expected: StoredValue::new(None),
-            leaving: StoredValue::new(None),
             about: StoredValue::new(None),
             round: StoredValue::new(0),
             busy: StoredValue::new(false),
@@ -274,7 +261,7 @@ impl App {
         app.follow_url();
         app.keep_cursor();
         app.read_detail_of_cursor();
-        Effect::new(move || app.see_row(moves::target(app.row().as_deref()), false));
+        Effect::new(move || app.see_row(facts::target(app.row().as_deref()), false));
         Effect::new(move || app.see_choices(app.choices_as_seen(), false));
         Effect::new(move || {
             let on = app.beside.get() == Some(Beside::Diff);
@@ -393,9 +380,9 @@ impl App {
             // In a folded group. Unfolding it runs this again, with the line there.
             Some(r) if self.wanted.get_value() == Some(id) => {
                 self.set_filter(String::new());
-                self.layout.update(|l| match section(&r) {
-                    Section::Aside => l.aside = true,
-                    _ => l.queue = true,
+                self.layout.update(|l| match r.status {
+                    Status::Idea => l.ideas = true,
+                    _ => l.closed = true,
                 });
             }
             Some(_) => self.place(groups::after(before, lines, gone)),
@@ -515,7 +502,6 @@ impl App {
         self.outcomes(&new, round);
         self.stale(&new, round);
         self.tell_news(&new, round);
-        self.leave_done(&new, round);
         let due = |e: &Expected| round >= e.from && new.row(e.item).is_some();
         if self.expected.with_value(|e| e.as_ref().is_some_and(due))
             && let Some(e) = self.expected.try_update_value(Option::take).flatten()
@@ -532,46 +518,20 @@ impl App {
         }
     }
 
-    /// The item just acted on keeps the cursor while any of its moves are still yours, and while
-    /// a retried write is on its way.
-    fn leave_done(self, new: &Loaded, round: u64) {
-        let Some(l) = self.leaving.try_update_value(Option::take).flatten() else {
-            return;
-        };
-        let row = new.row(l.item);
-        let busy = l.settled && row.is_some_and(|r| moves::sending(r).next().is_some());
-        let over = !busy && row.is_none_or(|r| !moves::mine(r));
-        if !over {
-            if busy || l.from.is_none_or(|from| round < from) {
-                self.leaving.set_value(Some(l));
-            }
-            return;
-        }
-        let at = Some(Sel::Item(l.item));
-        if self.sel.get_untracked() == at {
-            let yours = |id| new.row(id).is_some_and(|r| moves::mine(r));
-            let now = self.lines.get_untracked();
-            let to = groups::next_yours(&l.lines, &now, at, yours);
-            if to.is_some() {
-                self.place(to);
-            }
-        }
-    }
-
     /// How writes on their way to Jira ended.
     fn outcomes(self, new: &Loaded, round: u64) {
         let mut ended = vec![];
         self.sent.update_value(|all| {
             let (due, wait) = (all.drain(..)).partition(|s| {
                 let row = new.row(s.item);
-                round >= s.from && !row.is_some_and(|r| moves::sending(r).any(|o| o.id == s.op))
+                round >= s.from && !row.is_some_and(|r| facts::sending(r).any(|o| o.id == s.op))
             });
             (ended, *all) = (due, wait);
         });
         for s in ended {
             let row = new.row(s.item);
             let name = row.map_or_else(|| format!("#{}", s.item), |r| r.name());
-            let failed = row.and_then(|r| moves::failed(r).find(|o| o.id == s.op));
+            let failed = row.and_then(|r| facts::failed(r).find(|o| o.id == s.op));
             if let Some(o) = failed {
                 let mut words = format!("{name} {} refused", o.write.field());
                 if matches!(s.end, End::Retried(_)) {
@@ -610,8 +570,8 @@ impl App {
         let over = self.about.try_update_value(|about| {
             let a = about.as_mut().filter(|a| round >= a.from)?;
             let row = a.item.and_then(|id| new.row(id));
-            let now = row.map_or(vec![], |r| r.next.clone());
-            // A write that Jira has yet to take may still change them.
+            let now = row.map_or(String::new(), |r| facts::summary(r));
+            // A write that Jira has yet to take may still change it.
             if self
                 .sent
                 .with_value(|all| all.iter().any(|s| Some(s.item) == a.item))
@@ -681,7 +641,7 @@ impl App {
         let ready = self.row_shown.with_value(|s| s.ready(now));
         match ready {
             Ready::Yes => self.row_shown.update_value(|s| s.acted(now)),
-            Ready::Unseen => dom::flash("#list .on .turn"),
+            Ready::Unseen => dom::flash(".ask > .turn"),
             Ready::Again => {}
         }
         ready == Ready::Yes
@@ -751,15 +711,13 @@ impl App {
 
     /// You put it there.
     pub fn go(self, to: Option<Sel>) {
-        self.leaving.set_value(None);
         self.place(to);
-        self.see_row(moves::target(self.row_now().as_deref()), true);
+        self.see_row(facts::target(self.row_now().as_deref()), true);
     }
 
     /// Show an item wherever it is.
-    fn show(self, id: i64) {
+    pub fn show(self, id: i64) {
         self.want(id);
-        self.leaving.set_value(None);
         self.place(Some(Sel::Item(id)));
         let lines = self.lines.get_untracked();
         self.settle(&lines, &lines);
@@ -775,32 +733,6 @@ impl App {
         let from = self.next_round();
         self.expected
             .set_value(Some(Expected { item, from, unfold }));
-    }
-
-    /// You are acting on this item: once that is over, on to the next.
-    /// `settled` waits for Jira's answer first.
-    pub fn leave_after(self, item: i64, settled: bool) {
-        if self.at_now() == Some(item) {
-            self.leaving.set_value(Some(Leaving {
-                item,
-                lines: self.lines.get_untracked(),
-                from: None,
-                settled,
-            }));
-        }
-    }
-
-    /// The act is in; the next read shows it. Refused, the cursor stays.
-    pub fn acted(self, item: i64, done: bool) {
-        let from = self.next_round();
-        self.leaving.update_value(|leaving| {
-            if let Some(l) = leaving.as_mut().filter(|l| l.item == item) {
-                l.from = Some(from);
-                if !done {
-                    *leaving = None;
-                }
-            }
-        });
     }
 
     pub fn open(self, id: Option<i64>) {
@@ -864,21 +796,15 @@ impl App {
         self.lines.with(Vec::is_empty) && !self.filter().trim().is_empty()
     }
 
-    /// The next board that has something held up by you. Tracks.
+    /// The next board with a question open, else with news. Tracks.
     pub fn next_board(self) -> Option<BoardSummary> {
         let here = self.place.with(|p| p.slug.clone());
         self.boards.with(|all| {
             let i = all.iter().position(|b| b.board.slug == here)?;
-            let mut others = all[i + 1..].iter().chain(&all[..i]);
-            others.find(|b| b.pressing > 0).cloned()
-        })
-    }
-
-    /// Whether anything on this board is yours. Tracks.
-    pub fn some_yours(self) -> bool {
-        (self.view).with(|v| {
-            v.as_ref()
-                .is_some_and(|v| v.rows.iter().any(|r| moves::mine(r)))
+            let others = || all[i + 1..].iter().chain(&all[..i]);
+            (others().find(|b| b.questions > 0))
+                .or_else(|| others().find(|b| b.unread > 0))
+                .cloned()
         })
     }
 
@@ -901,7 +827,7 @@ impl App {
         self.about.set_value(Some(About {
             item: self.at_now(),
             from: 0,
-            then: Some(row.map_or(vec![], |r| r.next.clone())),
+            then: Some(row.map_or(String::new(), |r| facts::summary(&r))),
         }));
         let undo = false;
         self.said.set(Some(Said { words, bad, undo }));

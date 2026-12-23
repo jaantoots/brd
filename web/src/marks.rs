@@ -1,6 +1,7 @@
 //! The row's drawings. A PR is a bar standing on its base branch: as tall as its review has got,
 //! broken when CI fails, leaning when it conflicts, with a dot above it for open threads. Bars on
-//! shared ground are one stack, landed ones lie below it. Hue says whose turn, and nothing else.
+//! shared ground are one stack, landed ones lie below it. Colours are those of ticket statuses:
+//! grey not started, violet in review, green through, amber unsettled, red failed.
 
 use std::fmt::Write as _;
 
@@ -23,37 +24,17 @@ pub fn esc(s: &str) -> String {
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Tone {
-    You,
-    Agents,
-    Review,
-    Stacked,
-    Past,
-}
-
-impl Tone {
-    pub fn class(self) -> &'static str {
-        match self {
-            Self::You => "you",
-            Self::Agents => "agents",
-            Self::Review => "review",
-            Self::Stacked => "stacked",
-            Self::Past => "past",
-        }
-    }
-}
-
-pub fn tone(p: &RowPr, r: &Row) -> Tone {
-    let Some(verb) = p.next else {
-        return Tone::Past;
-    };
-    match (r.next.iter().find(|n| n.verb == verb)).map(|n| n.turn) {
-        // A row set aside asks for nothing.
-        Some(Turn::You) if !r.quiet => Tone::You,
-        Some(Turn::Agents) => Tone::Agents,
-        _ if verb == Verb::Stacked => Tone::Stacked,
-        _ => Tone::Review,
+/// The class that colours a PR: what is amiss first, else how far it has got.
+pub fn tone(p: &RowPr) -> &'static str {
+    let is = |i| p.is.contains(&i);
+    match (p.pr.state, reach(p)) {
+        (PrState::Merged, _) => "done",
+        (s, _) if !s.live() => "past",
+        _ if is(Is::CiFailing) => "fail",
+        _ if is(Is::Conflict) || is(Is::Changes) => "warn",
+        (_, Reach::Draft) => "draft",
+        (_, Reach::Review) => "review",
+        (_, Reach::Approved) => "done",
     }
 }
 
@@ -68,14 +49,16 @@ pub enum Reach {
 pub fn reach(p: &RowPr) -> Reach {
     if p.pr.state == PrState::Draft {
         Reach::Draft
-    } else if p.pr.review == Review::Approved || p.next == Some(Verb::Merge) {
+    } else if p.pr.review == Review::Approved
+        || p.pr.review == Review::None && p.stacked_on.is_none()
+    {
         Reach::Approved
     } else {
         Reach::Review
     }
 }
 
-/// Repos, then stacks from the bottom up, the ones with your move first.
+/// Repos, then stacks from the bottom up, the largest first.
 pub fn stacks(r: &Row) -> Vec<Vec<Vec<&RowPr>>> {
     fn walk<'a>(p: &'a RowPr, live: &[&'a RowPr], out: &mut Vec<&'a RowPr>) {
         if out.iter().any(|q| q.pr.id() == p.pr.id()) {
@@ -102,14 +85,10 @@ pub fn stacks(r: &Row) -> Vec<Vec<Vec<&RowPr>>> {
             None => repos.push(vec![stack]),
         }
     }
-    let rank = |s: &Vec<&RowPr>| s.iter().map(|p| tone(p, r)).min();
     for repo in &mut repos {
-        repo.sort_by_key(|s| (rank(s), usize::MAX - s.len()));
+        repo.sort_by_key(|s| usize::MAX - s.len());
     }
-    repos.sort_by_key(|s| {
-        let n: usize = s.iter().map(Vec::len).sum();
-        (rank(&s[0]), usize::MAX - n)
-    });
+    repos.sort_by_key(|s| usize::MAX - s.iter().map(Vec::len).sum::<usize>());
     repos
 }
 
@@ -200,7 +179,7 @@ impl Dims {
 }
 
 /// One bar with its foot at `(x, ground)`.
-pub fn bar(p: &RowPr, x: f64, ground: f64, d: &Dims, tone: Tone) -> String {
+pub fn bar(p: &RowPr, x: f64, ground: f64, d: &Dims) -> String {
     let h = d.height(reach(p));
     let lean = if p.pr.conflict { d.lean } else { 0.0 };
     let mut s = String::new();
@@ -229,14 +208,13 @@ pub fn bar(p: &RowPr, x: f64, ground: f64, d: &Dims, tone: Tone) -> String {
     if p.pr.threads > 0 || p.pr.review == Review::Changes {
         let _ = write!(
             s,
-            r#"<circle cx="{:.1}" cy="{:.1}" r="{}"/>"#,
+            r#"<circle class="dot" cx="{:.1}" cy="{:.1}" r="{}"/>"#,
             x + d.w / 2.0 + lean * h,
             ground - h - d.dot * 1.7,
             d.dot
         );
     }
-    let class = if failing { "fail" } else { tone.class() };
-    format!(r#"<g class="m {class}">{s}</g>"#)
+    format!(r#"<g class="m {}">{s}</g>"#, tone(p))
 }
 
 fn title(p: &RowPr) -> String {
@@ -254,7 +232,7 @@ fn pip(p: &RowPr, x: f64, y: f64, z: f64) -> String {
     } else {
         format!(r#"<path class="struck" d="M{x} {}L{} {y}"/>"#, y + z, x + z)
     };
-    format!(r#"<g class="m past">{}{shape}</g>"#, title(p))
+    format!(r#"<g class="m {}">{}{shape}</g>"#, tone(p), title(p))
 }
 
 const STRIP_W: f64 = 126.0;
@@ -276,7 +254,7 @@ pub fn strip(r: &Row) -> Option<String> {
             x += if j > 0 { 4.0 } else { 0.0 };
             let from = x;
             for p in stack {
-                let b = bar(p, x, ground, &SMALL, tone(p, r));
+                let b = bar(p, x, ground, &SMALL);
                 s.push_str(&b.replacen('>', &format!(">{}", title(p)), 1));
                 x += pitch + if p.pr.conflict { 4.0 } else { 0.0 };
             }
@@ -331,7 +309,7 @@ pub fn legend() -> Vec<(String, &'static str)> {
             updated_at: String::new(),
         },
         stacked_on: None,
-        next: Some(Verb::Review),
+        is: vec![Is::InReview],
     };
     let with = |change: &dyn Fn(&mut RowPr)| {
         let mut p = plain(1);
@@ -340,15 +318,24 @@ pub fn legend() -> Vec<(String, &'static str)> {
     };
     let on_top = RowPr {
         stacked_on: Some(1),
-        next: Some(Verb::Stacked),
         ..plain(2)
     };
     let all = [
         ("in review", with(&|_| ())),
         ("approved", with(&|p| p.pr.review = Review::Approved)),
+        (
+            "changes requested",
+            with(&|p| (p.pr.review, p.is) = (Review::Changes, vec![Is::Changes])),
+        ),
         ("draft", with(&|p| p.pr.state = PrState::Draft)),
-        ("CI failing", with(&|p| p.pr.ci = Ci::Fail)),
-        ("conflict", with(&|p| p.pr.conflict = true)),
+        (
+            "CI failing",
+            with(&|p| (p.pr.ci, p.is) = (Ci::Fail, vec![Is::CiFailing])),
+        ),
+        (
+            "conflict",
+            with(&|p| (p.pr.conflict, p.is) = (true, vec![Is::Conflict])),
+        ),
         ("open threads", with(&|p| p.pr.threads = 1)),
         ("stacked", vec![plain(1), on_top]),
         ("merged", with(&|p| p.pr.state = PrState::Merged)),
@@ -359,12 +346,8 @@ pub fn legend() -> Vec<(String, &'static str)> {
             let mut s = String::new();
             for (i, p) in prs.iter().enumerate() {
                 let x = 2.0 + 8.0 * i as f64;
-                let tone = match p.next {
-                    Some(Verb::Stacked) => Tone::Stacked,
-                    _ => Tone::Review,
-                };
                 s.push_str(&if p.pr.state.live() {
-                    bar(p, x, ground, &SMALL, tone)
+                    bar(p, x, ground, &SMALL)
                 } else {
                     pip(p, x, ground + 2.0, 3.0)
                 });
@@ -480,9 +463,9 @@ fn draw_time(
     }
     for (t, kind, what) in events {
         let (class, y, h) = match kind {
-            Event::Fired => ("review", ground - tall, tall),
-            Event::Again => ("you", ground - tall * 1.25, tall * 1.25),
-            Event::Talk => ("stacked", ground + 2.0, low),
+            Event::Fired => ("fired", ground - tall, tall),
+            Event::Again => ("fail", ground - tall * 1.25, tall * 1.25),
+            Event::Talk => ("past", ground + 2.0, low),
         };
         let _ = write!(
             s,
@@ -540,9 +523,9 @@ pub fn time_chart(r: &Row, now: f64) -> Option<(f64, f64, String)> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::moves::tests::{next, row};
+    use crate::facts::tests::row;
 
-    pub fn pr(repo: &str, number: u64, on: Option<u64>, verb: Option<Verb>) -> RowPr {
+    pub fn pr(repo: &str, number: u64, on: Option<u64>) -> RowPr {
         RowPr {
             pr: Pr {
                 owner: "o".into(),
@@ -566,21 +549,20 @@ pub mod tests {
                 updated_at: String::new(),
             },
             stacked_on: on,
-            next: verb,
+            is: vec![],
         }
     }
 
     #[test]
-    fn stacks_read_bottom_up_with_yours_first() {
+    fn stacks_read_bottom_up_with_the_largest_first() {
         let mut r = row(1);
         r.prs = vec![
-            pr("a", 3, Some(2), Some(Verb::Stacked)),
-            pr("a", 1, None, Some(Verb::Review)),
-            pr("a", 2, Some(1), Some(Verb::Stacked)),
-            pr("b", 9, None, Some(Verb::Merge)),
-            pr("a", 5, None, Some(Verb::Review)),
+            pr("b", 9, None),
+            pr("a", 5, None),
+            pr("a", 3, Some(2)),
+            pr("a", 1, None),
+            pr("a", 2, Some(1)),
         ];
-        r.next = vec![next(Turn::You, Verb::Merge, "b#9")];
         let n: Vec<Vec<Vec<u64>>> = (stacks(&r).iter())
             .map(|g| {
                 g.iter()
@@ -588,27 +570,27 @@ pub mod tests {
                     .collect()
             })
             .collect();
-        assert_eq!(n, vec![vec![vec![9]], vec![vec![1, 2, 3], vec![5]]]);
+        assert_eq!(n, vec![vec![vec![1, 2, 3], vec![5]], vec![vec![9]]]);
     }
 
     #[test]
     fn a_ring_of_bases_ends() {
         let mut r = row(1);
-        r.prs = vec![pr("a", 1, None, None), pr("a", 2, Some(1), None)];
+        r.prs = vec![pr("a", 1, None), pr("a", 2, Some(1))];
         r.prs[0].stacked_on = None;
         assert_eq!(stacks(&r)[0][0].len(), 2);
     }
 
     #[test]
     fn a_bar_shows_each_state_by_shape() {
-        let plain = pr("a", 1, None, Some(Verb::Review));
+        let plain = pr("a", 1, None);
         let paths = |p: &RowPr| {
-            let s = bar(p, 0.0, 20.0, &SMALL, Tone::Review);
+            let s = bar(p, 0.0, 20.0, &SMALL);
             (s.matches("<path").count(), s.matches("<circle").count(), s)
         };
         assert_eq!((paths(&plain).0, paths(&plain).1), (1, 0));
         let mut p = plain.clone();
-        p.pr.ci = Ci::Fail;
+        (p.pr.ci, p.is) = (Ci::Fail, vec![Is::CiFailing]);
         let (n, _, s) = paths(&p);
         assert!(n == 2 && s.contains("fail"), "broken in two: {s}");
         // The two halves stay inside the height of an unbroken bar.
@@ -624,26 +606,30 @@ pub mod tests {
     }
 
     #[test]
-    fn a_row_set_aside_has_no_yellow() {
-        let mut r = row(1);
-        r.prs = vec![pr("a", 1, None, Some(Verb::Merge))];
-        r.next = vec![next(Turn::You, Verb::Merge, "a#1")];
-        assert!(strip(&r).unwrap().contains("m you"));
-        r.quiet = true;
-        assert!(!strip(&r).unwrap().contains("m you"));
+    fn what_is_amiss_colours_a_pr_before_how_far_it_is() {
+        let mut p = pr("a", 1, None);
+        assert_eq!(tone(&p), "review");
+        p.pr.review = Review::Approved;
+        assert_eq!(tone(&p), "done");
+        p.is = vec![Is::Conflict];
+        assert_eq!(tone(&p), "warn");
+        p.is.push(Is::CiFailing);
+        assert_eq!(tone(&p), "fail");
+        p.pr.state = PrState::Merged;
+        assert_eq!(tone(&p), "done");
     }
 
     #[test]
     fn the_legend_tells_every_mark_apart() {
         let drawn: std::collections::HashSet<_> = legend().into_iter().map(|(s, _)| s).collect();
-        assert_eq!(drawn.len(), 8);
+        assert_eq!(drawn.len(), 9);
     }
 
     #[test]
     fn eighteen_prs_fit_their_column() {
         let mut r = row(1);
         r.prs = (1..=18)
-            .map(|n| pr("a", n, (n > 1).then(|| n - 1), Some(Verb::Stacked)))
+            .map(|n| pr("a", n, (n > 1).then(|| n - 1)))
             .collect();
         let s = strip(&r).unwrap();
         let last = s.rsplit(r#"class="ground"#).next().unwrap();
@@ -658,7 +644,7 @@ pub mod tests {
     #[test]
     fn titles_are_escaped() {
         let mut r = row(1);
-        r.prs = vec![pr("a", 1, None, Some(Verb::Review))];
+        r.prs = vec![pr("a", 1, None)];
         assert!(strip(&r).unwrap().contains("a &lt;b&gt;"));
     }
 

@@ -1,39 +1,21 @@
-//! The list's lines: rows in turn order or under their epics, with the queue and what is closed
-//! folded to a line each.
+//! The list's lines: rows by status or under their epics, with ideas and what is closed folded to
+//! a line each.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use brd_model::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Section {
-    You,
-    Agents,
-    Others,
-    Queue,
-    /// Closed, or set aside until something changes.
-    Aside,
-}
-
-pub fn section(r: &Row) -> Section {
-    if r.quiet {
-        return Section::Aside;
-    }
-    match r.turn() {
-        Turn::You => Section::You,
-        Turn::Agents => Section::Agents,
-        Turn::Others => Section::Others,
-        Turn::Queue => Section::Queue,
-        Turn::Closed => Section::Aside,
-    }
+/// Shown as one line until unfolded.
+pub fn folds(s: Status) -> bool {
+    matches!(s, Status::Idea | Status::Closed)
 }
 
 /// What the cursor can be on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Sel {
     Item(i64),
-    Fold(Section),
+    Fold(Status),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -49,7 +31,9 @@ pub enum Line {
         key: String,
         title: String,
     },
-    Fold(Section),
+    /// A status and how many rows have it.
+    Head(Status, usize),
+    Fold(Status),
     Rule(usize),
 }
 
@@ -73,8 +57,8 @@ impl Line {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Layout {
     pub by_epic: bool,
-    pub queue: bool,
-    pub aside: bool,
+    pub ideas: bool,
+    pub closed: bool,
 }
 
 /// The filter of each board, as typed. One that finds a row here says nothing about another board.
@@ -95,68 +79,48 @@ pub fn lines(rows: &[Arc<Row>], l: &Layout, filter: &str) -> Vec<Line> {
     // A search looks everywhere, so nothing stays folded.
     let searching = !filter.is_empty();
     let open = |s| match s {
-        Section::Queue => searching || l.queue,
-        Section::Aside => searching || l.aside,
+        Status::Idea => searching || l.ideas,
+        Status::Closed => searching || l.closed,
         _ => true,
     };
-    let mut rows: Vec<&Arc<Row>> = rows.iter().filter(|r| filter.matches(r)).collect();
-    // What others wait on first, so that the solid yellow is one block above the housekeeping.
-    rows.sort_by_key(|r| {
-        let s = section(r);
-        let verb = r.next.first().map(|n| n.verb);
-        (s, s == Section::You && verb.is_some_and(Verb::housekeeping))
-    });
+    let rows: Vec<&Arc<Row>> = rows.iter().filter(|r| filter.matches(r)).collect();
     let mut out: Vec<Line> = vec![];
-    let mut rules = 0;
-    let mut rule = |out: &mut Vec<Line>| {
-        if !out.is_empty() {
-            rules += 1;
-            out.push(Line::Rule(rules));
-        }
-    };
-    let shown: Vec<&Arc<Row>> = rows.iter().copied().filter(|r| open(section(r))).collect();
     if l.by_epic {
-        by_epic(&shown, &rows, &mut out, &mut rule);
-        for s in [Section::Queue, Section::Aside] {
-            if !searching && rows.iter().any(|r| section(r) == s) {
+        let shown: Vec<&Arc<Row>> = rows.iter().copied().filter(|r| open(r.status)).collect();
+        by_epic(&shown, &rows, &mut out);
+        for s in Status::ALL.into_iter().filter(|s| folds(*s)) {
+            if !searching && rows.iter().any(|r| r.status == s) {
                 rule(&mut out);
                 out.push(Line::Fold(s));
             }
         }
         return out;
     }
-    for s in [
-        Section::You,
-        Section::Agents,
-        Section::Others,
-        Section::Queue,
-        Section::Aside,
-    ] {
-        if !rows.iter().any(|r| section(r) == s) {
+    for s in Status::ALL {
+        let of: Vec<_> = rows.iter().filter(|r| r.status == s).collect();
+        if of.is_empty() {
             continue;
         }
-        // An agent's work reads on from yours without a break: both are moving.
-        rule(&mut out);
-        if !searching && matches!(s, Section::Queue | Section::Aside) {
-            out.push(Line::Fold(s));
+        out.push(if folds(s) && !searching {
+            Line::Fold(s)
+        } else {
+            Line::Head(s, of.len())
+        });
+        if open(s) {
+            out.extend(of.iter().map(|r| Line::item(r.id)));
         }
-        out.extend(
-            shown
-                .iter()
-                .filter(|r| section(r) == s)
-                .map(|r| Line::item(r.id)),
-        );
     }
     out
 }
 
-/// What is yours and belongs to no epic, epics in the order of their most pressing item, the rest.
-fn by_epic(
-    shown: &[&Arc<Row>],
-    all: &[&Arc<Row>],
-    out: &mut Vec<Line>,
-    rule: &mut impl FnMut(&mut Vec<Line>),
-) {
+fn rule(out: &mut Vec<Line>) {
+    if !out.is_empty() {
+        out.push(Line::Rule(out.len()));
+    }
+}
+
+/// Epics in the order their first item comes, each with its items, then what has none.
+fn by_epic(shown: &[&Arc<Row>], all: &[&Arc<Row>], out: &mut Vec<Line>) {
     let epics: HashMap<&str, &Arc<Row>> = (all.iter())
         .filter(|r| r.kind == "epic")
         .filter_map(|r| Some((r.key.as_deref()?, *r)))
@@ -180,9 +144,6 @@ fn by_epic(
             kids.entry(epic).or_default().push(r);
         }
     }
-    let (yours, loose): (Vec<_>, Vec<_>) =
-        (loose.into_iter()).partition(|r| section(r) == Section::You);
-    out.extend(yours.iter().map(|r| Line::item(r.id)));
     for key in order {
         rule(out);
         let under = kids.remove(key).unwrap_or_default();
@@ -228,8 +189,9 @@ pub fn jump(lines: &[Line], at: Option<Sel>, forward: bool) -> Option<Sel> {
     let mut fresh = true;
     for (i, l) in lines.iter().enumerate() {
         match l {
-            Line::Rule(_) => fresh = true,
+            Line::Rule(_) | Line::Head(..) => fresh = true,
             l => {
+                fresh |= matches!(l, Line::Fold(_));
                 if fresh && let Some(s) = l.sel().or_else(|| lines.get(i + 1)?.sel()) {
                     heads.push((i, s));
                     fresh = false;
@@ -253,21 +215,13 @@ pub fn jump(lines: &[Line], at: Option<Sel>, forward: bool) -> Option<Sel> {
     found.map(|(_, s)| *s)
 }
 
-/// Your next item: below where `at` was in `old`, else the first there is.
-pub fn next_yours(
-    old: &[Line],
-    new: &[Line],
-    at: Option<Sel>,
-    yours: impl Fn(i64) -> bool,
-) -> Option<Sel> {
-    let is_yours = |s: &Sel| matches!(s, Sel::Item(id) if yours(*id)) && Some(*s) != at;
-    let left: Vec<Sel> = (new.iter().filter_map(Line::sel))
-        .filter(is_yours)
-        .collect();
-    let from = (old.iter()).position(|l| at.is_some() && l.sel() == at);
-    let below =
-        from.and_then(|i| (old[i + 1..].iter().filter_map(Line::sel)).find(|s| left.contains(s)));
-    below.or_else(|| left.first().copied())
+/// The next item that `is` so: below the cursor, else from the top.
+pub fn next_that(lines: &[Line], at: Option<Sel>, is: impl Fn(i64) -> bool) -> Option<Sel> {
+    let stops: Vec<Sel> = lines.iter().filter_map(Line::sel).collect();
+    let from = (stops.iter().position(|s| Some(*s) == at)).map_or(0, |i| i + 1);
+    (stops[from..].iter().chain(&stops[..from]))
+        .find(|s| matches!(s, Sel::Item(id) if is(*id)) && Some(**s) != at)
+        .copied()
 }
 
 /// Where the cursor goes when `gone` leaves its place: the next line of the old list that is
@@ -289,11 +243,11 @@ pub fn after(old: &[Line], new: &[Line], gone: Sel) -> Option<Sel> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::moves::tests::{next, row};
+    use crate::facts::tests::row;
 
-    fn at(id: i64, turn: Turn, verb: Verb) -> Arc<Row> {
+    fn at(id: i64, status: Status) -> Arc<Row> {
         let mut r = row(id);
-        r.next = vec![next(turn, verb, "x")];
+        r.status = status;
         Arc::new(r)
     }
 
@@ -309,26 +263,34 @@ mod tests {
 
     fn board() -> Vec<Arc<Row>> {
         vec![
-            at(1, Turn::You, Verb::Fold),
-            at(2, Turn::You, Verb::Finish),
-            at(3, Turn::Others, Verb::Review),
-            at(4, Turn::Queue, Verb::Queued),
-            at(5, Turn::Closed, Verb::Closed),
+            at(1, Status::Progress),
+            at(2, Status::Review),
+            at(3, Status::Review),
+            at(4, Status::Idea),
+            at(5, Status::Closed),
         ]
     }
 
     #[test]
-    fn pressing_moves_come_before_housekeeping_and_the_rest_folds() {
+    fn rows_are_under_their_status_and_ideas_and_closed_fold() {
         let l = lines(&board(), &Layout::default(), "");
-        assert_eq!(ids(&l), [2, 1, 3]);
         assert_eq!(
-            l[l.len() - 3..],
+            l,
             [
-                Line::Fold(Section::Queue),
-                Line::Rule(3),
-                Line::Fold(Section::Aside)
+                Line::Head(Status::Progress, 1),
+                Line::item(1),
+                Line::Head(Status::Review, 2),
+                Line::item(2),
+                Line::item(3),
+                Line::Fold(Status::Idea),
+                Line::Fold(Status::Closed)
             ]
         );
+        let ideas = Layout {
+            ideas: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&lines(&board(), &ideas, "")), [1, 2, 3, 4]);
     }
 
     #[test]
@@ -342,17 +304,7 @@ mod tests {
         f.set("on-call", "pa-5".into());
         let shown = |slug| ids(&lines(&board(), &Layout::default(), f.of(slug)));
         assert_eq!(shown("on-call"), [5]);
-        assert_eq!(shown("other"), [2, 1, 3]);
-    }
-
-    #[test]
-    fn quiet_rows_are_set_aside() {
-        let mut r = Arc::unwrap_or_clone(at(9, Turn::Others, Verb::Review));
-        r.quiet = true;
-        assert_eq!(
-            lines(&[Arc::new(r)], &Layout::default(), ""),
-            [Line::Fold(Section::Aside)]
-        );
+        assert_eq!(shown("other"), [1, 2, 3]);
     }
 
     #[test]
@@ -364,101 +316,72 @@ mod tests {
                 title: format!("{k} title"),
             })
         };
-        Arc::make_mut(&mut rows[2]).parent = parent("PA-4");
         Arc::make_mut(&mut rows[1]).parent = parent("PA-77");
+        Arc::make_mut(&mut rows[2]).parent = parent("PA-4");
         Arc::make_mut(&mut rows[3]).kind = "epic".into();
-        let l = lines(
-            &rows,
-            &Layout {
-                by_epic: true,
-                ..Default::default()
-            },
-            "",
-        );
-        // PA-1 is yours and has no epic.
-        assert_eq!(l[..2], [Line::item(1), Line::Rule(1)]);
+        let by_epic = Layout {
+            by_epic: true,
+            ..Default::default()
+        };
+        let l = lines(&rows, &by_epic, "");
+        let kid = |id| Line::Item {
+            id,
+            kid: true,
+            last: true,
+        };
         assert_eq!(
-            l[2..8],
+            l[..7],
             [
                 Line::Epic {
                     key: "PA-77".into(),
                     title: "PA-77 title".into()
                 },
-                Line::Item {
-                    id: 2,
-                    kid: true,
-                    last: true
-                },
+                kid(2),
                 Line::Rule(2),
                 Line::item(4),
-                Line::Item {
-                    id: 3,
-                    kid: true,
-                    last: true
-                },
-                Line::Rule(3),
+                kid(3),
+                Line::Rule(5),
+                Line::item(1),
             ]
         );
-        assert_eq!(ids(&l), [1, 2, 4, 3]);
     }
 
     #[test]
     fn steps_and_jumps() {
         let l = lines(&board(), &Layout::default(), "");
         let item = |i| Some(Sel::Item(i));
-        assert_eq!(step(&l, None, 1), item(2));
-        assert_eq!(step(&l, item(2), -1), item(2));
-        assert_eq!(step(&l, item(1), 1), item(3));
-        assert_eq!(step(&l, item(2), 99), Some(Sel::Fold(Section::Aside)));
-        assert_eq!(jump(&l, item(2), true), item(3));
-        assert_eq!(jump(&l, item(3), true), Some(Sel::Fold(Section::Queue)));
-        assert_eq!(jump(&l, item(1), false), item(2));
+        let fold = |s| Some(Sel::Fold(s));
+        assert_eq!(step(&l, None, 1), item(1));
+        assert_eq!(step(&l, item(1), -1), item(1));
+        assert_eq!(step(&l, item(1), 1), item(2));
+        assert_eq!(step(&l, item(2), 99), fold(Status::Closed));
+        assert_eq!(jump(&l, item(1), true), item(2));
+        assert_eq!(jump(&l, item(3), true), fold(Status::Idea));
+        assert_eq!(jump(&l, fold(Status::Idea), true), fold(Status::Closed));
         assert_eq!(jump(&l, item(3), false), item(2));
+        assert_eq!(jump(&l, item(2), false), item(1));
     }
 
     #[test]
-    fn after_a_move_the_cursor_goes_on_down_your_items() {
-        let you = |ids: &[i64]| -> Vec<Arc<Row>> {
-            let mut rows: Vec<_> = (1..=4).map(|i| at(i, Turn::Others, Verb::Review)).collect();
-            for i in ids {
-                rows[*i as usize - 1] = at(*i, Turn::You, Verb::Merge);
-            }
-            rows
-        };
-        let go = |from: i64, before: &[i64], left: &[i64]| {
-            let l = |ids| lines(&you(ids), &Layout::default(), "");
-            let to = next_yours(&l(before), &l(left), Some(Sel::Item(from)), |id| {
-                left.contains(&id)
-            });
-            to.map(|s| match s {
-                Sel::Item(id) => id,
-                Sel::Fold(_) => panic!("a fold line"),
-            })
-        };
-        assert_eq!(go(2, &[1, 2, 3], &[1, 3]), Some(3));
-        // From the last one back to the first, past what is someone else's.
-        assert_eq!(go(3, &[1, 2, 3], &[1, 2]), Some(1));
-        // The one below isn't yours any more either.
-        assert_eq!(go(1, &[1, 2, 3], &[3]), Some(3));
-        assert_eq!(go(1, &[1], &[]), None);
-    }
-
-    #[test]
-    fn your_next_item_from_a_fold_or_from_nowhere_is_the_first() {
+    fn the_next_that_goes_round_and_never_stays() {
         let l = lines(&board(), &Layout::default(), "");
-        let yours = |id| id <= 2;
-        let next = |at| next_yours(&l, &l, at, yours);
-        assert_eq!(next(None), Some(Sel::Item(2)));
-        assert_eq!(next(Some(Sel::Item(2))), Some(Sel::Item(1)));
-        assert_eq!(next(Some(Sel::Fold(Section::Queue))), Some(Sel::Item(2)));
+        let next = |at, of: &[i64]| next_that(&l, at, |id| of.contains(&id));
+        let item = |i| Some(Sel::Item(i));
+        assert_eq!(next(None, &[1, 3]), item(1));
+        assert_eq!(next(item(1), &[1, 3]), item(3));
+        assert_eq!(next(item(3), &[1, 3]), item(1));
+        assert_eq!(next(Some(Sel::Fold(Status::Closed)), &[2]), item(2));
+        assert_eq!(next(item(2), &[2]), None);
     }
 
     #[test]
     fn the_cursor_moves_on_from_what_left() {
         let old = lines(&board(), &Layout::default(), "");
-        let new = lines(&board()[..3], &Layout::default(), "");
-        assert_eq!(after(&old, &new, Sel::Item(1)), Some(Sel::Item(3)));
-        assert_eq!(after(&old, &new, Sel::Item(3)), Some(Sel::Item(1)));
-        assert_eq!(after(&[], &new, Sel::Item(8)), Some(Sel::Item(2)));
+        let mut left = board();
+        left.remove(1);
+        let new = lines(&left, &Layout::default(), "");
+        assert_eq!(after(&old, &new, Sel::Item(2)), Some(Sel::Item(3)));
+        assert_eq!(after(&old, &old, Sel::Item(3)), Some(Sel::Item(2)));
+        assert_eq!(after(&[], &new, Sel::Item(8)), Some(Sel::Item(1)));
     }
 }

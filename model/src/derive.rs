@@ -1,4 +1,4 @@
-//! Whose turn is it, and what is the move? Pure: everything it needs is passed in.
+//! Where an item stands and what is true of it. Pure: everything it needs is passed in.
 
 use std::collections::{HashMap, HashSet};
 
@@ -175,37 +175,32 @@ impl<'a> World<'a> {
             .max()
     }
 
-    fn pr_move(&self, p: &Pr) -> Option<(Turn, Verb)> {
+    fn pr_facts(&self, p: &Pr) -> Vec<Is> {
         if !p.state.live() {
-            return None;
+            return vec![];
         }
-        if !self.mine(p) {
-            let asked = self
+        let draft = p.state == PrState::Draft;
+        let stacked = self.below(p).is_some();
+        let asked = !self.mine(p)
+            && self
                 .me
                 .github
                 .as_ref()
                 .is_some_and(|m| p.requested.contains(m));
-            return Some(if asked && p.state == PrState::Open {
-                (Turn::You, Verb::ReviewPr)
-            } else {
-                (Turn::Others, Verb::Theirs)
-            });
-        }
-        Some(if p.conflict {
-            (Turn::You, Verb::Rebase)
-        } else if p.ci == Ci::Fail {
-            (Turn::You, Verb::FixCi)
-        } else if p.review == Review::Changes || p.threads > 0 {
-            (Turn::You, Verb::Address)
-        } else if p.state == PrState::Draft {
-            (Turn::You, Verb::Finish)
-        } else if self.below(p).is_some() {
-            (Turn::Others, Verb::Stacked)
-        } else if p.review == Review::Approved || p.review == Review::None {
-            (Turn::You, Verb::Merge)
-        } else {
-            (Turn::Others, Verb::Review)
-        })
+        [
+            (p.ci == Ci::Fail, Is::CiFailing),
+            (p.conflict, Is::Conflict),
+            (p.review == Review::Changes, Is::Changes),
+            (p.threads > 0, Is::Threads),
+            (p.review == Review::Approved, Is::Approved),
+            (asked && !draft, Is::ReviewAsked),
+            (p.review == Review::Required && !draft, Is::InReview),
+            (draft, Is::Draft),
+            (stacked, Is::Stacked),
+        ]
+        .into_iter()
+        .filter_map(|(yes, is)| yes.then_some(is))
+        .collect()
     }
 
     pub fn row(&self, item: &Item, local: Local, children_started: bool) -> Row {
@@ -239,16 +234,25 @@ impl<'a> World<'a> {
             (Some(_), None) => false,
             (None, _) => true,
         };
-        let mut next = self.next(item, ticket, doc, &prs, &sentry, &local, &drift, mine);
-        next.sort_by_key(|n| (n.turn, n.verb));
+        let gone = self.gone(item, ticket, doc);
+        let over = gone || self.over(item, ticket, &prs);
+        let status = match (ticket.map(|t| t.phase), doc.map(|d| d.stage)) {
+            _ if over => Status::Closed,
+            (Some(Phase::Todo), _) => Status::Todo,
+            (Some(Phase::Review), _) => Status::Review,
+            (Some(_), _) => Status::Progress,
+            (None, Some(Stage::Backlog | Stage::Design)) => Status::Idea,
+            _ => Status::Open,
+        };
+        let facts = if gone {
+            vec![]
+        } else {
+            self.facts(item, over, doc, &prs, &sentry, &local, &drift)
+        };
 
         let news = self.news_of(item, &prs, &local);
         let news = news.as_deref().unwrap_or("");
         let looked = local.acked_at.as_deref();
-        let closed = next.first().is_some_and(|n| n.turn == Turn::Closed);
-        // A ruling a doc leaves open can be set aside; an agent's question can't.
-        let pressing = local.asks.iter().any(|a| a.answer.is_none())
-            || (next.iter()).any(|n| matches!(n.verb, Verb::Retry | Verb::Recurred | Verb::Chase));
         let updated_at = prs
             .iter()
             .map(|p| p.updated_at.as_str())
@@ -286,6 +290,7 @@ impl<'a> World<'a> {
                 (None, _, true) => "pr".into(),
                 _ => "local".into(),
             },
+            status,
             stage: doc.map(|d| d.stage),
             phase: ticket.map(|t| t.phase),
             priority: doc
@@ -299,10 +304,10 @@ impl<'a> World<'a> {
                 .map(|p| RowPr {
                     pr: (*p).clone(),
                     stacked_on: self.below(p).map(|b| b.number),
-                    next: self.pr_move(p).map(|(_, v)| v),
+                    is: self.pr_facts(p),
                 })
                 .collect(),
-            next,
+            facts,
             drift,
             claim: local.claim,
             asks: local.asks,
@@ -321,208 +326,118 @@ impl<'a> World<'a> {
             seen: local.seen,
             waiting: item.waiting.clone(),
             closed: item.closed.clone(),
-            unread: looked.map_or(!news.is_empty(), |at| news > at),
-            quiet: !closed && !pressing && looked.is_some_and(|at| news <= at),
+            unread: !gone && looked.map_or(!news.is_empty(), |at| news > at),
             updated_at,
         }
     }
 
+    /// What it stood for is no longer there.
+    fn gone(&self, item: &Item, ticket: Option<&Ticket>, doc: Option<&Doc>) -> bool {
+        self.synced
+            && ticket.is_none()
+            && doc.is_none()
+            && (item.doc.is_some() || (item.ticket.is_some() && self.jira_read))
+    }
+
+    /// Whether it has ended: at its source, or here when it is local.
+    fn over(&self, item: &Item, ticket: Option<&Ticket>, prs: &[&Pr]) -> bool {
+        let pr_over = item.pr.is_some()
+            && ticket.is_none()
+            && !prs.is_empty()
+            && prs.iter().all(|p| !p.state.live());
+        match ticket {
+            Some(t) if self.synced => t.phase.closed(),
+            _ => item.closed.is_some() || pr_over,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn next(
+    fn facts(
         &self,
         item: &Item,
-        ticket: Option<&Ticket>,
+        over: bool,
         doc: Option<&Doc>,
         prs: &[&Pr],
         sentry: &[&Sentry],
         local: &Local,
         drift: &[Drift],
-        mine: bool,
-    ) -> Vec<Next> {
-        let mut out: Vec<Next> = vec![];
-        let one = |turn, verb, target: Option<String>| Next {
-            turn,
-            verb,
-            target,
-            url: None,
-            count: 1,
-            since: None,
+    ) -> Vec<Fact> {
+        let mut out: Vec<Fact> = vec![];
+        let mut say = |is, target: Option<String>, url: Option<String>, count: usize| {
+            if count > 0 {
+                out.push(Fact {
+                    is,
+                    target,
+                    url,
+                    count: count as u32,
+                });
+            }
         };
-        let working = local.claim.as_ref().filter(|c| !c.stale);
-        // A live claim means the work is in hand.
-        let hands = if working.is_some() {
-            Turn::Agents
-        } else {
-            Turn::You
-        };
-
-        if let Some(a) = local.asks.iter().find(|a| a.answer.is_none()) {
-            let n = local.asks.iter().filter(|a| a.answer.is_none()).count();
-            out.push(Next {
-                count: n as u32,
-                since: Some(a.at.clone()),
-                ..one(Turn::You, Verb::Answer, Some(a.by.clone()))
-            });
-        } else if let Some(d) = doc.filter(|d| {
-            // Before the feature stage an open question is part of the idea, not a hold-up.
-            d.stage == Stage::Feature
-                && !d.rulings.is_empty()
-                && !ticket.is_some_and(|t| t.phase.closed())
-        }) {
-            out.push(Next {
-                count: d.rulings.len() as u32,
-                url: d.url.clone(),
-                ..one(Turn::You, Verb::Answer, Some(d.name.clone()))
-            });
-        }
+        let asks: Vec<&Ask> = (local.asks.iter()).filter(|a| a.answer.is_none()).collect();
+        say(
+            Is::Question,
+            asks.first().map(|a| a.by.clone()),
+            None,
+            asks.len(),
+        );
         let failed: Vec<&Op> = (local.ops.iter())
             .filter(|o| o.state == OpState::Failed)
             .collect();
-        if let Some(o) = failed.first() {
-            out.push(Next {
-                count: failed.len() as u32,
-                since: Some(o.at.clone()),
-                ..one(Turn::You, Verb::Retry, Some(o.write.field().into()))
-            });
-        }
-
-        // PR moves, grouped by what they are.
-        let mut moves: Vec<Next> = vec![];
-        for p in prs {
-            let Some((turn, verb)) = self.pr_move(p) else {
-                continue;
-            };
-            let turn = match verb {
-                Verb::Rebase | Verb::FixCi | Verb::Address | Verb::Finish => hands,
-                _ => turn,
-            };
-            match moves.iter_mut().find(|n| n.verb == verb) {
-                Some(n) => {
-                    n.count += 1;
-                    n.since = n.since.take().min(Some(p.updated_at.clone()));
-                }
-                None => moves.push(Next {
-                    url: Some(p.url.clone()),
-                    since: Some(p.updated_at.clone()),
-                    ..one(turn, verb, Some(p.id().short()))
-                }),
-            }
-        }
-
-        // What it stood for is no longer there.
-        let gone = self.synced
-            && ticket.is_none()
-            && doc.is_none()
-            && (item.doc.is_some() || (item.ticket.is_some() && self.jira_read));
-        let pr_over = item.pr.is_some()
-            && ticket.is_none()
-            && !prs.is_empty()
-            && prs.iter().all(|p| !p.state.live());
-        let over = match ticket {
-            Some(t) if self.synced => t.phase.closed(),
-            _ => item.closed.is_some() || gone || pr_over,
-        };
-        if over {
-            let ended = (item.closed.as_ref().and_then(|c| c.at.as_deref()))
-                .max(local.acked_at.as_deref())
-                .unwrap_or(&item.updated_at);
-            let again: Vec<_> = sentry
-                .iter()
-                .filter(|s| item.closed.is_some() && s.last_seen.as_str() > ended)
+        let field = failed.first().map(|o| o.write.field().to_string());
+        say(Is::Refused, field, None, failed.len());
+        if let Some(c) = &item.closed {
+            let ended =
+                (c.at.as_deref().max(local.acked_at.as_deref())).unwrap_or(&item.updated_at);
+            let again: Vec<_> = (sentry.iter())
+                .filter(|s| over && s.last_seen.as_str() > ended)
                 .collect();
-            if let Some(s) = again.first() {
-                out.push(Next {
-                    count: again.len() as u32,
-                    url: Some(s.url.clone()),
-                    since: Some(s.last_seen.clone()),
-                    ..one(Turn::You, Verb::Recurred, Some(s.id.clone()))
-                });
+            let first = again.first();
+            say(
+                Is::Recurred,
+                first.map(|s| s.id.clone()),
+                first.map(|s| s.url.clone()),
+                again.len(),
+            );
+        }
+        if let Some(d) = doc {
+            let about = || (Some(d.name.clone()), d.url.clone());
+            let (name, url) = about();
+            if over {
+                say(Is::DocLeft, name, url, 1);
+            } else if d.stage == Stage::Feature {
+                // Before that an open question is part of the idea.
+                say(Is::Ruling, name, url, d.rulings.len());
             }
-            if let Some(d) = doc {
-                out.push(Next {
-                    url: d.url.clone(),
-                    ..one(hands, Verb::Fold, Some(d.name.clone()))
-                });
+        }
+        if !over {
+            if let Some(w) = &item.waiting {
+                let due = w.until.as_deref().is_some_and(|d| d <= &self.now[..10]);
+                let who = w.on.clone().or_else(|| w.until.clone());
+                say(if due { Is::Due } else { Is::Waiting }, who, None, 1);
             }
-            // A closed ticket's open PRs still want something; its waits don't matter.
-            out.extend(moves.into_iter().filter(|n| n.turn != Turn::Others));
-            if out.is_empty() {
-                // Never looked at: any news is new.
-                let news = self
-                    .news_of(item, prs, local)
-                    .is_some_and(|n| local.acked_at.as_ref().is_none_or(|at| n > *at));
-                out.push(if news && !gone {
-                    let how = item.closed.as_ref().map(|c| c.outcome.key().to_string());
-                    one(Turn::You, Verb::Check, how)
-                } else {
-                    one(Turn::Closed, Verb::Closed, None)
-                });
+            let fixes: Vec<&str> = (drift.iter().filter(|d| d.fix.is_some()))
+                .map(|d| d.field.as_str())
+                .collect();
+            say(Is::Differs, Some(fixes.join(", ")), None, fixes.len());
+            let merged = prs.iter().filter(|p| p.state == PrState::Merged).count();
+            if !prs.iter().any(|p| p.state.live()) {
+                say(Is::Merged, None, None, merged);
             }
-            return out;
         }
-
-        if !mine {
-            let who = ticket
-                .and_then(|t| t.assignee.as_ref())
-                .map(|p| p.name.clone());
-            // Your own PRs on their ticket are still yours.
-            out.extend(moves.into_iter().filter(|n| n.turn != Turn::Others));
-            out.push(one(Turn::Others, Verb::Theirs, who));
-            return out;
-        }
-
-        if let Some(w) = &item.waiting {
-            let due = w.until.as_deref().is_some_and(|d| d <= &self.now[..10]);
-            let who = w.on.clone().or_else(|| w.until.clone());
-            if !due {
-                // Set aside on purpose: only questions and failures get past it.
-                out.push(one(Turn::Others, Verb::Wait, who));
-                return out;
+        for p in prs {
+            for is in self.pr_facts(p) {
+                match out.iter_mut().find(|f| f.is == is) {
+                    Some(f) => f.count += 1,
+                    None => out.push(Fact {
+                        is,
+                        target: Some(p.id().short()),
+                        url: Some(p.url.clone()),
+                        count: 1,
+                    }),
+                }
             }
-            out.push(one(Turn::You, Verb::Chase, who));
         }
-
-        let any = !moves.is_empty();
-        out.extend(moves);
-        let fixes: Vec<&Drift> = drift.iter().filter(|d| d.fix.is_some()).collect();
-        if !fixes.is_empty() {
-            let fields: Vec<&str> = fixes.iter().map(|d| d.field.as_str()).collect();
-            out.push(Next {
-                count: fixes.len() as u32,
-                ..one(Turn::You, Verb::Sync, Some(fields.join(", ")))
-            });
-        }
-        if let Some(c) = working {
-            out.push(Next {
-                since: Some(c.at.clone()),
-                ..one(Turn::Agents, Verb::Working, Some(c.actor.clone()))
-            });
-        }
-        let merged = prs.iter().any(|p| p.state == PrState::Merged);
-        let epic = ticket.is_some_and(|t| t.issue_type == "epic");
-        let started = ticket.is_some_and(|t| matches!(t.phase, Phase::Progress | Phase::Review));
-        let stage = doc.map(|d| d.stage);
-        let shelved = !started && matches!(stage, Some(Stage::Backlog | Stage::Design));
-        let landed = self.synced && !epic && !any && merged && !shelved;
-        if !landed && (any || working.is_some() || item.waiting.is_some()) {
-            return out;
-        }
-        out.push(if epic {
-            one(Turn::Queue, Verb::Queued, None)
-        } else if landed {
-            one(hands, Verb::CloseOut, prs.first().map(|p| p.id().short()))
-        } else if stage == Some(Stage::Feature) || started {
-            Next {
-                url: doc.and_then(|d| d.url.clone()),
-                ..one(hands, Verb::Start, None)
-            }
-        } else if stage == Some(Stage::Design) {
-            one(Turn::Queue, Verb::Held, None)
-        } else if self.synced {
-            one(Turn::Queue, Verb::Queued, None)
-        } else {
-            one(hands, Verb::PickUp, None)
-        });
+        out.sort_by_key(|f| f.is);
         out
     }
 

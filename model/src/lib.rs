@@ -377,58 +377,62 @@ pub struct Op {
 
 // ---- the derived view ----
 
+/// Where an item stands, in its source's own terms. The list groups by it, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Turn {
-    You,
-    Agents,
-    Others,
-    Queue,
+pub enum Status {
+    Progress,
+    Review,
+    /// No ticket says more: a local item, a loose PR, a doc in `feature/`.
+    Open,
+    Todo,
+    /// A doc in `backlog/` or `design/` without a ticket.
+    Idea,
     Closed,
 }
 
-/// In order of urgency within a turn.
+/// Something true of an item now. What to do about it is not brd's to say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Verb {
-    Answer,
-    Retry,
+pub enum Is {
+    /// An agent's question is open.
+    Question,
+    /// Jira refused a write.
+    Refused,
+    /// A linked Sentry issue has fired since the item was closed.
     Recurred,
-    Merge,
-    FixCi,
-    Rebase,
-    Address,
-    ReviewPr,
-    CloseOut,
-    Fold,
-    Chase,
-    Check,
-    Finish,
-    Start,
-    PickUp,
-    Sync,
-    Working,
-    Review,
+    /// The doc leaves something to be ruled on.
+    Ruling,
+    /// The date it waited until has come.
+    Due,
+    Waiting,
+    /// The ticket disagrees with its doc or PRs.
+    Differs,
+    /// Closed, and its track doc is still there.
+    DocLeft,
+    /// Every PR is merged and the item is open.
+    Merged,
+    CiFailing,
+    Conflict,
+    Changes,
+    Threads,
+    Approved,
+    /// Your review is asked for.
+    ReviewAsked,
+    InReview,
+    Draft,
     Stacked,
-    Wait,
-    Theirs,
-    Queued,
-    Held,
-    Closed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Next {
-    pub turn: Turn,
-    pub verb: Verb,
-    /// What the move is on: a PR, a doc, a person, a field.
+pub struct Fact {
+    pub is: Is,
+    /// What it is about: a PR, a doc, a person, a field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     pub count: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub since: Option<String>,
 }
 
 /// A ticket field that disagrees with the doc and PRs it projects.
@@ -448,7 +452,8 @@ pub struct RowPr {
     pub pr: Pr,
     /// The open PR it is stacked on.
     pub stacked_on: Option<u64>,
-    pub next: Option<Verb>,
+    /// What is true of it.
+    pub is: Vec<Is>,
 }
 
 /// One line of the list, with everything the item panel needs except long text.
@@ -462,13 +467,14 @@ pub struct Row {
     pub title: String,
     /// `epic`, `story`, `task`, `bug`, `idea` (doc only), `pr`, `local`.
     pub kind: String,
+    pub status: Status,
     pub stage: Option<Stage>,
     pub phase: Option<Phase>,
     pub priority: Option<Priority>,
     pub assignee: Option<Person>,
     pub mine: bool,
     pub parent: Option<Parent>,
-    pub next: Vec<Next>,
+    pub facts: Vec<Fact>,
     pub prs: Vec<RowPr>,
     pub drift: Vec<Drift>,
     pub claim: Option<Claim>,
@@ -484,14 +490,16 @@ pub struct Row {
     pub closed: Option<Closed>,
     /// Something changed since you last looked that you didn't do.
     pub unread: bool,
-    /// Acknowledged and unchanged since: out of the way until it changes.
-    pub quiet: bool,
     pub updated_at: String,
 }
 
 impl Row {
-    pub fn turn(&self) -> Turn {
-        self.next.first().map_or(Turn::Queue, |n| n.turn)
+    pub fn is(&self, is: Is) -> bool {
+        self.facts.iter().any(|f| f.is == is)
+    }
+    /// Closed, seen, and nothing to tell: only a search or `--all` brings it up.
+    pub fn over(&self) -> bool {
+        self.status == Status::Closed && !self.unread && self.facts.is_empty()
     }
     /// The short name people use for it: its key, else its PR, else its id.
     pub fn name(&self) -> String {
@@ -524,12 +532,13 @@ pub struct BoardView {
 pub struct BoardSummary {
     #[serde(flatten)]
     pub board: Board,
-    /// Of `you`, those that hold someone or something up.
-    pub pressing: u32,
-    pub you: u32,
-    pub agents: u32,
-    pub others: u32,
-    pub queue: u32,
+    /// Not closed, ideas apart.
+    pub open: u32,
+    pub ideas: u32,
+    /// With an agent's question open.
+    pub questions: u32,
+    /// Changed since you looked, by someone else.
+    pub unread: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -577,54 +586,57 @@ pub struct PushRequest {
     pub force: bool,
 }
 
-impl Turn {
+impl Status {
+    pub const ALL: [Self; 6] = [
+        Self::Progress,
+        Self::Review,
+        Self::Open,
+        Self::Todo,
+        Self::Idea,
+        Self::Closed,
+    ];
     pub fn words(self) -> &'static str {
         match self {
-            Self::You => "you",
-            Self::Agents => "agents",
-            Self::Others => "others",
-            Self::Queue => "queue",
-            Self::Closed => "closed",
-        }
-    }
-}
-
-impl Verb {
-    /// Tidying up: nobody waits for it.
-    pub fn housekeeping(self) -> bool {
-        matches!(self, Self::Check | Self::Fold | Self::Sync)
-    }
-    pub fn words(self) -> &'static str {
-        match self {
-            Self::Answer => "answer",
-            Self::Retry => "retry",
-            Self::Recurred => "recurred",
-            Self::Merge => "merge",
-            Self::FixCi => "fix CI",
-            Self::Rebase => "rebase",
-            Self::Address => "address review",
-            Self::ReviewPr => "review",
-            Self::CloseOut => "close out",
-            Self::Fold => "fold doc",
-            Self::Chase => "chase",
-            Self::Check => "check",
-            Self::Finish => "finish draft",
-            Self::Start => "start",
-            Self::PickUp => "pick up",
-            Self::Sync => "sync",
-            Self::Working => "working",
+            Self::Progress => "in progress",
             Self::Review => "in review",
-            Self::Stacked => "stacked",
-            Self::Wait => "waiting on",
-            Self::Theirs => "with",
-            Self::Queued => "queued",
-            Self::Held => "held",
+            Self::Open => "open",
+            Self::Todo => "to do",
+            Self::Idea => "idea",
             Self::Closed => "closed",
         }
     }
 }
 
-/// What the filter line and `brd ls` accept: words, and `turn:`, `is:`, `who:`, `repo:` terms. All
+impl Is {
+    /// Said by the PRs' own marks already.
+    pub fn of_pr(self) -> bool {
+        self >= Self::CiFailing
+    }
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Question => "question",
+            Self::Refused => "refused by Jira",
+            Self::Recurred => "fired again",
+            Self::Ruling => "ruling open",
+            Self::Due => "wait is over",
+            Self::Waiting => "waiting on",
+            Self::Differs => "differs from Jira",
+            Self::DocLeft => "doc still there",
+            Self::Merged => "all PRs merged",
+            Self::CiFailing => "CI failing",
+            Self::Conflict => "conflict",
+            Self::Changes => "changes requested",
+            Self::Threads => "threads open",
+            Self::Approved => "approved",
+            Self::ReviewAsked => "your review asked",
+            Self::InReview => "awaiting review",
+            Self::Draft => "draft",
+            Self::Stacked => "stacked",
+        }
+    }
+}
+
+/// What the filter line and `brd ls` accept: words, and `status:`, `is:`, `who:`, `repo:` terms. All
 /// must match.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter(Vec<String>);
@@ -639,7 +651,8 @@ impl Filter {
     pub fn matches(&self, r: &Row) -> bool {
         let has = |hay: &str, needle: &str| hay.to_lowercase().contains(needle);
         self.0.iter().all(|t| match t.split_once(':') {
-            Some(("turn", v)) => r.turn().words().starts_with(v),
+            Some(("status", v)) => r.status.words().replace(' ', "-").contains(v),
+            Some(("who", "me")) => r.mine,
             Some(("who", v)) => {
                 r.assignee.as_ref().is_some_and(|p| has(&p.name, v))
                     || r.claim.as_ref().is_some_and(|c| has(&c.actor, v))
@@ -651,9 +664,9 @@ impl Filter {
             Some(("is", v)) => {
                 r.kind.starts_with(v)
                     || (v == "unread" && r.unread)
-                    || r.next
-                        .iter()
-                        .any(|n| n.verb.words().replace(' ', "-").starts_with(v))
+                    || (v == "claimed" && r.claim.as_ref().is_some_and(|c| !c.stale))
+                    || (r.facts.iter())
+                        .any(|f| f.is.words().to_lowercase().replace(' ', "-").starts_with(v))
             }
             _ => {
                 has(&r.title, t)

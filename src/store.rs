@@ -31,7 +31,7 @@ const SCHEMA_VERSION: i64 = 4;
 
 pub struct Store {
     conn: Connection,
-    actor: String,
+    pub(crate) actor: String,
     path: Option<PathBuf>,
 }
 
@@ -976,7 +976,7 @@ impl Store {
         let board = find_board(&self.conn, slug)?;
         let mut rows = self.rows(&board)?;
         if !all {
-            rows.retain(|r| r.turn() != Turn::Closed);
+            rows.retain(|r| !r.over());
         }
         let me = self.me()?;
         let mut people: Vec<Person> = vec![];
@@ -1012,15 +1012,12 @@ impl Store {
             .into_iter()
             .map(|board| {
                 let rows = self.rows(&board)?;
-                let n = |t| rows.iter().filter(|r| r.turn() == t && !r.quiet).count() as u32;
-                let pressing =
-                    |r: &&Row| r.turn() == Turn::You && !r.quiet && !r.next[0].verb.housekeeping();
+                let n = |f: fn(&Row) -> bool| rows.iter().filter(|r| f(r)).count() as u32;
                 Ok(BoardSummary {
-                    pressing: rows.iter().filter(pressing).count() as u32,
-                    you: n(Turn::You),
-                    agents: n(Turn::Agents),
-                    others: n(Turn::Others),
-                    queue: n(Turn::Queue),
+                    open: n(|r| !matches!(r.status, Status::Idea | Status::Closed)),
+                    ideas: n(|r| r.status == Status::Idea),
+                    questions: n(|r| r.is(Is::Question)),
+                    unread: n(|r| r.unread),
                     board,
                 })
             })
@@ -1035,7 +1032,7 @@ impl Store {
             .ok_or_else(|| Error::NotFound(format!("item #{id} not found")))
     }
 
-    /// Every item of the board, most pressing first.
+    /// Every item of the board by status, the last changed first.
     pub fn rows(&self, board: &Board) -> Result<Vec<Row>> {
         self.derive(board, None)
     }
@@ -1078,16 +1075,10 @@ impl Store {
             })
             .collect();
         rows.sort_by(|a, b| {
-            let key = |r: &Row| {
-                (
-                    r.turn(),
-                    r.next.first().map(|n| n.verb),
-                    r.priority.unwrap_or(Priority::Medium),
-                )
-            };
-            key(a)
-                .cmp(&key(b))
+            let priority = |r: &Row| r.priority.unwrap_or(Priority::Medium);
+            (a.status.cmp(&b.status))
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| priority(a).cmp(&priority(b)))
         });
         Ok(rows)
     }

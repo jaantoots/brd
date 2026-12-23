@@ -3,14 +3,12 @@
 
 use brd_model::*;
 
-use crate::groups::{Section, section};
-use crate::moves;
+use crate::facts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Act {
-    Move,
-    MoveSeen,
-    Yours,
+    Look,
+    Unread,
     Choose,
     Reply,
     Status,
@@ -22,6 +20,7 @@ pub enum Act {
     Close,
     Ack,
     Diff,
+    Retry,
     Undo,
     Release,
     Drop,
@@ -50,8 +49,8 @@ pub enum Act {
     Sync,
     Boards,
     Epics,
-    Queue,
-    Aside,
+    Ideas,
+    Closed,
     Filter,
     Command,
     Keys,
@@ -67,9 +66,6 @@ impl Act {
         )
     }
 }
-
-/// Space with Shift, which the browser calls a space too.
-pub const SHIFT_SPACE: &str = "S- ";
 
 /// What decides whether a key applies.
 #[derive(Clone, Copy)]
@@ -117,12 +113,11 @@ macro_rules! keys {
 }
 
 pub const KEYS: &[Key] = keys! {
-    [" "] Move "move" "make your move" |c| row(c, moves::mine);
-    ["S- "] MoveSeen "move, seen" "make your move and mark the row seen" |c| row(c, moves::mine);
-    ["."] Yours "next yours" "your next item, from anywhere" always;
+    [" "] Look "look" "show the item, or put it away" always;
+    ["."] Unread "next new" "next item that changed since you looked" always;
     ["1" "2" "3" "4" "5" "6" "7" "8" "9"] Choose "answer" "answer the question with an option"
-        |c| row(c, |r| moves::open_ask(r).is_some_and(|a| !a.options.is_empty()));
-    ["i"] Reply "reply" "answer the question in words" |c| row(c, |r| moves::open_ask(r).is_some());
+        |c| row(c, |r| facts::open_ask(r).is_some_and(|a| !a.options.is_empty()));
+    ["i"] Reply "reply" "answer the question in words" |c| row(c, |r| facts::open_ask(r).is_some());
     ["s"] Status "status" "set the ticket's status" ticket;
     ["a"] Assign "assign" "assign the ticket" ticket;
     ["p"] Priority "priority" "set the priority, in the doc and on the ticket"
@@ -132,13 +127,14 @@ pub const KEYS: &[Key] = keys! {
         |c| row(c, |r| r.key.is_none() && r.kind != "pr") && c.jira.is_some_and(|j| j.project.is_some());
     ["w"] Hold "wait" "wait on someone, or until a date" |c| row(c, |r| !over(r));
     ["x"] Close "close" "close with an outcome, or reopen"
-        |c| row(c, |r| c.local || r.kind == "local" || r.key.is_none() && r.next.iter().any(|n| n.verb == Verb::CloseOut));
-    ["e"] Ack "seen" "mark seen: quiet until something changes" |c| row(c, |r| section(r) != Section::Aside);
+        |c| row(c, |r| c.local || r.kind == "local" || r.key.is_none() && r.is(Is::Merged));
+    ["e"] Ack "seen" "mark seen, until something changes" |c| row(c, |r| r.unread || r.is(Is::Recurred));
     ["="] Diff "diff" "what the doc changes in Jira; again to write it"
         |c| row(c, |r| r.key.is_some() && (r.stage.is_some() || r.drift.iter().any(|d| d.fix.is_some())));
+    ["R"] Retry "retry" "try the write Jira refused again; shown first" |c| row(c, |r| facts::failed(r).next().is_some());
     ["z"] Undo "undo" "undo the last change" |c| c.undo;
     ["u"] Release "release" "release the agent's claim" |c| row(c, |r| r.claim.is_some());
-    ["d"] Drop "drop" "drop the write Jira refused" |c| row(c, |r| moves::failed(r).next().is_some());
+    ["d"] Drop "drop" "drop the write Jira refused" |c| row(c, |r| facts::failed(r).next().is_some());
     ["n"] New "new" "new local item" always;
     ["E"] Edit "edit" "edit a local item's title and brief" |c| row(c, |r| r.kind == "local");
     ["L"] Link "link" "add a link to the item" item;
@@ -163,10 +159,10 @@ pub const KEYS: &[Key] = keys! {
     ["l"] Side "beside" "second panel: diff or activity" item;
     ["r"] Sync "refresh" "read docs, Jira and GitHub now" always;
     ["b"] Boards "board" "switch board" always;
-    ["v"] Epics "by epic" "group by epic or by turn" always;
-    ["f"] Queue "queue" "unfold the queue" always;
-    ["F"] Aside "closed" "unfold closed and set aside" always;
-    ["/"] Filter "filter" "filter: words, turn: is: who: repo:" always;
+    ["v"] Epics "by epic" "group by epic or by status" always;
+    ["f"] Ideas "ideas" "unfold ideas: docs without a ticket" always;
+    ["F"] Closed "closed" "unfold what is closed" always;
+    ["/"] Filter "filter" "filter: words, status: is: who: repo:" always;
     [":"] Command "command" "run a command by name" always;
     ["?"] Keys "keys" "this map" always;
 };
@@ -198,7 +194,6 @@ pub fn tip(act: Act) -> String {
 pub fn shown(key: &str) -> &str {
     match key {
         " " => "space",
-        SHIFT_SPACE => "⇧space",
         "Enter" => "⏎",
         "Escape" => "esc",
         "Tab" => "tab",
@@ -215,7 +210,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("", ""),
         ("w", ""),
         ("e", "E"),
-        ("r", ""),
+        ("r", "R"),
         ("t", ""),
         ("y", "Y"),
         ("u", ""),
@@ -239,7 +234,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("", ":"),
     ],
     &[
-        (" ", SHIFT_SPACE),
+        (" ", ""),
         ("z", ""),
         ("x", ""),
         ("c", ""),
@@ -298,9 +293,9 @@ mod tests {
     #[test]
     fn held_keys_only_move() {
         for k in KEYS.iter().filter(|k| k.act.repeats()) {
-            assert!(!["move", "seen", "answer"].contains(&k.name));
+            assert!(!["seen", "answer"].contains(&k.name));
         }
-        assert!(!Act::Move.repeats() && !Act::Ack.repeats() && Act::Down.repeats());
+        assert!(!Act::Look.repeats() && !Act::Ack.repeats() && Act::Down.repeats());
     }
 
     #[test]

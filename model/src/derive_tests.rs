@@ -110,8 +110,8 @@ fn row(item: &Item, local: Local, synced: bool, remotes: &[Remote]) -> Row {
     World::new(&me, synced, remotes, NOW).row(item, local, false)
 }
 
-fn moves(r: &Row) -> Vec<(Turn, Verb)> {
-    r.next.iter().map(|n| (n.turn, n.verb)).collect()
+fn facts(r: &Row) -> Vec<Is> {
+    r.facts.iter().map(|f| f.is).collect()
 }
 
 fn with_ticket(key: &str) -> Item {
@@ -136,31 +136,25 @@ fn link(kind: &str, reference: serde_json::Value) -> Link {
 }
 
 #[test]
-fn a_pr_says_whose_move_it_is() {
+fn a_pr_says_everything_that_is_true_of_it() {
     type Edit = fn(&mut Pr);
-    let cases: [(Edit, Turn, Verb); 9] = [
-        (|_| {}, Turn::Others, Verb::Review),
-        (|p| p.review = Review::Approved, Turn::You, Verb::Merge),
-        // No branch protection asks for a review.
-        (|p| p.review = Review::None, Turn::You, Verb::Merge),
-        (|p| p.ci = Ci::Fail, Turn::You, Verb::FixCi),
-        (|p| p.state = PrState::Draft, Turn::You, Verb::Finish),
-        (|p| p.review = Review::Changes, Turn::You, Verb::Address),
-        // Approval doesn't settle a thread someone opened.
+    let cases: [(Edit, &[Is]); 8] = [
+        (|_| {}, &[Is::InReview]),
+        (|p| p.review = Review::Approved, &[Is::Approved]),
+        (|p| p.review = Review::None, &[]),
+        (|p| p.ci = Ci::Fail, &[Is::CiFailing, Is::InReview]),
+        (|p| p.state = PrState::Draft, &[Is::Draft]),
+        (|p| p.review = Review::Changes, &[Is::Changes]),
         (
             |p| (p.review, p.threads) = (Review::Approved, 2),
-            Turn::You,
-            Verb::Address,
+            &[Is::Threads, Is::Approved],
         ),
-        // Nothing else can be done about a PR that doesn't apply.
         (
             |p| (p.conflict, p.ci) = (true, Ci::Fail),
-            Turn::You,
-            Verb::Rebase,
+            &[Is::CiFailing, Is::Conflict, Is::InReview],
         ),
-        (|p| p.author = "ana".into(), Turn::Others, Verb::Theirs),
     ];
-    for (edit, turn, verb) in cases {
+    for (edit, want) in cases {
         let mut p = pr(1, "PA-1: x");
         edit(&mut p);
         let r = row(
@@ -172,12 +166,14 @@ fn a_pr_says_whose_move_it_is() {
                 Remote::Pr(p.clone()),
             ],
         );
-        assert_eq!(moves(&r)[0], (turn, verb), "{p:?}");
+        assert_eq!(r.prs[0].is, want, "{p:?}");
+        assert!(want.iter().all(|i| r.is(*i)), "{:?}", r.facts);
+        assert_eq!(r.status, Status::Review, "a PR doesn't move its item");
     }
 }
 
 #[test]
-fn someone_elses_pr_that_asks_for_you_is_yours() {
+fn someone_elses_pr_can_ask_for_your_review() {
     let mut p = pr(1, "PA-1: x");
     p.author = "ana".into();
     p.requested = vec!["me".into()];
@@ -189,10 +185,7 @@ fn someone_elses_pr_that_asks_for_you_is_yours() {
         true,
         &[Remote::Ticket(t), Remote::Pr(p)],
     );
-    assert_eq!(
-        moves(&r),
-        [(Turn::You, Verb::ReviewPr), (Turn::Others, Verb::Theirs)]
-    );
+    assert_eq!(facts(&r), [Is::ReviewAsked, Is::InReview]);
 }
 
 #[test]
@@ -207,11 +200,8 @@ fn stacked_prs_wait_and_inherit_the_ticket() {
     let r = row(&with_ticket("PA-1"), Local::default(), true, &remotes);
     let order: Vec<_> = r.prs.iter().map(|p| (p.pr.number, p.stacked_on)).collect();
     assert_eq!(order, [(1, None), (2, Some(1)), (3, Some(2))]);
-    assert_eq!(
-        moves(&r),
-        [(Turn::Others, Verb::Review), (Turn::Others, Verb::Stacked)]
-    );
-    assert_eq!(r.next[1].count, 2);
+    assert_eq!(facts(&r), [Is::InReview, Is::Stacked]);
+    assert_eq!(r.facts[1].count, 2);
 }
 
 #[test]
@@ -223,45 +213,6 @@ fn branches_that_name_each_other_dont_hang() {
     i.pr = Some(pr(1, "").id().key());
     let r = row(&i, Local::default(), true, &[Remote::Pr(a), Remote::Pr(b)]);
     assert!(!r.prs.is_empty());
-}
-
-#[test]
-fn a_claim_puts_the_work_in_an_agents_hands_until_it_goes_stale() {
-    let mut p = pr(1, "PA-1: x");
-    p.ci = Ci::Fail;
-    let mut q = pr(2, "PA-1: y");
-    q.review = Review::Approved;
-    let remotes = [
-        Remote::Ticket(ticket("PA-1", Phase::Review)),
-        Remote::Pr(p),
-        Remote::Pr(q),
-    ];
-    let claim = |stale| Local {
-        claim: Some(Claim {
-            actor: "claude".into(),
-            session: "s".into(),
-            place: "wt".into(),
-            at: NOW.into(),
-            beat: NOW.into(),
-            stale,
-        }),
-        ..Default::default()
-    };
-    let r = row(&with_ticket("PA-1"), claim(false), true, &remotes);
-    // Merging stays yours.
-    assert_eq!(
-        moves(&r),
-        [
-            (Turn::You, Verb::Merge),
-            (Turn::Agents, Verb::FixCi),
-            (Turn::Agents, Verb::Working)
-        ]
-    );
-    let r = row(&with_ticket("PA-1"), claim(true), true, &remotes);
-    assert_eq!(
-        moves(&r),
-        [(Turn::You, Verb::Merge), (Turn::You, Verb::FixCi)]
-    );
 }
 
 #[test]
@@ -292,10 +243,7 @@ fn the_doc_leads_and_the_ticket_follows() {
         drift(&r),
         [pair("status", "In progress"), pair("priority", "High")]
     );
-    assert_eq!(
-        moves(&r),
-        [(Turn::You, Verb::Start), (Turn::You, Verb::Sync)]
-    );
+    assert_eq!((r.status, facts(&r)), (Status::Todo, vec![Is::Differs]));
 
     d.priority = None;
     let with_pr = [
@@ -342,11 +290,11 @@ fn an_epic_starts_with_its_first_ticket() {
     let r = w.row(&with_ticket("PA-1"), Local::default(), true);
     assert_eq!(r.drift[0].fix, Some(Write::Status(Phase::Progress)));
     let r = w.row(&with_ticket("PA-1"), Local::default(), false);
-    assert_eq!(moves(&r), [(Turn::Queue, Verb::Queued)]);
+    assert_eq!((r.status, facts(&r)), (Status::Todo, vec![]));
 }
 
 #[test]
-fn finished_work_is_closed_out_then_folded_then_gone() {
+fn work_ends_when_its_ticket_does() {
     let i = Item {
         doc: Some("x".into()),
         ..with_ticket("PA-1")
@@ -361,15 +309,16 @@ fn finished_work_is_closed_out_then_folded_then_gone() {
         true,
         &[t(Phase::Review), d.clone(), Remote::Pr(merged)],
     );
-    assert_eq!(moves(&r), [(Turn::You, Verb::CloseOut)]);
+    assert_eq!(r.status, Status::Review);
+    assert!(r.is(Is::Merged));
     let r = row(&i, Local::default(), true, &[t(Phase::Done), d]);
-    assert_eq!(moves(&r), [(Turn::You, Verb::Fold)]);
+    assert_eq!((r.status, facts(&r)), (Status::Closed, vec![Is::DocLeft]));
     let r = row(&i, Local::default(), true, &[t(Phase::Done)]);
-    assert_eq!(moves(&r), [(Turn::Closed, Verb::Closed)]);
+    assert!(r.over());
 }
 
 #[test]
-fn a_close_you_havent_seen_asks_for_a_look() {
+fn a_close_stays_in_sight_until_seen_or_when_it_fires_again() {
     let i = Item {
         closed: Some(Closed {
             outcome: Outcome::Fixed,
@@ -398,21 +347,21 @@ fn a_close_you_havent_seen_asks_for_a_look() {
     let before = fired("2026-12-09T00:00:00.000Z");
     let after = fired("2026-12-11T00:00:00.000Z");
     let r = row(&i, local(None), false, std::slice::from_ref(&before));
-    assert_eq!(moves(&r), [(Turn::You, Verb::Check)]);
-    assert_eq!(r.next[0].target.as_deref(), Some("fixed"));
+    assert_eq!(r.status, Status::Closed);
+    assert!(r.unread && facts(&r).is_empty() && !r.over());
 
     let seen = Some("2026-12-10T12:00:00.000Z");
     let r = row(&i, local(seen), false, std::slice::from_ref(&before));
-    assert_eq!(moves(&r), [(Turn::Closed, Verb::Closed)]);
-    // It fires again after you saw it closed, and stops asking once you have seen that too.
+    assert!(r.over());
+    // It fires again after you saw it closed, until you have seen that too.
     let r = row(&i, local(seen), false, std::slice::from_ref(&after));
-    assert_eq!(moves(&r), [(Turn::You, Verb::Recurred)]);
+    assert_eq!((r.status, facts(&r)), (Status::Closed, vec![Is::Recurred]));
     let r = row(&i, local(Some("2026-12-12T00:00:00.000Z")), false, &[after]);
-    assert_eq!(moves(&r), [(Turn::Closed, Verb::Closed)]);
+    assert!(r.over());
 }
 
 #[test]
-fn acknowledged_is_quiet_until_news_but_a_question_never_is() {
+fn seen_lasts_until_news() {
     let remotes = [Remote::Ticket(ticket("PA-1", Phase::Progress))];
     let i = with_ticket("PA-1");
     let local = |news: &str| Local {
@@ -421,16 +370,16 @@ fn acknowledged_is_quiet_until_news_but_a_question_never_is() {
         ..Default::default()
     };
     let r = row(&i, local("2026-12-09T00:00:00.000Z"), true, &remotes);
-    assert!(r.quiet && !r.unread);
+    assert!(!r.unread);
     let r = row(&i, local("2026-12-11T00:00:00.000Z"), true, &remotes);
-    assert!(!r.quiet && r.unread);
+    assert!(r.unread);
 
     // News at a source counts like news here.
     let me = me();
     let mut w = World::new(&me, true, &remotes, NOW);
     w.news
         .insert(ticket_key("PA-1"), "2026-12-11T00:00:00.000Z".into());
-    assert!(!w.row(&i, local("2026-12-09T00:00:00.000Z"), false).quiet);
+    assert!(w.row(&i, local("2026-12-09T00:00:00.000Z"), false).unread);
 
     let mut asked = local("2026-12-09T00:00:00.000Z");
     asked.asks = vec![Ask {
@@ -445,12 +394,11 @@ fn acknowledged_is_quiet_until_news_but_a_question_never_is() {
         answered_at: None,
     }];
     let r = row(&i, asked, true, &remotes);
-    assert!(!r.quiet);
-    assert_eq!(moves(&r)[0], (Turn::You, Verb::Answer));
+    assert_eq!((r.unread, facts(&r)), (false, vec![Is::Question]));
 }
 
 #[test]
-fn waiting_holds_everything_until_its_date() {
+fn a_wait_ends_on_its_date() {
     let hold = |until: &str| Item {
         waiting: Some(Waiting {
             on: Some("Ana".into()),
@@ -459,13 +407,13 @@ fn waiting_holds_everything_until_its_date() {
         ..item()
     };
     let r = row(&hold("2026-12-24"), Local::default(), false, &[]);
-    assert_eq!(moves(&r), [(Turn::Others, Verb::Wait)]);
+    assert_eq!((r.status, facts(&r)), (Status::Open, vec![Is::Waiting]));
     let r = row(&hold("2026-12-23"), Local::default(), false, &[]);
-    assert_eq!(moves(&r), [(Turn::You, Verb::Chase)]);
+    assert_eq!(facts(&r), [Is::Due]);
 }
 
 #[test]
-fn a_write_shows_at_once_and_a_failed_one_asks() {
+fn a_write_shows_at_once_and_a_failed_one_says_so() {
     let i = with_ticket("PA-1");
     let remotes = [Remote::Ticket(ticket("PA-1", Phase::Todo))];
     let op = |state| Local {
@@ -488,29 +436,26 @@ fn a_write_shows_at_once_and_a_failed_one_asks() {
         Some(Phase::Progress)
     );
     let r = row(&i, op(OpState::Failed), true, &remotes);
-    assert_eq!(
-        (r.phase, moves(&r)[0]),
-        (Some(Phase::Todo), (Turn::You, Verb::Retry))
-    );
+    assert_eq!((r.phase, facts(&r)), (Some(Phase::Todo), vec![Is::Refused]));
 }
 
 #[test]
-fn only_an_open_tracks_ruling_is_your_turn() {
+fn only_an_open_tracks_ruling_is_told() {
     let mut d = doc("x", Stage::Feature, Some("PA-1"));
     d.rulings = vec!["whether it stays".into()];
     let i = Item {
         doc: Some("x".into()),
         ..with_ticket("PA-1")
     };
-    let first = |stage, phase| {
+    let ruling = |stage, phase| {
         let mut d = d.clone();
         d.stage = stage;
         let t = Remote::Ticket(ticket("PA-1", phase));
-        moves(&row(&i, Local::default(), true, &[t, Remote::Doc(d)]))[0].1
+        row(&i, Local::default(), true, &[t, Remote::Doc(d)]).is(Is::Ruling)
     };
-    assert_eq!(first(Stage::Feature, Phase::Progress), Verb::Answer);
-    assert_ne!(first(Stage::Backlog, Phase::Todo), Verb::Answer);
-    assert_eq!(first(Stage::Feature, Phase::Done), Verb::Fold);
+    assert!(ruling(Stage::Feature, Phase::Progress));
+    assert!(!ruling(Stage::Backlog, Phase::Todo));
+    assert!(!ruling(Stage::Feature, Phase::Done));
 }
 
 #[test]
@@ -533,8 +478,10 @@ fn filters_combine() {
     for (q, want) in [
         ("", true),
         ("pa-1 title", true),
-        ("is:epic turn:queue", true),
-        ("is:epic turn:you", false),
+        ("is:epic status:review", true),
+        ("status:in-review", true),
+        ("is:epic status:to-do", false),
+        ("is:approved", false),
         ("who:me", true),
         ("nope", false),
         ("#1", true),
@@ -544,40 +491,33 @@ fn filters_combine() {
 }
 
 #[test]
-fn merged_work_on_an_unstarted_ticket_is_closed_out_unless_it_is_shelved() {
-    let mut merged = pr(1, "PA-1: x");
-    merged.state = PrState::Merged;
-    let t = Remote::Ticket(ticket("PA-1", Phase::Todo));
-    let r = row(
-        &with_ticket("PA-1"),
-        Local::default(),
-        true,
-        &[t.clone(), Remote::Pr(merged.clone())],
-    );
-    assert_eq!(moves(&r), [(Turn::You, Verb::CloseOut)]);
+fn a_doc_without_a_ticket_stands_where_its_folder_says() {
     let i = Item {
         doc: Some("x".into()),
-        ..with_ticket("PA-1")
+        ..item()
     };
-    let d = Remote::Doc(doc("x", Stage::Backlog, Some("PA-1")));
-    let r = row(&i, Local::default(), true, &[t, d, Remote::Pr(merged)]);
-    assert_eq!(moves(&r), [(Turn::Queue, Verb::Queued)]);
+    for (stage, want) in [
+        (Stage::Backlog, Status::Idea),
+        (Stage::Design, Status::Idea),
+        (Stage::Feature, Status::Open),
+    ] {
+        let r = row(
+            &i,
+            Local::default(),
+            true,
+            &[Remote::Doc(doc("x", stage, None))],
+        );
+        assert_eq!(r.status, want);
+    }
 }
 
 #[test]
-fn your_failing_pr_on_someone_elses_ticket_is_yours() {
-    let mut t = ticket("PA-1", Phase::Review);
-    t.assignee = Some(person("ana"));
-    let mut p = pr(1, "PA-1: x");
-    p.ci = Ci::Fail;
-    let r = row(
-        &with_ticket("PA-1"),
-        Local::default(),
-        true,
-        &[Remote::Ticket(t), Remote::Pr(p)],
-    );
-    assert_eq!(
-        moves(&r),
-        [(Turn::You, Verb::FixCi), (Turn::Others, Verb::Theirs)]
-    );
+fn a_merged_pr_is_told_once_none_is_open() {
+    let mut merged = pr(1, "PA-1: x");
+    merged.state = PrState::Merged;
+    let t = Remote::Ticket(ticket("PA-1", Phase::Review));
+    let merged = Remote::Pr(merged);
+    let all = [t, merged, Remote::Pr(pr(2, "PA-1: y"))];
+    let told = |n| row(&with_ticket("PA-1"), Local::default(), true, &all[..n]).is(Is::Merged);
+    assert!(told(2) && !told(3));
 }

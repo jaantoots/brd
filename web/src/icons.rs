@@ -34,7 +34,6 @@ icons! {
     RECURRED r#"<path d="M2.700 7a5.400 5.400 0 0 1 9.700-2.200M13.300 9a5.400 5.400 0 0 1-9.700 2.200M12.700 1.800v3.200H9.500M3.300 14.200V11h3.200"/><circle class="f" cx="8" cy="8" r="1.500"/>"#
     MERGE r#"<circle cx="4" cy="3.300" r="1.600"/><circle cx="4" cy="12.700" r="1.600"/><circle cx="12" cy="8.700" r="1.600"/><path d="M4 4.900v6.200M4 5c.3 2.600 2.600 3.700 6.400 3.700"/>"#
     FIX_CI r#"<circle cx="8" cy="8" r="6"/><path d="M5.600 5.600l4.800 4.800M10.400 5.600l-4.800 4.800"/>"#
-    REBASE r#"<path d="M1.500 4h3.300l6 8H14M1.500 12h3.300l1.700-2.300M9.200 6.200L10.800 4H14M12 1.800L14.200 4 12 6.200M12 9.800l2.200 2.200-2.200 2.200"/>"#
     ADDRESS r#"<path d="M2 2.750h12v8.500H7.500L4 14v-2.750H2zM5 5.700h6M5 8.300h4"/>"#
     REVIEW_PR r#"<path d="M1.300 8S3.800 3.700 8 3.700c1.500 0 2.800.5 3.800 1.200M14.700 8S12.200 12.300 8 12.300 1.300 8 1.300 8M8 9.800a1.800 1.800 0 1 0 0-3.600 1.800 1.800 0 0 0 0 3.600M12.500 1.500v5M10 4h5"/>"#
     FINISH r#"<path d="M3 13l.7-3 7.600-7.600 2.300 2.300L6 12.300zM9.700 4l2.300 2.300"/>"#
@@ -42,17 +41,15 @@ icons! {
     FOLD r#"<path d="M2.500 9v4.500h11V9M8 1.800v7.500M4.800 6.300L8 9.500l3.200-3.200"/>"#
     SYNC r#"<path d="M2.500 5.750h11M2.500 10.250h11M10.500 2l-5 12"/>"#
     CHASE r#"<circle cx="8" cy="8.800" r="5.200"/><path d="M8 5.800v3l2.200 1.500M6 1.500h4"/>"#
-    CHECK r#"<path d="M1.300 8S3.800 3.700 8 3.700 14.700 8 14.700 8 12.200 12.300 8 12.300 1.300 8 1.300 8z"/><circle class="f" cx="8" cy="8" r="1.900"/>"#
     START r#"<path d="M4.500 2.700v10.600L13 8z"/>"#
     WORKING r#"<path d="M3 4l4 4-4 4M8.500 12.500h5"/>"#
     REVIEW r#"<circle cx="6" cy="5" r="2.500"/><path d="M1.500 13.500c0-3 1.700-4.500 4.500-4.500.900 0 1.700.200 2.300.500"/><path class="f" d="M8.700 11.700h1.600v1.600H8.700zM11.200 11.700h1.600v1.600h-1.600zM13.700 11.700h1.600v1.600h-1.600z"/>"#
     STACKED r#"<path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3"/>"#
     WAIT r#"<path d="M4 2h8M4 14h8M5 2c0 4 6 4.500 6 6s-6 2-6 6M11 2c0 4-6 4.500-6 6s6 2 6 6"/>"#
     PERSON r#"<circle cx="8" cy="5" r="2.700"/><path d="M2.700 14c0-3.300 2-4.800 5.300-4.800s5.300 1.500 5.300 4.800"/>"#
-    QUEUED r#"<path class="f" d="M7 7h2v2H7z"/>"#
     HELD r#"<path d="M3.500 7.200h9v6.300h-9zM5.500 7V4.800a2.500 2.500 0 0 1 5 0V7"/>"#
+    DOT r#"<path class="f" d="M5.500 5.500h5v5h-5z"/>"#
     CLOSED r#"<path d="M3 8.500l3.300 3.300L13 4.500"/>"#
-    ASIDE r#"<path d="M1.500 7S4 10.500 8 10.500 14.500 7 14.500 7M4.300 9.500L3 11.800M8 10.500v2.800M11.700 9.500l1.300 2.300"/>"#
     TODO r#"<circle cx="8" cy="8" r="5.300"/>"#
     PROGRESS r#"<circle cx="8" cy="8" r="5.300"/><path class="f" d="M8 4.700a3.300 3.300 0 0 1 0 6.600z"/>"#
     IN_REVIEW r#"<circle cx="8" cy="8" r="5.300"/><path class="f" d="M8 4.700a3.300 3.300 0 1 1-3.300 3.300H8z"/>"#
@@ -87,7 +84,6 @@ icons! {
     CONFLICT r#"<path d="M8 2.200L14.500 13.500h-13zM8 6.500v3.500"/><path class="f" d="M7.250 11h1.500v1.300h-1.500z"/>"#
     SEEN r#"<path d="M2.500 13.500h11M5 11V4M9 11V7M13 11V2.500"/>"#
     UP r#"<path d="M8 13.500V3M4 7l4-4 4 4"/>"#
-    SPACE r#"<path d="M2 7.500v4h12v-4"/>"#
     REFRESH r#"<path d="M13.300 8a5.300 5.300 0 1 1-1.700-3.900M13.400 1.700v3h-3"/>"#
     UNDO r#"<path d="M3 6.500h6.500a3.600 3.600 0 0 1 0 7.200H6M6 3L2.700 6.500 6 10"/>"#
     FIND r#"<circle cx="6.800" cy="6.800" r="4.300"/><path d="M10 10l4 4"/>"#
@@ -100,31 +96,46 @@ icons! {
     CLOCK r#"<circle cx="8" cy="8" r="5.700"/><path d="M8 4.700V8l2.500 1.500"/>"#
 }
 
-pub fn verb(v: Verb) -> Icon {
-    match v {
-        Verb::Answer => ANSWER,
-        Verb::Retry => RETRY,
-        Verb::Recurred => RECURRED,
-        Verb::Merge => MERGE,
-        Verb::FixCi => FIX_CI,
-        Verb::Rebase => REBASE,
-        Verb::Address => ADDRESS,
-        Verb::ReviewPr => REVIEW_PR,
-        Verb::CloseOut => CLOSE_OUT,
-        Verb::Fold => FOLD,
-        Verb::Chase => CHASE,
-        Verb::Check => CHECK,
-        Verb::Finish => FINISH,
-        Verb::Start | Verb::PickUp => START,
-        Verb::Sync => SYNC,
-        Verb::Working => WORKING,
-        Verb::Review => REVIEW,
-        Verb::Stacked => STACKED,
-        Verb::Wait => WAIT,
-        Verb::Theirs => PERSON,
-        Verb::Queued => QUEUED,
-        Verb::Held => HELD,
-        Verb::Closed => CLOSED,
+pub fn fact(is: Is) -> Icon {
+    match is {
+        Is::Question | Is::Ruling => ANSWER,
+        Is::Refused => RETRY,
+        Is::Recurred => RECURRED,
+        Is::Due => CHASE,
+        Is::Waiting => WAIT,
+        Is::Differs => SYNC,
+        Is::DocLeft => FOLD,
+        Is::Merged => MERGE,
+        Is::CiFailing => FIX_CI,
+        Is::Conflict => CONFLICT,
+        Is::Changes => CHANGES,
+        Is::Threads => ADDRESS,
+        Is::Approved => APPROVED,
+        Is::ReviewAsked => REVIEW_PR,
+        Is::InReview => REVIEW,
+        Is::Draft => FINISH,
+        Is::Stacked => STACKED,
+    }
+}
+
+/// Where an item stands, by its ticket when it has one.
+pub fn status(r: &Row) -> Icon {
+    match (r.status, r.phase, &r.closed) {
+        (Status::Closed, None, Some(c)) => outcome(c.outcome),
+        (_, Some(p), _) => phase(p),
+        (Status::Closed, ..) => CLOSED,
+        _ => kind(&r.kind),
+    }
+}
+
+pub fn group(s: Status) -> Icon {
+    match s {
+        Status::Progress => PROGRESS,
+        Status::Review => IN_REVIEW,
+        Status::Open => LOCAL,
+        Status::Todo => TODO,
+        Status::Idea => IDEA,
+        Status::Closed => DONE,
     }
 }
 

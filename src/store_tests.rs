@@ -236,7 +236,7 @@ fn your_own_close_is_not_news_but_an_agents_is() {
         .map(|r| r.id)
         .collect();
     assert_eq!(open, [b]);
-    assert_eq!(s.row(b).unwrap().next[0].verb, Verb::Check);
+    assert!(s.row(b).unwrap().unread);
     let prior = s.mark(b, Some(&now())).unwrap();
     assert!(s.view("local", false).unwrap().rows.is_empty());
     s.mark(b, prior.as_deref()).unwrap();
@@ -274,7 +274,7 @@ fn an_ask_is_answered_once_by_number_or_words() {
     };
     let a = s.ask(id, new("2")).unwrap();
     assert_eq!(a.default.as_deref(), Some("Drop"));
-    assert_eq!(s.row(id).unwrap().next[0].verb, Verb::Answer);
+    assert!(s.row(id).unwrap().is(Is::Question));
     assert_eq!(s.answer(a.id, "1").unwrap().answer.as_deref(), Some("Keep"));
     assert!(matches!(s.answer(a.id, "2"), Err(Error::Conflict(_))));
     let b = s.ask(id, new("keep")).unwrap();
@@ -282,7 +282,7 @@ fn an_ask_is_answered_once_by_number_or_words() {
         s.answer(b.id, "Neither: 3").unwrap().answer.as_deref(),
         Some("Neither: 3")
     );
-    assert_ne!(s.row(id).unwrap().next[0].verb, Verb::Answer);
+    assert!(!s.row(id).unwrap().is(Is::Question));
 }
 
 #[test]
@@ -394,7 +394,7 @@ fn joining_keeps_what_was_said_on_both() {
     for a in asks {
         s.answer(a.id, "yes").unwrap();
     }
-    assert_ne!(s.row(ticket_item).unwrap().next[0].verb, Verb::Answer);
+    assert!(!s.row(ticket_item).unwrap().is(Is::Question));
 }
 
 #[test]
@@ -527,7 +527,7 @@ fn writes_queue_replace_and_undo() {
 
     let b = s.next_op().unwrap().unwrap();
     s.finish_op(&b, Err("no".into())).unwrap();
-    assert_eq!(s.row(id).unwrap().next[0].verb, Verb::Retry);
+    assert!(s.row(id).unwrap().is(Is::Refused));
     assert_eq!(s.retry_op(b.id).unwrap().state, OpState::Queued);
     s.drop_op(b.id).unwrap();
     assert!(s.row(id).unwrap().ops.is_empty());
@@ -610,10 +610,18 @@ fn columns_become_state() {
     let s = Store::open(&path, "web").unwrap();
     assert!(dir.path().join("brd.v3-backup.db").exists());
     let rows = s.view("b", true).unwrap().rows;
-    let verb = |id: i64| rows.iter().find(|r| r.id == id).unwrap().next[0].verb;
+    let is = |id: i64| {
+        let r = rows.iter().find(|r| r.id == id).unwrap();
+        (r.status, r.is(Is::Waiting), r.over())
+    };
     assert_eq!(
-        [1, 2, 3, 4].map(verb),
-        [Verb::PickUp, Verb::Wait, Verb::Check, Verb::Closed]
+        [1, 2, 3, 4].map(is),
+        [
+            (Status::Open, false, false),
+            (Status::Open, true, false),
+            (Status::Closed, false, false),
+            (Status::Closed, false, true)
+        ]
     );
     assert_eq!(s.item(1).unwrap().brief, "long");
     assert_eq!(s.item(1).unwrap().updated_at, "2026-12-01T00:00:00.000Z");
@@ -673,7 +681,7 @@ fn notes_say_how_an_item_ended() {
 }
 
 #[test]
-fn an_expired_wait_and_a_silent_agent_come_back() {
+fn an_expired_wait_is_told_and_a_silent_agent_is_news() {
     let mut s = store();
     let (a, b) = (add(&mut s, "a", &[]).id, add(&mut s, "b", &[]).id);
     let waiting = Some(Some(Waiting {
@@ -693,15 +701,15 @@ fn an_expired_wait_and_a_silent_agent_come_back() {
         s.mark(id, Some(&now())).unwrap();
     }
     let r = s.row(a).unwrap();
-    assert_eq!((r.next[0].verb, r.quiet), (Verb::Chase, false));
-    assert!(s.row(b).unwrap().quiet);
-    // It goes stale after you set the item aside.
+    assert!(r.is(Is::Due) && !r.unread);
+    assert!(!s.row(b).unwrap().unread);
+    // It goes stale after you looked.
     let (beat, acked) = (ago(CLAIM_MINUTES * 60 + 60), ago(CLAIM_MINUTES * 60));
     s.conn
         .execute("UPDATE claims SET beat = ?1", [beat])
         .unwrap();
     s.mark(b, Some(&acked)).unwrap();
-    assert!(!s.row(b).unwrap().quiet);
+    assert!(s.row(b).unwrap().unread);
 }
 
 #[test]
@@ -794,7 +802,7 @@ fn a_conflict_github_is_still_working_out_stands() {
     };
     s.apply(&b, f).unwrap();
     let r = s.row(id).unwrap();
-    assert_eq!((r.next[0].verb, r.unread), (Verb::Rebase, false));
+    assert!(r.is(Is::Conflict) && !r.unread);
 }
 
 #[test]
@@ -804,7 +812,7 @@ fn a_pr_that_waits_on_your_review_is_an_item() {
     (p.author, p.requested) = ("ana".into(), vec!["me".into()]);
     sync(&mut s, vec![], vec![], vec![p]);
     let rows = s.view("synced", false).unwrap().rows;
-    assert_eq!(rows[0].next[0].verb, Verb::ReviewPr);
+    assert!(rows[0].is(Is::ReviewAsked));
 }
 
 #[test]
@@ -834,14 +842,14 @@ fn your_close_settles_older_news_and_opening_it_again_undoes_that() {
     s.add_occurrence(id, Occurrence::default()).unwrap();
     s.actor = "web".into();
     close(&mut s, id, Outcome::NoAction, None).unwrap();
-    assert_eq!(s.row(id).unwrap().next[0].verb, Verb::Closed);
+    assert!(s.row(id).unwrap().over());
     let open = ItemPatch {
         closed: Some(None),
         ..Default::default()
     };
     s.patch_item(id, open).unwrap();
     let r = s.row(id).unwrap();
-    assert_eq!((r.next[0].verb, r.quiet), (Verb::PickUp, false));
+    assert_eq!((r.status, r.unread), (Status::Open, true));
 }
 
 #[test]

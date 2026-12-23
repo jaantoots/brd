@@ -93,6 +93,8 @@ pub enum Mode {
     Went(i64, Outcome),
     /// A new ticket can't be taken back, so it is shown first.
     Ticket(i64),
+    /// The write Jira refused, once more or not at all.
+    Retry(i64),
     /// Which of its open PRs.
     Prs(i64),
     Link(i64),
@@ -111,8 +113,14 @@ impl Mode {
                 | Self::Priority(_)
                 | Self::Outcome(_)
                 | Self::Ticket(_)
+                | Self::Retry(_)
                 | Self::Prs(_)
         )
+    }
+
+    /// Its choices are values of a Jira field, and the choice writes it.
+    pub fn writes(&self) -> bool {
+        matches!(self, Self::Status(_) | Self::Priority(_) | Self::Assign(_))
     }
 
     /// Its text can have line breaks.
@@ -133,6 +141,7 @@ impl Mode {
             | Self::Outcome(id)
             | Self::Went(id, _)
             | Self::Ticket(id)
+            | Self::Retry(id)
             | Self::Prs(id)
             | Self::Link(id)
             | Self::Edit(id, ..) => Some(*id),
@@ -200,6 +209,7 @@ impl Mode {
             Self::HoldOn(_) | Self::HoldUntil(..) => icons::WAIT,
             Self::Outcome(_) | Self::Went(..) => icons::CLOSE_OUT,
             Self::Ticket(_) => icons::JIRA,
+            Self::Retry(_) => icons::RETRY,
             Self::Prs(_) => icons::PR,
             Self::Link(_) => icons::OUT,
             Self::New(_) => icons::PLUS,
@@ -210,7 +220,7 @@ impl Mode {
     /// What is asked, in the empty prompt.
     pub fn asks(&self) -> String {
         match self {
-            Self::Filter => "words, turn:you, is:merge, who:name, repo:name".into(),
+            Self::Filter => "words, status:review, is:ci-failing, who:name, repo:name".into(),
             Self::Command => "command".into(),
             Self::Board => "board".into(),
             Self::Status(_) => "status".into(),
@@ -224,6 +234,7 @@ impl Mode {
             Self::Went(_, Outcome::HandedOff) => "to whom".into(),
             Self::Went(..) => "ticket key or URL".into(),
             Self::Ticket(_) => "⏎ creates this ticket".into(),
+            Self::Retry(_) => "Jira refused this".into(),
             Self::Prs(_) => "open which".into(),
             Self::Link(_) => "link: a URL, or a ticket key".into(),
             Self::New(s) | Self::Edit(_, _, s) if s.at == 0 => "title".into(),
@@ -253,6 +264,8 @@ pub enum Pick {
     Board(String),
     /// A PR, by its address.
     Pr(String),
+    Again,
+    Drop,
     Run(Act),
 }
 
@@ -301,17 +314,9 @@ fn digit(i: usize) -> String {
     }
 }
 
-/// An item's open PRs, the one its move is on first.
+/// An item's open PRs, by stack.
 pub fn open_prs(r: &Row) -> Vec<&RowPr> {
-    let mut all: Vec<&RowPr> = marks::stacks(r).into_iter().flatten().flatten().collect();
-    let on = r.next.iter().find_map(|n| {
-        let url = n.url.as_deref()?;
-        all.iter().position(|p| p.pr.url == url)
-    });
-    if let Some(i) = on {
-        all[..=i].rotate_right(1);
-    }
-    all
+    marks::stacks(r).into_iter().flatten().flatten().collect()
 }
 
 /// What the choices are drawn from.
@@ -367,21 +372,24 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
             .map(|(i, b)| {
                 let pick = Pick::Board(b.board.slug.clone());
                 Choice {
-                    note: if b.pressing > 0 {
-                        b.pressing.to_string()
-                    } else {
-                        String::new()
+                    note: match b.questions {
+                        0 => String::new(),
+                        n => n.to_string(),
                     },
                     ..Choice::new(digit(i), None, &b.board.name, pick).now(b.board.slug == k.slug)
                 }
             })
             .collect(),
+        Mode::Retry(_) => vec![
+            Choice::new("r", Some(icons::RETRY), "Try again", Pick::Again),
+            Choice::new("d", Some(icons::FAIL), "Drop it", Pick::Drop),
+        ],
         Mode::Prs(_) => (k.row.into_iter().flat_map(open_prs).enumerate())
             .map(|(i, p)| Choice {
                 note: p.pr.bare_title().into(),
                 ..Choice::new(
                     digit(i),
-                    Some(p.next.map_or(icons::PR, icons::verb)),
+                    Some(p.is.first().map_or(icons::PR, |i| icons::fact(*i))),
                     p.pr.id().short(),
                     Pick::Pr(p.pr.url.clone()),
                 )
@@ -507,7 +515,7 @@ pub fn http(t: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::moves::tests::row;
+    use crate::facts::tests::row;
 
     fn known<'a>(row: Option<&'a Row>, people: &'a [Person], text: &'a str) -> Known<'a> {
         Known {
@@ -530,7 +538,12 @@ mod tests {
             to: None,
             at: None,
         });
-        for m in [Mode::Status(1), Mode::Priority(1), Mode::Outcome(1)] {
+        for m in [
+            Mode::Status(1),
+            Mode::Priority(1),
+            Mode::Outcome(1),
+            Mode::Retry(1),
+        ] {
             let all = choices(&m, &known(Some(&r), &[], ""));
             let keys: std::collections::HashSet<_> = all.iter().map(|c| &c.key).collect();
             assert_eq!(keys.len(), all.len(), "{m:?}");
@@ -584,23 +597,6 @@ mod tests {
         // Gone: the first, as with nothing highlighted yet.
         assert_eq!(held(&list(&[p("1", "Ada")]), Some(&hot)), 0);
         assert_eq!(held(&after, None), 0);
-    }
-
-    #[test]
-    fn the_pr_a_move_is_on_comes_first_and_the_rest_by_stack() {
-        use crate::marks::tests::pr;
-        let mut r = row(1);
-        assert!(open_prs(&r).is_empty());
-        r.prs = vec![
-            pr("a", 1, None, Some(Verb::Review)),
-            pr("a", 2, Some(1), Some(Verb::FixCi)),
-            pr("a", 3, Some(2), Some(Verb::Stacked)),
-        ];
-        let mut n = crate::moves::tests::next(Turn::You, Verb::FixCi, "a#2");
-        n.url = Some(r.prs[1].pr.url.clone());
-        r.next = vec![n];
-        let numbers: Vec<u64> = open_prs(&r).iter().map(|p| p.pr.number).collect();
-        assert_eq!(numbers, [2, 1, 3]);
     }
 
     #[test]
