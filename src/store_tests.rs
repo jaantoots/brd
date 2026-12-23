@@ -644,6 +644,7 @@ fn columns_become_state() {
         [Verb::PickUp, Verb::Wait, Verb::Check, Verb::Closed]
     );
     assert_eq!(s.item(1).unwrap().brief, "long");
+    assert_eq!(s.item(1).unwrap().updated_at, "2026-12-01T00:00:00.000Z");
     assert_eq!(
         s.item(2).unwrap().waiting.unwrap().on.as_deref(),
         Some("Ana to confirm")

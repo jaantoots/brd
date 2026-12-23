@@ -2027,7 +2027,8 @@ fn check_closed(c: Closed, item: &Item) -> Result<Closed> {
         outcome => Ok(Closed {
             outcome,
             to,
-            at: Some(now()),
+            // Given when a close is put back.
+            at: c.at.or_else(|| Some(now())),
         }),
     }
 }

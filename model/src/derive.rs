@@ -251,6 +251,7 @@ impl<'a> World<'a> {
             .iter()
             .map(|p| p.updated_at.as_str())
             .chain(ticket.map(|t| t.updated_at.as_str()))
+            .chain(local.news_at.as_deref().filter(|_| !self.synced))
             .chain(
                 [item.updated_at.as_str()]
                     .into_iter()
@@ -436,7 +437,10 @@ impl<'a> World<'a> {
                 });
             }
             if let Some(d) = doc {
-                out.push(one(hands, Verb::Fold, Some(d.name.clone())));
+                out.push(Next {
+                    url: d.url.clone(),
+                    ..one(hands, Verb::Fold, Some(d.name.clone()))
+                });
             }
             // A closed ticket's open PRs still want something; its waits don't matter.
             out.extend(moves.into_iter().filter(|n| n.turn != Turn::Others));
@@ -506,7 +510,10 @@ impl<'a> World<'a> {
         } else if landed {
             one(hands, Verb::CloseOut, prs.first().map(|p| p.id().short()))
         } else if stage == Some(Stage::Feature) || started {
-            one(hands, Verb::Start, None)
+            Next {
+                url: doc.and_then(|d| d.url.clone()),
+                ..one(hands, Verb::Start, None)
+            }
         } else if stage == Some(Stage::Design) {
             one(Turn::Queue, Verb::Held, None)
         } else if self.synced {

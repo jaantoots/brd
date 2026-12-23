@@ -359,7 +359,8 @@ async fn item_act(
             let p: Priority = read(body)?;
             let r = run(&st, move |s| set_priority(s, id, p)).await;
             st.wake.notify_one();
-            return Ok(Json(json!({ "op": r?.0 })));
+            let Json((op, _)) = r?;
+            return Ok(Json(json!({ "op": op })));
         }
         _ => {
             run(&st, move |s| match act.as_str() {
