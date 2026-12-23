@@ -925,3 +925,11 @@ fn an_undo_is_for_the_ticket_it_wrote() {
         .unwrap();
     assert!(matches!(s.undo_op(op.id), Err(Error::Conflict(_))));
 }
+
+#[test]
+fn rules_this_version_refuses_dont_shut_the_board() {
+    let mut s = store();
+    sync(&mut s, vec![doc("a", None)], vec![], vec![]);
+    s.conn.execute("UPDATE rules SET text = 'old'", []).unwrap();
+    assert_eq!(s.view("synced", false).unwrap().rows.len(), 1);
+}

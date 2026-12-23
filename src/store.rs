@@ -1242,10 +1242,8 @@ fn rules(c: &Connection, board: &Board) -> Result<Rules> {
             r.get(0)
         })
         .optional()?;
-    // They were valid when they were stored.
-    text.map_or(Ok(Rules::default()), |t| {
-        docs::rules(&t).map_err(Error::BadRequest)
-    })
+    // Valid when stored, though perhaps not to this version: the next read brings them again.
+    Ok(text.and_then(|t| docs::rules(&t).ok()).unwrap_or_default())
 }
 
 fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
