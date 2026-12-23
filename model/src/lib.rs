@@ -641,6 +641,40 @@ pub struct PushRequest {
     pub force: bool,
 }
 
+/// A coding agent that can be started; for Claude, also the account it is signed in as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+impl Agent {
+    pub fn words(&self) -> String {
+        match &self.account {
+            Some(a) => format!("{} {a}", self.kind),
+            None => self.kind.clone(),
+        }
+    }
+}
+
+/// Where a new agent on an item would start, and which it can be.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Launch {
+    pub agents: Vec<Agent>,
+    /// The label of the herdr workspace.
+    pub workspace: String,
+    /// There is none yet.
+    pub new: bool,
+}
+
+/// What to start an agent on an item with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Prompt {
+    pub agent: Agent,
+    pub text: String,
+}
+
 impl Status {
     pub const ALL: [Self; 6] = [
         Self::Approval,

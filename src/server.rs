@@ -23,7 +23,7 @@ use tokio_stream::wrappers::WatchStream;
 use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
-use crate::{ops, sync};
+use crate::{herdr, ops, sync};
 use brd_model::*;
 
 /// How often sources are read while a page is open, and while none is.
@@ -112,6 +112,7 @@ pub fn app(state: AppState) -> Router {
         .route("/boards/{slug}/sync", post(sync_now))
         .route("/boards/{slug}/people", get(people))
         .route("/items/{id}", get(detail).patch(patch_item))
+        .route("/items/{id}/prompt", get(offer).post(prompt))
         .route("/items/{id}/{act}", post(item_act))
         .route("/links/{id}", axum::routing::delete(remove_link))
         .route("/asks/{id}/answer", post(answer))
@@ -330,6 +331,30 @@ async fn patch_item(
         s.row(id)
     })
     .await
+}
+
+/// Run something about an item in herdr. That takes seconds, so not while holding the store.
+async fn in_herdr<T: Send + 'static>(
+    st: &AppState,
+    id: i64,
+    f: impl FnOnce(&Row, &Board) -> Result<T, String> + Send + 'static,
+) -> ApiResult<T> {
+    let about = run(st, move |s| Ok((s.row(id)?, s.board_of(&s.item(id)?)?))).await;
+    let Json((row, board)) = about?;
+    let done = blocking(move || f(&row, &board)).await?;
+    Ok(Json(done.map_err(store::Error::BadRequest)?))
+}
+
+async fn offer(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Launch> {
+    in_herdr(&st, id, herdr::offer).await
+}
+
+async fn prompt(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Body(p): Body<Prompt>,
+) -> ApiResult<()> {
+    in_herdr(&st, id, move |r, b| herdr::launch(r, b, &p)).await
 }
 
 #[derive(Default, Deserialize)]

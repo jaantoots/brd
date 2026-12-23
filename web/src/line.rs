@@ -256,6 +256,16 @@ fn Prompt() -> impl IntoView {
             Mode::Edit(_, _, s) if s.at() > 0 => s.others().next().cloned().map(text).into_any(),
             Mode::Went(_, o) => ic(icons::outcome(*o), o.name()),
             Mode::HoldUntil(_, who) => text(who.clone()),
+            Mode::Prompt(id) => (app.launch.get())
+                .filter(|(of, _)| of == id)
+                .map(|(_, l)| {
+                    let (icon, says) = match l.new {
+                        true => (icons::PLUS, "new workspace"),
+                        false => (icons::RIGHT, "workspace"),
+                    };
+                    view! { {ic(icon, says)} {text(l.workspace)} }
+                })
+                .into_any(),
             Mode::Retry(_) => (row.iter().flat_map(|r| facts::failed(r)).map(written))
                 .collect::<Vec<_>>()
                 .into_any(),

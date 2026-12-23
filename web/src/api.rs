@@ -143,6 +143,16 @@ pub async fn answer(ask: i64, text: &str) -> Result<Ask> {
     post(format!("/asks/{ask}/answer"), &json!({ "answer": text })).await
 }
 
+/// The agents that can be started on an item, and where.
+pub async fn launch(id: i64) -> Result<Launch> {
+    get(format!("/items/{id}/prompt")).await
+}
+
+/// Start one. Answers once it runs.
+pub async fn prompt(id: i64, p: &Prompt) -> Result<()> {
+    post(format!("/items/{id}/prompt"), p).await
+}
+
 /// `retry`, `drop` or `undo`.
 pub async fn op(id: i64, act: &str) -> Result<Option<Op>> {
     post(format!("/ops/{id}/{act}"), &json!({})).await

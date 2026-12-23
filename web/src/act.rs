@@ -6,13 +6,16 @@ use brd_model::{Write, *};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::app::{App, Beside, End, Pane, Place, Sent};
+use crate::app::{App, Beside, End, Pane, Place, Sent, storage};
 use crate::facts;
 use crate::groups::{self, Sel};
 use crate::keys::{self, Act, url_of};
 use crate::mode::{self, Choice, Known, Mode, Pick, Steps};
 use crate::undo::{self, Back, Done, Note};
 use crate::{api, dom, icons};
+
+/// Where the browser keeps the agent started last.
+const AGENT: &str = "brd.agent";
 
 impl App {
     pub fn run(self, act: Act, key: &str) {
@@ -107,6 +110,7 @@ impl App {
             }
             Act::Priority => self.ask(Mode::Priority(id)),
             Act::Comment => self.ask(Mode::Comment(id)),
+            Act::Prompt => self.prepare(id),
             Act::Hold => self.hold(r),
             Act::Close => self.ask(Mode::Outcome(id)),
             Act::Ack => self.write(id, Note::new(icons::CLOSED, "seen", ""), async move {
@@ -251,6 +255,43 @@ impl App {
         if let Some(on) = r.waiting.as_ref().and_then(|w| w.on.clone()) {
             self.text.set(on);
         }
+    }
+
+    /// Ask for a new agent's prompt, with the agent started last highlighted.
+    fn prepare(self, id: i64) {
+        self.launch.set(None);
+        self.ask(Mode::Prompt(id));
+        let last = storage().and_then(|s| s.get_item(AGENT).ok().flatten());
+        if let Some(a) = last.and_then(|a| serde_json::from_str(&a).ok()) {
+            self.point(Pick::Agent(a));
+        }
+        self.look_for_agents(id);
+    }
+
+    fn look_for_agents(self, id: i64) {
+        spawn_local(async move {
+            let got = api::launch(id).await;
+            if self.mode.get_untracked() != Some(Mode::Prompt(id)) {
+                return;
+            }
+            match got {
+                Ok(l) => self.launch.set(Some((id, l))),
+                Err(e) => self.complain(e.to_string()),
+            }
+        });
+    }
+
+    fn start(self, id: i64, agent: Agent, text: String) {
+        if let (Some(s), Ok(a)) = (storage(), serde_json::to_string(&agent)) {
+            let _ = s.set_item(AGENT, &a);
+        }
+        let place = (self.launch).with_untracked(|l| l.as_ref().map(|(_, l)| l.workspace.clone()));
+        let what = format!("{} · {}", agent.words(), place.unwrap_or_default());
+        let note = Note::new(icons::WORKING, "prompted", what);
+        self.send(id, note, async move {
+            api::prompt(id, &Prompt { agent, text }).await?;
+            Ok(Back::No("the agent has its prompt already"))
+        });
     }
 
     fn push(self, id: i64, p: PushRequest) {
@@ -564,6 +605,9 @@ impl App {
                 people: view.as_ref().map_or(&[], |v| &v.people),
                 found: &self.found.get().1,
                 rows: view.as_ref().map_or(&[], |v| &v.rows),
+                agents: &(self.launch.get())
+                    .filter(|(id, _)| m.item() == Some(*id))
+                    .map_or(vec![], |(_, l)| l.agents),
                 boards: &self.boards.get(),
                 slug: &self.place.with(|p| p.slug.clone()),
                 text: &self.text.get(),
@@ -619,7 +663,10 @@ impl App {
 
     pub fn typed(self, text: String) {
         self.said.set(None);
-        self.hot.set(None);
+        // Which agent doesn't depend on what it is told.
+        if !matches!(self.mode.get_untracked(), Some(Mode::Prompt(_))) {
+            self.hot.set(None);
+        }
         match self.mode.get_untracked() {
             Some(Mode::Filter) => {
                 self.set_filter(text.clone());
@@ -654,6 +701,11 @@ impl App {
     }
 
     pub fn choose(self, pick: Pick) {
+        // Enter starts it, with the text.
+        if let Pick::Agent(_) = pick {
+            self.point(pick);
+            return dom::focus_prompt(false);
+        }
         let Some(m) = self.mode.get_untracked() else {
             return;
         };
@@ -715,6 +767,7 @@ impl App {
                     Ok(Back::ops(api::mark(id, &MarkRequest { prs, on }).await?))
                 });
             }
+            Pick::Agent(_) => {}
             Pick::Again => {
                 if let Some(r) = row {
                     self.retry(&r);
@@ -796,7 +849,18 @@ impl App {
                 self.mode.set(None);
                 self.focus(Pane::List);
             }
-            Mode::Comment(_) | Mode::Reply(..) | Mode::Link(_) if typed.is_empty() => {}
+            Mode::Comment(_) | Mode::Prompt(_) | Mode::Reply(..) | Mode::Link(_)
+                if typed.is_empty() => {}
+            Mode::Prompt(id) => {
+                let all = untrack(|| self.choices());
+                match all.get(untrack(|| self.hot_of(&all))).map(|c| &c.pick) {
+                    Some(Pick::Agent(a)) if self.ready_to_choose() => {
+                        self.start(id, a.clone(), typed);
+                    }
+                    None => self.look_for_agents(id),
+                    _ => {}
+                }
+            }
             Mode::Comment(id) => {
                 self.send(id, Note::new(icons::THREAD, "commented", ""), async move {
                     if let Some(op) = api::write(id, &Write::Comment(typed)).await? {

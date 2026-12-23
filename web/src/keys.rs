@@ -15,6 +15,7 @@ pub enum Act {
     Assign,
     Priority,
     Comment,
+    Prompt,
     Ticket,
     Mark,
     Hold,
@@ -124,6 +125,7 @@ pub const KEYS: &[Key] = keys! {
     ["p"] Priority "priority" "set the priority, in the doc and on the ticket"
         |c| row(c, |r| r.key.is_some() || r.stage.is_some());
     ["c"] Comment "comment" "comment on the ticket" ticket;
+    ["P"] Prompt "prompt" "prompt a new agent on the item, in herdr" item;
     ["t"] Ticket "ticket" "create its ticket in Jira; shown first"
         |c| row(c, |r| r.key.is_none() && r.kind != "pr" && facts::misnamed(r).is_none()) && c.jira.is_some_and(|j| j.project.is_some());
     ["m"] Mark "mark ready" "label its PRs ready for approval; shown first"
@@ -215,7 +217,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("u", ""),
         ("i", ""),
         ("o", ""),
-        ("p", ""),
+        ("p", "P"),
         ("[", ""),
         ("]", ""),
     ],

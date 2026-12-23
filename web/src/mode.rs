@@ -84,6 +84,8 @@ pub enum Mode {
     Priority(i64),
     Assign(i64),
     Comment(i64),
+    /// To a new agent.
+    Prompt(i64),
     /// On an item, to one of its questions.
     Reply(i64, i64),
     HoldOn(i64),
@@ -131,7 +133,8 @@ impl Mode {
 
     /// Its text can have line breaks.
     pub fn lines(&self) -> bool {
-        matches!(self, Self::Comment(_)) || matches!(self, Self::Edit(_, _, s) if s.at == 1)
+        matches!(self, Self::Comment(_) | Self::Prompt(_))
+            || matches!(self, Self::Edit(_, _, s) if s.at == 1)
     }
 
     /// The item it is about; the prompt stays on it wherever the cursor goes.
@@ -141,6 +144,7 @@ impl Mode {
             | Self::Priority(id)
             | Self::Assign(id)
             | Self::Comment(id)
+            | Self::Prompt(id)
             | Self::Reply(id, _)
             | Self::HoldOn(id)
             | Self::HoldUntil(id, _)
@@ -160,6 +164,7 @@ impl Mode {
     pub fn draft(&self) -> Option<String> {
         match self {
             Self::Comment(id) => Some(format!("comment {id}")),
+            Self::Prompt(id) => Some(format!("prompt {id}")),
             Self::Reply(_, ask) => Some(format!("reply {ask}")),
             _ => None,
         }
@@ -212,6 +217,7 @@ impl Mode {
             Self::Priority(_) => icons::HIGH,
             Self::Assign(_) => icons::PERSON,
             Self::Comment(_) => icons::THREAD,
+            Self::Prompt(_) => icons::WORKING,
             Self::Reply(..) => icons::ANSWER,
             Self::HoldOn(_) | Self::HoldUntil(..) => icons::WAIT,
             Self::Outcome(_) | Self::Went(..) => icons::CLOSE_OUT,
@@ -235,6 +241,7 @@ impl Mode {
             Self::Priority(_) => "priority".into(),
             Self::Assign(_) => "assign to".into(),
             Self::Comment(_) => "comment, as markdown; shift ⏎ for a new line".into(),
+            Self::Prompt(_) => "prompt a new agent; tab chooses which".into(),
             Self::Reply(..) => "answer".into(),
             Self::HoldOn(_) => "waiting on whom, or what".into(),
             Self::HoldUntil(..) => "until: 12-28, mon, +3 or nothing".into(),
@@ -277,6 +284,7 @@ pub enum Pick {
     Drop,
     /// PRs by key, and whether they are ready.
     Mark(Vec<String>, bool),
+    Agent(Agent),
     Run(Act),
 }
 
@@ -336,6 +344,7 @@ pub struct Known<'a> {
     pub people: &'a [Person],
     pub found: &'a [Person],
     pub rows: &'a [std::sync::Arc<Row>],
+    pub agents: &'a [Agent],
     pub boards: &'a [BoardSummary],
     pub slug: &'a str,
     pub text: &'a str,
@@ -423,6 +432,12 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
                 })
                 .collect()
         }
+        Mode::Prompt(_) => (k.agents.iter())
+            .map(|a| Choice {
+                note: a.account.clone().unwrap_or_default(),
+                ..Choice::new("", None, &a.kind, Pick::Agent(a.clone()))
+            })
+            .collect(),
         Mode::Retry(_) => vec![
             Choice::new("r", Some(icons::RETRY), "Try again", Pick::Again),
             Choice::new("d", Some(icons::FAIL), "Drop it", Pick::Drop),
@@ -566,6 +581,7 @@ mod tests {
             people,
             found: people,
             rows: &[],
+            agents: &[],
             boards: &[],
             slug: "",
             text,

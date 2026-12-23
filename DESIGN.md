@@ -121,6 +121,17 @@ keeps a repo's PRs from holding up the rest of the item.
 - **Brief.** Only an item with no ticket or doc has one: what happens, in at most 280 characters. Evidence
   belongs on the ticket. Longer descriptions from before stay readable and can only be shortened.
 
+## Starting an agent
+
+`P` starts Claude or Codex on an item, in a new pane of its track's herdr workspace. brd keeps nothing of it: herdr shows the
+agent, and the agent claims the item itself.
+
+- **The preface only names the item** and the command that shows it. What to do is yours to say.
+- **The prompt is in the agent's hands from the start**, as an argument read from the pane's environment. Pasted in later, it can be
+  taken as the answer to something the agent asks as it opens.
+- **The page chooses among agents, not commands.** What runs is fixed in brd, since a request that could name a command or a
+  directory would be a way to run anything.
+
 ## Writing to Jira and GitHub
 
 A write is an **op**, kept in the database until Jira confirms it: `queued → sending → done | failed`.
@@ -180,6 +191,7 @@ Sources are set only from the CLI, since an exec source is a command.
 | PATCH | `/api/items/:id` | `{base_rev?, title?, brief?, waiting?, outcome?, deleted?}` |
 | POST | `/api/items/:id/{ack,unack,claim,release,seen,ask,links}` | |
 | POST | `/api/items/:id/{write,push,ticket,mark}` | a field, what the checks and doc say, a new ticket, PRs ready for approval |
+| GET, POST | `/api/items/:id/prompt` | the agents that can start on it and where; `{agent, text}` starts one |
 | POST | `/api/asks/:id/answer` | `{answer}` |
 | POST | `/api/ops/:id/{retry,drop,undo}` | |
 | GET | `/api/events` | SSE `change` |

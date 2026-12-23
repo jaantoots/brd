@@ -48,6 +48,17 @@ session is told apart by `$BRD_SESSION` or Claude Code's own session id. `brd br
 Codex's sandbox has to allow writes to the database's folder: add `~/.local/share/brd`, as a full path, to `writable_roots` under
 `[sandbox_workspace_write]` in its config.
 
+### Starting one from the list
+
+`P` prompts a new agent on the item under the cursor, in [herdr](https://herdr.dev). It gets a pane in the workspace whose
+label is the track's name or a phrase of it ("shared assistant" for "The shared assistant holds checkout turns"), else its epic's or
+its board's. Without one, a board with docs gets a new workspace; for another board, open one named after the board where its
+agents should work.
+
+Tab chooses Codex, Claude as it is signed in, or Claude as another account: each directory in `~/.claude-auth` is one, made by
+signing in with `CLAUDE_SECURESTORAGE_CONFIG_DIR` set to it. Claude starts with `--allow-dangerously-skip-permissions`, so
+bypassing permissions can be switched on in the session but isn't on.
+
 ## Moving from the kanban version
 
 The first command run with this version migrates the database, after writing `brd.v3-backup.db` beside it. Restart any

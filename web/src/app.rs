@@ -156,6 +156,8 @@ pub struct App {
     pub hot: RwSignal<Option<Pick>>,
     /// The last search for people in Jira, and whom it found.
     pub found: RwSignal<(String, Vec<Person>)>,
+    /// Where a new agent on an item would start, as last read.
+    pub launch: RwSignal<Option<(i64, Launch)>>,
     /// `g` was pressed.
     pub going: RwSignal<bool>,
     pub map: RwSignal<bool>,
@@ -194,7 +196,7 @@ pub fn use_app() -> App {
     expect_context()
 }
 
-fn storage() -> Option<web_sys::Storage> {
+pub fn storage() -> Option<web_sys::Storage> {
     window().local_storage().ok().flatten()
 }
 
@@ -232,6 +234,7 @@ impl App {
             text: RwSignal::default(),
             hot: RwSignal::new(None),
             found: RwSignal::default(),
+            launch: RwSignal::new(None),
             going: RwSignal::new(false),
             map: RwSignal::new(false),
             said: RwSignal::new(None),
