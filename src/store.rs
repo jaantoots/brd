@@ -1540,14 +1540,11 @@ fn retire(tx: &mut Tx, from: i64, into: i64) -> Result<()> {
         ..ItemState::of(&cur)
     };
     revise_item(tx, &cur, &gone)?;
-    let kept = item_by_id(&tx.tx, into)?;
     for l in &cur.links {
-        let same = |k: &Link| match k.kind.as_str() {
-            "url" => k.url == l.url,
-            _ => (&k.kind, &k.reference) == (&l.kind, &l.reference),
-        };
-        if !kept.links.iter().any(same) {
-            add_link(tx, into, &l.url, l.label.clone())?;
+        match add_link(tx, into, &l.url, l.label.clone()) {
+            // It has that one, perhaps written differently.
+            Ok(_) | Err(Error::Conflict(_)) => {}
+            Err(e) => return Err(e),
         }
     }
     // What isn't history moves; where both have it, the kept item's stands.
