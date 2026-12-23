@@ -983,3 +983,29 @@ fn a_board_has_its_own_items_or_its_sources_and_only_its_own_are_numbered() {
     assert_eq!(left[0].closed, None, "its ticket says whether it is over");
     assert_eq!(s.numbered(2).unwrap(), second.id, "kept in history");
 }
+
+#[test]
+fn a_pr_that_an_item_of_another_board_links_is_no_item_here() {
+    let mut s = store();
+    let here = |s: &Store| s.rows(&s.board("synced").unwrap()).unwrap().len();
+    let url = |n: u64| pr(n, "").url;
+    add(&mut s, "known before", &[&url(1)]);
+    let prs = || vec![pr(1, "one"), pr(2, "two")];
+    sync(&mut s, vec![], vec![], prs());
+    let loose = s.rows(&s.board("synced").unwrap()).unwrap();
+    assert_eq!(
+        loose.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+        ["two"]
+    );
+
+    let after = add(&mut s, "linked after", &[&url(2)]);
+    sync(&mut s, vec![], vec![], prs());
+    assert_eq!(here(&s), 0);
+    assert_eq!(
+        s.detail(loose[0].id).unwrap().row.id,
+        after.id,
+        "it leads there"
+    );
+    sync(&mut s, vec![], vec![], prs());
+    assert_eq!(here(&s), 0);
+}

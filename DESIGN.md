@@ -37,7 +37,7 @@ the rest. An item joins, by key:
 
 Join rules: a doc and the ticket its frontmatter names are one item; a PR belongs to the ticket that its title, branch or
 stack gives, in the order the rules say; an open PR of yours
-with no key at all is an item itself, because not everything is a ticket. The doc wins over Jira for
+with no key at all is an item itself, because not everything is a ticket, unless an item of another board links it. The doc wins over Jira for
 title and priority, because Jira is its projection. An existing item with a single Jira link on a
 synced board adopts that ticket.
 

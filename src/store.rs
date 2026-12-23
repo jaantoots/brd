@@ -1444,6 +1444,18 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
         .chain(world.docs.values().flat_map(|d| d.prs.iter().cloned()))
         .map(|p| p.key())
         .collect();
+    // An item of another board that links a PR has it.
+    let mut elsewhere: HashMap<String, i64> = HashMap::new();
+    let others: Vec<i64> = (tx.tx)
+        .prepare("SELECT id FROM boards WHERE id <> ?1")?
+        .query_map([board.id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for b in others {
+        for i in board_items(&tx.tx, b)? {
+            let prs = i.links.iter().filter_map(derive::link_pr);
+            elsewhere.extend(prs.map(|p| (p.key(), i.id)));
+        }
+    }
     // A PR that was an item of its own may have been given its ticket since.
     let mut n = 0;
     while n < items.len() {
@@ -1457,9 +1469,12 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
                     || doc.is_some_and(|d| i.doc.as_ref() == Some(&d.name))
             })
         });
-        match of {
-            Some(into) if into.id != 0 => {
-                retire(tx, items[n].id, into.id)?;
+        let there = (items[n].pr.as_ref())
+            .filter(|_| items[n].ticket.is_none() && items[n].doc.is_none())
+            .and_then(|k| elsewhere.get(k).copied());
+        match of.map(|i| i.id).or(there) {
+            Some(into) if into != 0 => {
+                retire(tx, items[n].id, into)?;
                 items.remove(n);
             }
             _ => n += 1,
@@ -1479,6 +1494,8 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
                 && world.ticket_of(p).is_none()
                 && !claimed.contains(&key)
                 && !claimed.contains(&p.id().key())
+                && !elsewhere.contains_key(&key)
+                && !elsewhere.contains_key(&p.id().key())
                 && find(&items, &|i| i.pr.as_deref() == Some(&key)).is_none()
             {
                 items.push(new_item(root.title.clone(), None, None, Some(key)));
