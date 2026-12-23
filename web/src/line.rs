@@ -310,11 +310,23 @@ fn Prompt() -> impl IntoView {
         Some(view! {
             <span class="turn">{ic(m.icon(), m.asks())}</span>
             {on.map(|(k, t)| view! { <span class="key" class:away=away title=t>{k}</span> })}
-            {so_far.map(|t| view! { <span class="so-far" title=t.clone()>{t.clone()}</span> })}
+            {so_far.map(|t| view! { <span class="so-far" class:shown=matches!(m, Mode::Ticket(_)) title=t.clone()>{t.clone()}</span> })}
         })
     };
     let typed = Memo::new(move |_| mode.with(|m| m.as_ref().is_some_and(Mode::typed)));
-    let asks = Memo::new(move |_| mode.with(|m| m.as_ref().map(Mode::asks).unwrap_or_default()));
+    let asks = Memo::new(move |_| {
+        let m = mode.get()?;
+        let has = matches!(m, Mode::Ticket(_)).then(|| {
+            let r = app.row_of(m.item()?)?;
+            let l = r.links.iter().find(|l| l.kind == "jira")?;
+            Some(format!(
+                "⏎ creates another ticket: it has {} already",
+                l.short_text()
+            ))
+        });
+        has.flatten().or_else(|| Some(m.asks()))
+    });
+    let asks = move || asks.get().unwrap_or_default();
     let field = move || match typed.get() {
         true => view! {
             <textarea

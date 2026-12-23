@@ -538,11 +538,11 @@ pub fn time_chart(r: &Row, now: f64) -> Option<(f64, f64, String)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::moves::tests::{next, row};
 
-    fn pr(repo: &str, number: u64, on: Option<u64>, verb: Option<Verb>) -> RowPr {
+    pub fn pr(repo: &str, number: u64, on: Option<u64>, verb: Option<Verb>) -> RowPr {
         RowPr {
             pr: Pr {
                 owner: "o".into(),

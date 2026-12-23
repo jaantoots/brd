@@ -63,14 +63,19 @@ struct About {
     item: Option<i64>,
     /// The first read that shows what the message tells of.
     from: u64,
-    then: Option<Target>,
+    /// Its moves by then.
+    then: Option<Vec<Next>>,
 }
 
 /// An item you acted on: the cursor leaves it when none of its moves is yours any more.
 struct Leaving {
     item: i64,
+    /// The list when you acted: the next item is the one below where this one was.
+    lines: Vec<Line>,
     /// The first read that will show the result, once the write is in.
     from: Option<u64>,
+    /// Not before Jira has answered.
+    settled: bool,
 }
 
 /// An item to put the cursor on once it is read.
@@ -130,6 +135,9 @@ impl Place {
 /// The highlighted choice, and those with keys of their own.
 type Offered = (Option<Pick>, Vec<(String, Pick)>);
 
+/// The item, its fields that differ and both descriptions.
+type Difference = (i64, Vec<Drift>, Option<Projection>);
+
 type Navigate = Box<dyn Fn(&str, NavigateOptions) + Send + Sync>;
 
 #[derive(Clone, Copy)]
@@ -169,6 +177,8 @@ pub struct App {
     row_shown: StoredValue<Shown<Target>>,
     /// What a prompt offers, as last seen.
     choices_shown: StoredValue<Shown<Offered>>,
+    /// The difference that `=` would write, as last seen.
+    diff_shown: StoredValue<Shown<Option<Difference>>>,
 
     /// Text left in a prompt by Esc, by prompt and item.
     pub drafts: StoredValue<HashMap<String, String>>,
@@ -242,6 +252,7 @@ impl App {
             done: RwSignal::default(),
             row_shown: StoredValue::default(),
             choices_shown: StoredValue::default(),
+            diff_shown: StoredValue::default(),
             drafts: StoredValue::default(),
             unfinished: StoredValue::default(),
             sending: StoredValue::new(false),
@@ -265,6 +276,12 @@ impl App {
         app.read_detail_of_cursor();
         Effect::new(move || app.see_row(moves::target(app.row().as_deref()), false));
         Effect::new(move || app.see_choices(app.choices_as_seen(), false));
+        Effect::new(move || {
+            let on = app.beside.get() == Some(Beside::Diff);
+            let d = app.at().filter(|_| on).and_then(|id| app.detail(id));
+            let d = d.map(|d| (d.row.id, d.row.drift.clone(), d.projection.clone()));
+            (app.diff_shown).update_value(|s| s.show(d, false, dom::now()));
+        });
         api::listen(move || app.refresh(), move |on| app.live.set(on));
         let tick = move || app.now.set(js_sys::Date::now());
         let _ = set_interval_with_handle(tick, Duration::from_secs(10));
@@ -492,14 +509,13 @@ impl App {
         });
         self.cache
             .update_value(|c| _ = c.insert(new.board.slug.clone(), new.clone()));
-        let before = self.lines.get_untracked();
         if old.as_ref() != Some(&new) {
             self.view.set(Some(new.clone()));
         }
         self.outcomes(&new, round);
         self.stale(&new, round);
         self.tell_news(&new, round);
-        self.leave_done(&new, &before, round);
+        self.leave_done(&new, round);
         let due = |e: &Expected| round >= e.from && new.row(e.item).is_some();
         if self.expected.with_value(|e| e.as_ref().is_some_and(due))
             && let Some(e) = self.expected.try_update_value(Option::take).flatten()
@@ -518,23 +534,24 @@ impl App {
 
     /// The item just acted on keeps the cursor while any of its moves are still yours, and while
     /// a retried write is on its way.
-    fn leave_done(self, new: &Loaded, before: &[Line], round: u64) {
-        let Some((id, from)) = (self.leaving).with_value(|l| l.as_ref().map(|l| (l.item, l.from)))
-        else {
+    fn leave_done(self, new: &Loaded, round: u64) {
+        let Some(l) = self.leaving.try_update_value(Option::take).flatten() else {
             return;
         };
-        let retried = |s: &Sent| s.item == id && matches!(s.end, End::Retried(_));
-        if self.sent.with_value(|all| all.iter().any(retried)) {
+        let row = new.row(l.item);
+        let busy = l.settled && row.is_some_and(|r| moves::sending(r).next().is_some());
+        let over = !busy && row.is_none_or(|r| !moves::mine(r));
+        if !over {
+            if busy || l.from.is_none_or(|from| round < from) {
+                self.leaving.set_value(Some(l));
+            }
             return;
         }
-        let over = new.row(id).is_none_or(|r| !moves::mine(r));
-        if over || from.is_some_and(|from| round >= from) {
-            self.leaving.set_value(None);
-        }
-        if over && self.sel.get_untracked() == Some(Sel::Item(id)) {
+        let at = Some(Sel::Item(l.item));
+        if self.sel.get_untracked() == at {
             let yours = |id| new.row(id).is_some_and(|r| moves::mine(r));
-            let after = self.lines.get_untracked();
-            let to = groups::next_yours(before, &after, Some(Sel::Item(id)), yours);
+            let now = self.lines.get_untracked();
+            let to = groups::next_yours(&l.lines, &now, at, yours);
             if to.is_some() {
                 self.place(to);
             }
@@ -556,28 +573,31 @@ impl App {
             let name = row.map_or_else(|| format!("#{}", s.item), |r| r.name());
             let failed = row.and_then(|r| moves::failed(r).find(|o| o.id == s.op));
             if let Some(o) = failed {
-                let again = if matches!(s.end, End::Retried(_)) {
-                    " again"
-                } else {
-                    ""
-                };
-                let why = o.error.as_deref().unwrap_or("Jira gave no reason");
-                self.tell(
-                    Some(s.item),
-                    format!("{name} {} refused{again}: {why}", o.write.field()),
-                    true,
-                    false,
-                );
+                let mut words = format!("{name} {} refused", o.write.field());
+                if matches!(s.end, End::Retried(_)) {
+                    words.push_str(" again");
+                }
+                // On its own row the line says why already.
+                if self.at_now() != Some(s.item) {
+                    let why = o.error.as_deref().unwrap_or("Jira gave no reason");
+                    words.push_str(&format!(": {why}"));
+                }
+                self.tell(Some(s.item), words, true, false);
                 continue;
             }
             match s.end {
                 End::Shown => {}
                 End::Retried(d) => self.did(*d),
                 End::Ticket => {
-                    let was = format!("#{}", s.item);
-                    let words = match row.and_then(|r| r.key.as_ref()) {
-                        Some(key) => format!("{was} is {key} now"),
-                        None => format!("{was} has its ticket"),
+                    // On a local board the ticket is a link, else it is the item's key.
+                    let link = |r: &Arc<Row>| {
+                        let all = r.links.iter().filter(|l| l.kind == "jira");
+                        all.max_by_key(|l| l.id).map(Link::short_text)
+                    };
+                    let key = row.and_then(|r| r.key.clone().or_else(|| link(r)));
+                    let words = match key {
+                        Some(key) => format!("{key} is the ticket of #{}", s.item),
+                        None => format!("#{} has its ticket", s.item),
                     };
                     self.tell(Some(s.item), words, false, false);
                 }
@@ -589,7 +609,16 @@ impl App {
     fn stale(self, new: &Loaded, round: u64) {
         let over = self.about.try_update_value(|about| {
             let a = about.as_mut().filter(|a| round >= a.from)?;
-            let now = moves::target(a.item.and_then(|id| new.row(id)).map(|r| &**r));
+            let row = a.item.and_then(|id| new.row(id));
+            let now = row.map_or(vec![], |r| r.next.clone());
+            // A write that Jira has yet to take may still change them.
+            if self
+                .sent
+                .with_value(|all| all.iter().any(|s| Some(s.item) == a.item))
+            {
+                a.then = None;
+                return None;
+            }
             let over = a.then.as_ref().is_some_and(|then| *then != now);
             a.then = Some(now);
             over.then(|| *about = None)
@@ -653,6 +682,19 @@ impl App {
         match ready {
             Ready::Yes => self.row_shown.update_value(|s| s.acted(now)),
             Ready::Unseen => dom::flash("#list .on .turn"),
+            Ready::Again => {}
+        }
+        ready == Ready::Yes
+    }
+
+    /// The same for writing the difference: it has to have been on screen, and each press counts
+    /// once.
+    pub fn ready_to_write(self) -> bool {
+        let now = dom::now();
+        let ready = self.diff_shown.with_value(|s| s.ready(now));
+        match ready {
+            Ready::Yes => self.diff_shown.update_value(|s| s.acted(now)),
+            Ready::Unseen => dom::flash("#side header .turn"),
             Ready::Again => {}
         }
         ready == Ready::Yes
@@ -736,9 +778,15 @@ impl App {
     }
 
     /// You are acting on this item: once that is over, on to the next.
-    pub fn leave_after(self, item: i64) {
+    /// `settled` waits for Jira's answer first.
+    pub fn leave_after(self, item: i64, settled: bool) {
         if self.at_now() == Some(item) {
-            self.leaving.set_value(Some(Leaving { item, from: None }));
+            self.leaving.set_value(Some(Leaving {
+                item,
+                lines: self.lines.get_untracked(),
+                from: None,
+                settled,
+            }));
         }
     }
 
@@ -853,7 +901,7 @@ impl App {
         self.about.set_value(Some(About {
             item: self.at_now(),
             from: 0,
-            then: Some(moves::target(row.as_deref())),
+            then: Some(row.map_or(vec![], |r| r.next.clone())),
         }));
         let undo = false;
         self.said.set(Some(Said { words, bad, undo }));

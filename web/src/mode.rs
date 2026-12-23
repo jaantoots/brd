@@ -304,8 +304,13 @@ fn digit(i: usize) -> String {
 /// An item's open PRs, the one its move is on first.
 pub fn open_prs(r: &Row) -> Vec<&RowPr> {
     let mut all: Vec<&RowPr> = marks::stacks(r).into_iter().flatten().flatten().collect();
-    let on = |p: &&RowPr| (r.next.iter()).position(|n| n.url.as_deref() == Some(&p.pr.url));
-    all.sort_by_key(|p| on(p).unwrap_or(usize::MAX));
+    let on = r.next.iter().find_map(|n| {
+        let url = n.url.as_deref()?;
+        all.iter().position(|p| p.pr.url == url)
+    });
+    if let Some(i) = on {
+        all[..=i].rotate_right(1);
+    }
     all
 }
 
@@ -579,6 +584,23 @@ mod tests {
         // Gone: the first, as with nothing highlighted yet.
         assert_eq!(held(&list(&[p("1", "Ada")]), Some(&hot)), 0);
         assert_eq!(held(&after, None), 0);
+    }
+
+    #[test]
+    fn the_pr_a_move_is_on_comes_first_and_the_rest_by_stack() {
+        use crate::marks::tests::pr;
+        let mut r = row(1);
+        assert!(open_prs(&r).is_empty());
+        r.prs = vec![
+            pr("a", 1, None, Some(Verb::Review)),
+            pr("a", 2, Some(1), Some(Verb::FixCi)),
+            pr("a", 3, Some(2), Some(Verb::Stacked)),
+        ];
+        let mut n = crate::moves::tests::next(Turn::You, Verb::FixCi, "a#2");
+        n.url = Some(r.prs[1].pr.url.clone());
+        r.next = vec![n];
+        let numbers: Vec<u64> = open_prs(&r).iter().map(|p| p.pr.number).collect();
+        assert_eq!(numbers, [2, 1, 3]);
     }
 
     #[test]

@@ -195,7 +195,7 @@ svg {
   position: relative;
 }
 .rest {
-  --cols: 60px 22px minmax(0, 660px) 36px 128px 76px 34px minmax(80px, 1fr);
+  --cols: 60px 22px minmax(0, 660px) 36px 128px 76px 34px minmax(160px, 1fr);
   display: grid;
   grid-template-columns: var(--cols);
   align-items: center;
@@ -206,7 +206,7 @@ svg {
   text-overflow: ellipsis;
 }
 .local .rest {
-  --cols: 40px 10px minmax(0, 720px) 36px 128px 76px 34px minmax(80px, 1fr);
+  --cols: 40px 10px minmax(0, 720px) 36px 128px 76px 34px minmax(160px, 1fr);
 }
 .row .key,
 .target,
@@ -426,7 +426,7 @@ svg {
 #list.focus .row.on .turn.agent {
   color: var(--agent);
 }
-#list.focus .row.on .soft,
+#list.focus .row.on .turn.mine.soft,
 .focus :is(.ln, .link)[data-stop]:focus {
   color: var(--ink);
 }
@@ -1078,6 +1078,10 @@ footer {
   max-width: 45%;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+#line .shown {
+  color: var(--ink);
+  max-width: 60%;
 }
 .left {
   margin-left: 10px;

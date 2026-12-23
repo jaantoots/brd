@@ -221,8 +221,8 @@ impl App {
             }))
         };
         let all: Vec<(i64, End)> = ops.iter().map(|op| (*op, written(*op))).collect();
-        self.leave_after(id);
-        self.say(format!("{} trying again", r.name()));
+        self.leave_after(id, true);
+        self.tell(Some(id), format!("{} trying again", r.name()), false, false);
         spawn_local(async move {
             for (op, end) in all {
                 match api::op(op, "retry").await {
@@ -262,11 +262,11 @@ impl App {
         };
         self.write(id, what.into(), async move {
             let ops = api::push(id, &p).await?;
-            Ok(if p.description && !ops.is_empty() {
-                Back::No("Jira's history has the old text")
-            } else {
-                Back::ops(ops)
-            })
+            if !p.description || ops.is_empty() {
+                return Ok(Back::ops(ops));
+            }
+            (ops.iter()).for_each(|o| self.track(o.id, id, End::Shown));
+            Ok(Back::No("Jira's history has the old text"))
         });
     }
 
@@ -285,6 +285,9 @@ impl App {
             return;
         };
         let fields = moves::fields(&d.row).count() > 0;
+        if !self.ready_to_write() {
+            return;
+        }
         match d.projection.as_ref().filter(|p| changes(p)) {
             None if fields => self.push(id, PushRequest::default()),
             None => self.say("Jira already says what the doc does"),
@@ -325,7 +328,7 @@ impl App {
     ) {
         let row = untrack(|| self.row_of(id));
         if row.as_ref().is_some_and(|r| moves::mine(r)) {
-            self.leave_after(id);
+            self.leave_after(id, false);
         }
         let words = match row {
             Some(r) => format!("{} {words}", r.name()),
