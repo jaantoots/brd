@@ -286,10 +286,20 @@ impl App {
             let _ = s.set_item(AGENT, &a);
         }
         let place = (self.launch).with_untracked(|l| l.as_ref().map(|(_, l)| l.workspace.clone()));
-        let what = format!("{} · {}", agent.words(), place.unwrap_or_default());
+        let workspace = place.unwrap_or_default();
+        let what = format!("{} · {workspace}", agent.words());
         let note = Note::new(icons::WORKING, "prompted", what);
         self.send(id, note, async move {
-            api::prompt(id, &Prompt { agent, text }).await?;
+            let p = Prompt {
+                agent,
+                workspace,
+                text,
+            };
+            if let Err(e) = api::prompt(id, &p).await {
+                // Its workspace may be another by now.
+                self.look_for_agents(id);
+                return Err(e);
+            }
             Ok(Back::No("the agent has its prompt already"))
         });
     }
@@ -351,7 +361,8 @@ impl App {
     fn send(self, id: i64, note: Note, f: impl Future<Output = api::Result<Back>> + 'static) {
         if !self.sending.get_value() {
             self.sending.set_value(true);
-            self.perform(id, note, self.mode.get_untracked(), f);
+            let from = (self.mode.get_untracked()).map(|m| (m, self.text.get_untracked()));
+            self.perform(id, note, from, f);
         }
     }
 
@@ -359,7 +370,7 @@ impl App {
         self,
         id: i64,
         note: Note,
-        from: Option<Mode>,
+        from: Option<(Mode, String)>,
         f: impl Future<Output = api::Result<Back>> + 'static,
     ) {
         let row = untrack(|| self.row_of(id));
@@ -369,10 +380,10 @@ impl App {
         };
         spawn_local(async move {
             let got = f.await;
-            if from.is_some() {
+            if let Some((m, text)) = from {
                 self.sending.set_value(false);
                 if got.is_ok() {
-                    self.used(from);
+                    self.used(m, &text);
                 }
             }
             let done = matches!(&got, Ok(b) if !matches!(b, Back::Ops(ops) if ops.is_empty()));
@@ -394,11 +405,13 @@ impl App {
         });
     }
 
-    /// The text of this prompt has gone where it was meant to.
-    fn used(self, m: Option<Mode>) {
-        if self.mode.get_untracked() == m {
-            self.finish();
-        } else if let Some(d) = m.and_then(|m| m.draft()) {
+    /// The text of this prompt has gone where it was meant to. One typed since stays.
+    fn used(self, m: Mode, text: &str) {
+        if self.mode.get_untracked().as_ref() == Some(&m) {
+            if self.text.with_untracked(|t| t == text) {
+                self.finish();
+            }
+        } else if let Some(d) = m.draft() {
             self.drafts.update_value(|all| _ = all.remove(&d));
         }
     }

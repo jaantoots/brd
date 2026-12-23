@@ -70,7 +70,7 @@ fn words(s: &str) -> String {
 /// its track, else its epic, else its board.
 fn names(r: &Row, board: &Board) -> (Vec<String>, String) {
     let epic = r.parent.as_ref().map(|p| p.title.clone());
-    let own = [r.key.clone(), r.doc.clone(), Some(r.title.clone())];
+    let own = [r.doc.clone(), Some(r.title.clone())];
     let all = own
         .into_iter()
         .chain([epic.clone(), Some(board.name.clone())]);
@@ -97,21 +97,25 @@ struct Workspace {
     tab: String,
 }
 
+/// The item's workspace, else none and the label for a new one, which starts in the board's docs.
 fn find(r: &Row, board: &Board) -> Result<(Option<Workspace>, String), String> {
     let got = herdr(&["workspace", "list"])?;
     let all = list(&got["workspaces"]);
     let labels: Vec<String> = all.iter().map(|w| text(&w["label"])).collect();
     let (names, track) = names(r, board);
-    Ok(match fit(&labels, &names) {
+    match fit(&labels, &names) {
         Some(i) => {
             let w = Workspace {
                 id: text(&all[i]["workspace_id"]),
                 tab: text(&all[i]["active_tab_id"]),
             };
-            (Some(w), labels[i].clone())
+            Ok((Some(w), labels[i].clone()))
         }
-        None => (None, track),
-    })
+        None if board.sources.docs.is_none() => {
+            Err(format!("open a herdr workspace named '{track}' first"))
+        }
+        None => Ok((None, track)),
+    }
 }
 
 /// Which agents there are, and the workspace an item's would start in.
@@ -136,10 +140,13 @@ fn split(layout: &Value) -> Option<(String, &'static str)> {
     Some((text(&p["pane_id"]), way))
 }
 
-/// A new pane for the item, with these variables in its environment.
-fn pane(r: &Row, board: &Board, env: &[String]) -> Result<String, String> {
-    let (found, label) = find(r, board)?;
-    let docs = board.sources.docs.as_ref().map(|d| d.root.clone());
+/// A new pane in that workspace, with these variables in its environment.
+fn pane(
+    found: Option<Workspace>,
+    label: &str,
+    board: &Board,
+    env: &[String],
+) -> Result<String, String> {
     let new = |args: &[&str]| {
         let env = env.iter().flat_map(|e| ["--env", e.as_str()]);
         let args: Vec<&str> = (args.iter().copied())
@@ -149,17 +156,20 @@ fn pane(r: &Row, board: &Board, env: &[String]) -> Result<String, String> {
         herdr(&args)
     };
     let Some(w) = found else {
-        let cwd = docs.ok_or_else(|| format!("open a herdr workspace named '{label}' first"))?;
-        let got = new(&["workspace", "create", "--label", &label, "--cwd", &cwd])?;
+        let cwd = board.sources.docs.as_ref().map_or("", |d| &d.root);
+        let got = new(&["workspace", "create", "--label", label, "--cwd", cwd])?;
         return Ok(text(&got["root_pane"]["pane_id"]));
     };
     let panes = herdr(&["pane", "list", "--workspace", &w.id])?;
-    let any = (list(&panes["panes"]).iter())
+    let panes = list(&panes["panes"]);
+    let any = (panes.iter())
         .find(|p| text(&p["tab_id"]) == w.tab)
         .ok_or_else(|| format!("herdr: '{label}' has no pane to split"))?;
     let layout = herdr(&["pane", "layout", "--pane", &text(&any["pane_id"])])?;
     let (at, way) = split(&layout["layout"]).ok_or("herdr: the tab has no pane to split")?;
-    let cwd = docs.unwrap_or_else(|| text(&any["cwd"]));
+    // Where the workspace works, which can be a worktree.
+    let beside = panes.iter().find(|p| text(&p["pane_id"]) == at);
+    let cwd = text(&beside.unwrap_or(any)["cwd"]);
     let got = new(&[
         "pane",
         "split",
@@ -190,7 +200,10 @@ fn command(kind: &str) -> &'static str {
     match kind {
         // Bypassing permissions can then be switched on in the session; it doesn't start with it.
         "claude" => r#"claude --allow-dangerously-skip-permissions "$BRD_PROMPT""#,
-        _ => r#"codex -c check_for_update_on_startup=false "$BRD_PROMPT""#,
+        // Claude Code has a session id of its own for brd to tell claims apart by.
+        _ => {
+            r#"BRD_SESSION="herdr-$HERDR_PANE_ID" codex -c check_for_update_on_startup=false "$BRD_PROMPT""#
+        }
     }
 }
 
@@ -207,7 +220,11 @@ pub fn launch(r: &Row, board: &Board, p: &Prompt) -> Result<(), String> {
         let dir = accounts().join(name);
         env.push(format!("CLAUDE_SECURESTORAGE_CONFIG_DIR={}", dir.display()));
     }
-    let pane = pane(r, board, &env)?;
+    let (found, label) = find(r, board)?;
+    if label != p.workspace {
+        return Err(format!("it would start in '{label}' now; ⏎ again"));
+    }
+    let pane = pane(found, &label, board, &env)?;
     herdr(&["pane", "run", &pane, command(&p.agent.kind)])?;
     let since = Instant::now();
     while herdr(&["pane", "get", &pane])?["pane"]["agent"] != p.agent.kind.as_str() {
@@ -259,6 +276,28 @@ mod tests {
         let two = json!([pane("a", 47, 28), pane("b", 46, 56)]);
         assert_eq!(at(two), ("b".into(), "down"));
         assert_eq!(split(&json!({"panes": []})), None);
+    }
+
+    #[test]
+    fn a_ticket_key_is_no_name_of_a_track() {
+        let mut s = crate::store::Store::open_in_memory("web").unwrap();
+        let new = NewBoard {
+            slug: "pa".into(),
+            name: Some("PA".into()),
+        };
+        let board = s.create_board(new).unwrap();
+        let new = NewItem {
+            title: "Drafts".into(),
+            ..Default::default()
+        };
+        let id = s.create_item("pa", new).unwrap().id;
+        let mut r = s.row(id).unwrap();
+        r.key = Some("PA-1".into());
+        let at = |r: &Row| fit(&strings(&["PA", "drafts"]), &names(r, &board).0);
+        assert_eq!(at(&r), Some(1));
+        r.title = "Other".into();
+        assert_eq!(at(&r), Some(0));
+        assert_eq!(names(&r, &board).1, "PA");
     }
 
     #[test]

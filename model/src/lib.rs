@@ -672,6 +672,8 @@ pub struct Launch {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prompt {
     pub agent: Agent,
+    /// Where it was said to start; elsewhere it doesn't.
+    pub workspace: String,
     pub text: String,
 }
 

@@ -339,7 +339,13 @@ async fn in_herdr<T: Send + 'static>(
     id: i64,
     f: impl FnOnce(&Row, &Board) -> Result<T, String> + Send + 'static,
 ) -> ApiResult<T> {
-    let about = run(st, move |s| Ok((s.row(id)?, s.board_of(&s.item(id)?)?))).await;
+    let about = run(st, move |s| {
+        // It can have become part of another item, on another board.
+        let row = s.row(id)?;
+        let board = s.board_of(&s.item(row.id)?)?;
+        Ok((row, board))
+    })
+    .await;
     let Json((row, board)) = about?;
     let done = blocking(move || f(&row, &board)).await?;
     Ok(Json(done.map_err(store::Error::BadRequest)?))
