@@ -17,14 +17,12 @@ install: web
 	cargo install --path . --locked
 
 dev:
-	@echo "Run in two terminals:"
-	@echo "  cargo run -- serve          # API on http://127.0.0.1:7777"
-	@echo "  make dev-web                # trunk dev server on :5173, proxies /api to :7777"
+	@echo "Run in two terminals, against a copy of the database (BRD_DB):"
+	@echo "  make dev-web                    # rebuilds web/dist on change"
+	@echo "  cargo run -- serve --port 7778  # a debug build serves web/dist from disk"
 
-# Its own dist, so a debug build never ends up embedded in the binary.
 dev-web:
-	mkdir -p target/web-dev
-	cd web && trunk serve --dist ../target/web-dev --proxy-backend "$${BRD_API:-http://127.0.0.1:7777}/api"
+	cd web && trunk watch
 
 test:
 	cargo test --workspace
