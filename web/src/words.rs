@@ -103,41 +103,40 @@ pub fn diff(old: &str, new: &str) -> Vec<(Side, String)> {
     join(&out)
 }
 
-/// Merge neighbours, reading a lone space between two changes as part of them, so a rewritten
-/// phrase shows as one deletion and one insertion rather than word by word.
+/// Merge neighbours, reading a few words left between two larger changes as part of them: a
+/// rewritten sentence is one deletion and one insertion, not a sieve.
 fn join(parts: &[(Side, &str)]) -> Vec<(Side, String)> {
-    let mut out: Vec<(Side, String)> = vec![];
-    let (mut old, mut new) = (String::new(), String::new());
-    let flush = |out: &mut Vec<(Side, String)>, old: &mut String, new: &mut String| {
-        for (side, s) in [(Side::Old, old), (Side::New, new)] {
-            if !s.is_empty() {
-                out.push((side, std::mem::take(s)));
-            }
-        }
-    };
-    for (i, (side, t)) in parts.iter().enumerate() {
+    // Alternating: what stayed, then what changed there as (old, new).
+    let mut runs: Vec<(String, String, String)> = vec![Default::default()];
+    for (side, t) in parts {
+        let last = runs.last_mut().expect("starts with one");
         match side {
-            Side::Old => old.push_str(t),
-            Side::New => new.push_str(t),
-            Side::Both => {
-                let within = *t == " "
-                    && !(old.is_empty() && new.is_empty())
-                    && parts.get(i + 1).is_some_and(|(s, _)| *s != Side::Both);
-                if within {
-                    old.push(' ');
-                    new.push(' ');
-                    continue;
-                }
-                flush(&mut out, &mut old, &mut new);
-                match out.last_mut() {
-                    Some((Side::Both, s)) => s.push_str(t),
-                    _ => out.push((Side::Both, t.to_string())),
-                }
-            }
+            Side::Old => last.1.push_str(t),
+            Side::New => last.2.push_str(t),
+            Side::Both if last.1.is_empty() && last.2.is_empty() => last.0.push_str(t),
+            Side::Both => runs.push((t.to_string(), String::new(), String::new())),
         }
     }
-    flush(&mut out, &mut old, &mut new);
-    out
+    let size = |r: &(String, String, String)| r.1.len().max(r.2.len());
+    let mut i = 1;
+    while i < runs.len() {
+        let stayed = runs[i].0.len();
+        let small = !runs[i].0.contains('\n') && stayed <= size(&runs[i]).min(size(&runs[i - 1]));
+        if small {
+            let (both, old, new) = runs.remove(i);
+            let before = &mut runs[i - 1];
+            before.1.push_str(&both);
+            before.1.push_str(&old);
+            before.2.push_str(&both);
+            before.2.push_str(&new);
+        } else {
+            i += 1;
+        }
+    }
+    (runs.into_iter())
+        .flat_map(|(both, old, new)| [(Side::Both, both), (Side::Old, old), (Side::New, new)])
+        .filter(|(_, s)| !s.is_empty())
+        .collect()
 }
 
 #[cfg(test)]
@@ -176,6 +175,16 @@ mod tests {
                 (Both, " y".into())
             ]
         );
+    }
+
+    #[test]
+    fn a_word_left_between_changes_goes_with_them() {
+        let got = d(
+            "start alpha beta the gamma delta end",
+            "start one two three the four five six end",
+        );
+        assert_eq!(got.iter().filter(|(s, _)| *s == Both).count(), 2, "{got:?}");
+        assert_eq!(got.len(), 4);
     }
 
     #[test]

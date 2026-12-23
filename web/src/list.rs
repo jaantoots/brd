@@ -9,7 +9,7 @@ use crate::app::{App, Pane, Place, use_app};
 use crate::groups::{Line, Section, Sel, section};
 use crate::icons::{self, ic};
 use crate::keys::{Act, tip};
-use crate::{marks, moves, time};
+use crate::{dom, marks, moves, time};
 
 #[component]
 pub fn List() -> impl IntoView {
@@ -19,8 +19,12 @@ pub fn List() -> impl IntoView {
         app.lines.track();
         app.mode.track();
         app.map.track();
-        crate::dom::reveal("#list .on");
+        app.place.track();
+        app.beside.track();
+        dom::reveal("#list .on");
     });
+    let resized = window_event_listener(leptos::ev::resize, |_| dom::reveal("#list .on"));
+    on_cleanup(move || resized.remove());
     let active = move || match app.sel.get() {
         Some(Sel::Item(id)) => format!("row-{id}"),
         Some(Sel::Fold(s)) => format!("fold-{s:?}"),

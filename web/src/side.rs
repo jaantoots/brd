@@ -86,7 +86,7 @@ fn diff(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
     view! {
         <header>
             {key} <div>
-                <h2>{says}</h2>
+                <h2 class:bad=move || app.armed.get()>{says}</h2>
                 <div class="facts">
                     <span>
                         {ic(icons::DOC, "from the doc")} {d.doc.as_ref().map(|d| d.path.clone())}

@@ -1124,7 +1124,7 @@ footer {
 }
 .keys {
   display: grid;
-  grid-template-columns: 1.15fr repeat(12, minmax(0, 1fr));
+  grid-template-columns: 100px repeat(12, minmax(0, 1fr));
 }
 .keys + .keys {
   border-top: 1px solid var(--rule);
@@ -1149,6 +1149,7 @@ footer {
 }
 .caps:first-child .cap kbd {
   width: var(--gutter);
+  flex: none;
 }
 button.cap:hover {
   color: var(--ink);
@@ -1185,7 +1186,12 @@ button.cap:hover {
     border-top: 1px solid var(--rule);
   }
   .board:not(.here) .name {
-    display: none;
+    max-width: 76px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .boards {
+    gap: 10px;
   }
   .cap {
     gap: 3px;
