@@ -462,6 +462,8 @@ pub mod tests {
         assert!(refused("ticket = \"required\"", "").contains("one of"));
         assert!(refused("set    = \"In Progress\"", "set = \"To Do\"").contains("doesn't allow"));
         assert!(refused("\"checkout-redesign\"", "\"x\\\" OR 1\"").contains("one word"));
+        assert!(refused("\"jira\" ", "\"priority\" ").contains("two fields"));
+        assert!(refused("\"PA\"", "\"pa\"").contains("project's key"));
         assert!(refused("\"backlog\"", "\"../backlog\"").contains("directory"));
         assert!(refused("\"doc\"\npriority", "\"doc\"\nprio").contains("prio"));
     }

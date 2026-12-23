@@ -118,11 +118,17 @@ impl Rules {
         if self.docs.stages.is_empty() {
             return Err("docs.stages is empty".into());
         }
-        // Both go into a search of Jira's.
-        for (name, v) in [("project", &self.jira.project), ("label", &self.jira.label)] {
-            if let Some(v) = v.as_deref().filter(|v| !word(v)) {
-                return Err(format!("jira.{name} '{v}' is not one word"));
-            }
+        let fields = [&self.docs.ticket, &self.docs.priority];
+        if fields[0] == fields[1] || !fields.iter().all(|f| word(f)) {
+            return Err("docs.ticket and docs.priority are two fields, one word each".into());
+        }
+        // It goes into a search of Jira's.
+        if let Some(l) = self.jira.label.as_deref().filter(|l| !word(l)) {
+            return Err(format!("jira.label '{l}' is not one word"));
+        }
+        let project = |p: &&str| !is_ticket_key(&format!("{p}-1"));
+        if let Some(p) = self.jira.project.as_deref().filter(project) {
+            return Err(format!("jira.project '{p}' is not a project's key"));
         }
         for c in &self.checks {
             let known = ["doc", "started-epic"].contains(&c.on.as_str());

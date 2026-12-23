@@ -12,11 +12,12 @@ use brd_model::*;
 const RECENT_DAYS: i64 = 14;
 
 pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
-    let (board, wanted) = {
+    let (board, wanted, mut rules) = {
         let s = store.lock().expect("store lock");
         let board = s.board(slug)?;
         let wanted = s.wanted(&board)?;
-        (board, wanted)
+        let rules = s.rules(&board)?;
+        (board, wanted, rules)
     };
     let mut src = board.sources.clone();
     let since = (chrono::Utc::now() - chrono::Duration::days(RECENT_DAYS))
@@ -29,8 +30,10 @@ pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
         .as_ref()
         .map(|d| (d.root.clone(), docs::read(&d.root)));
     if let Some((_, Ok(t))) = &read {
-        t.rules.fill(&mut src);
+        rules = t.rules.clone();
     }
+    // Unreadable just now: Jira is still searched by those last read.
+    rules.fill(&mut src);
     let src = &src;
     let mut tickets = wanted.tickets.clone();
     let mut prs = wanted.prs.clone();

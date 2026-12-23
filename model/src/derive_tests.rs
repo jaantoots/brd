@@ -594,6 +594,9 @@ fn a_prs_ticket_comes_from_where_the_rules_say() {
     assert_eq!(of(rules(), branch("Use SHA-256 in SPA-2", "x"), &[]), None);
     let below = [pr(1, "PA-1: x")];
     assert_eq!(of(rules(), on(pr(5, "y"), 1), &below), key("PA-1"));
+    let mut first = rules();
+    first.pull_requests.ticket_from = vec![TicketFrom::Stack, TicketFrom::Title];
+    assert_eq!(of(first, on(pr(5, "PA-2: y"), 1), &below), key("PA-1"));
     let mut own = rules();
     own.pull_requests.ticket_from = vec![TicketFrom::Title];
     assert_eq!(of(own, on(branch("y", "pa-2"), 1), &below), None);
@@ -629,4 +632,14 @@ fn a_board_leaves_the_project_and_the_label_to_the_rules() {
         of(json!({"jira": {"site": "j"}})).jira.unwrap().project,
         None
     );
+}
+
+#[test]
+fn a_loose_pr_stands_for_itself_when_the_one_below_has_a_ticket() {
+    let me = me();
+    let all = [pr(1, "PA-1: x"), on(pr(2, "y"), 1), on(pr(3, "z"), 2)].map(Remote::Pr);
+    let mut w = World::new(&me, true, &all, NOW);
+    w.rules = rules();
+    w.rules.pull_requests.ticket_from = vec![TicketFrom::Title];
+    assert_eq!(w.root(w.prs[2]).number, 2);
 }

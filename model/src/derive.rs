@@ -102,36 +102,33 @@ impl<'a> World<'a> {
     }
 
     /// The ticket a PR belongs to, from the first place in the rules that gives one.
-    pub fn ticket_of(&self, pr: &'a Pr) -> Option<String> {
-        let mut at = pr;
-        let mut been = HashSet::from([pr.number]);
-        loop {
-            let named = (self.rules.pull_requests.ticket_from.iter()).find_map(|f| match f {
-                // A title can also start with the key of a project that isn't this one.
-                TicketFrom::Title => {
-                    let key = at.ticket().map(String::from);
-                    key.or_else(|| self.rules.key_in(&at.title))
-                }
-                TicketFrom::Branch => self.rules.key_in(&at.head),
-                TicketFrom::Stack => None,
-            });
-            let stack = self
-                .rules
-                .pull_requests
-                .ticket_from
-                .contains(&TicketFrom::Stack);
-            match self.below(at).filter(|_| named.is_none() && stack) {
-                Some(p) if been.insert(p.number) => at = p,
-                _ => return named,
-            }
-        }
+    pub fn ticket_of(&self, pr: &Pr) -> Option<String> {
+        self.ticket_from(pr, &mut HashSet::new())
     }
 
-    /// The bottom of the stack a PR is in.
+    fn ticket_from(&self, pr: &Pr, been: &mut HashSet<u64>) -> Option<String> {
+        if !been.insert(pr.number) {
+            return None;
+        }
+        let places = &self.rules.pull_requests.ticket_from;
+        places.iter().find_map(|place| match place {
+            // A title can also start with the key of a project that isn't this one.
+            TicketFrom::Title => {
+                let key = pr.ticket().map(String::from);
+                key.or_else(|| self.rules.key_in(&pr.title))
+            }
+            TicketFrom::Branch => self.rules.key_in(&pr.head),
+            TicketFrom::Stack => self.ticket_from(self.below(pr)?, been),
+        })
+    }
+
+    /// The bottom of the stack a PR without a ticket is in, short of one that has a ticket.
     pub fn root(&self, pr: &'a Pr) -> &'a Pr {
         let mut at = pr;
         let mut been = HashSet::from([pr.number]);
-        while let Some(p) = self.below(at).filter(|p| been.insert(p.number)) {
+        while let Some(p) =
+            (self.below(at)).filter(|p| been.insert(p.number) && self.ticket_of(p).is_none())
+        {
             at = p;
         }
         at
