@@ -18,6 +18,7 @@ pub enum Back {
     Priority(Priority),
     Mark(Option<String>),
     Patch(ItemPatch),
+    Link(i64),
     /// It can't be, for this reason.
     No(&'static str),
 }
@@ -44,6 +45,7 @@ pub async fn undo(d: &Done) -> Result<()> {
         Back::Priority(p) => _ = api::priority(d.item, *p).await?,
         Back::Mark(at) => _ = api::unack(d.item, at.clone()).await?,
         Back::Patch(p) => _ = api::patch(d.item, p).await?,
+        Back::Link(id) => _ = api::unlink(*id).await?,
         Back::No(why) => return Err(ApiError((*why).into())),
     }
     Ok(())

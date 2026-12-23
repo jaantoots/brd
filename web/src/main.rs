@@ -15,6 +15,8 @@ mod marks;
 mod md;
 mod mode;
 mod moves;
+mod news;
+mod settle;
 mod side;
 mod time;
 mod undo;
@@ -50,14 +52,14 @@ fn Page() -> impl IntoView {
     Effect::new(move || {
         app.track_drawn();
         if app.mode.with_untracked(Option::is_none) {
-            dom::keep_focus(app.pane.get_untracked());
+            dom::keep_focus(app.pane.get_untracked(), move || app.unsettle());
         }
     });
     Effect::new(move || {
         let here = app.place.with(|p| p.slug.clone());
         let title = app.boards.with(|all| {
             let b = all.iter().find(|b| b.board.slug == here)?;
-            Some(match b.you {
+            Some(match b.pressing {
                 0 => b.board.name.clone(),
                 n => format!("{n} · {}", b.board.name),
             })

@@ -49,7 +49,8 @@ pub fn tone(p: &RowPr, r: &Row) -> Tone {
         return Tone::Past;
     };
     match (r.next.iter().find(|n| n.verb == verb)).map(|n| n.turn) {
-        Some(Turn::You) => Tone::You,
+        // A row set aside asks for nothing.
+        Some(Turn::You) if !r.quiet => Tone::You,
         Some(Turn::Agents) => Tone::Agents,
         _ if verb == Verb::Stacked => Tone::Stacked,
         _ => Tone::Review,
@@ -188,16 +189,6 @@ pub const SMALL: Dims = Dims {
     lean: 0.38,
 };
 
-const LARGE: Dims = Dims {
-    w: 16.0,
-    draft: 15.0,
-    review: 29.0,
-    approved: 44.0,
-    gap: 5.0,
-    dot: 4.0,
-    lean: 0.36,
-};
-
 impl Dims {
     fn height(&self, r: Reach) -> f64 {
         match r {
@@ -315,80 +306,74 @@ pub fn strip(r: &Row) -> Option<String> {
     Some(s)
 }
 
-/// The same drawing, large and labelled: what teaches the row. `(width, height, drawing)`.
-pub fn chart(r: &Row) -> Option<(f64, f64, String)> {
-    const LABELS: f64 = 74.0;
-    let groups = stacks(r);
-    let n: usize = groups.iter().flatten().map(Vec::len).sum();
-    if n == 0 {
-        return None;
-    }
-    let d = &LARGE;
-    let ground = 60.0;
-    let pitch = f64::clamp(520.0 / n as f64, 34.0, 38.0);
-    let (mut s, mut x) = (String::new(), LABELS + 8.0);
-    for (i, repo) in groups.iter().enumerate() {
-        x += if i > 0 { 14.0 } else { 0.0 };
-        let left = x;
-        for (j, stack) in repo.iter().enumerate() {
-            x += if j > 0 { 8.0 } else { 0.0 };
-            let from = x;
-            for p in stack {
-                let t = tone(p, r);
-                let class = if p.pr.ci == Ci::Fail {
-                    "fail"
-                } else {
-                    t.class()
+/// Every mark once, with what it says: `(drawing, words)`, 20 wide and 26 high.
+pub fn legend() -> Vec<(String, &'static str)> {
+    let plain = |number| RowPr {
+        pr: Pr {
+            owner: String::new(),
+            repo: String::new(),
+            number,
+            url: String::new(),
+            title: String::new(),
+            author: String::new(),
+            state: PrState::Open,
+            ci: Ci::Pass,
+            review: Review::Required,
+            threads: 0,
+            conflict: false,
+            base: String::new(),
+            head: String::new(),
+            on_default: true,
+            reviewers: vec![],
+            requested: vec![],
+            additions: 0,
+            deletions: 0,
+            updated_at: String::new(),
+        },
+        stacked_on: None,
+        next: Some(Verb::Review),
+    };
+    let with = |change: &dyn Fn(&mut RowPr)| {
+        let mut p = plain(1);
+        change(&mut p);
+        vec![p]
+    };
+    let on_top = RowPr {
+        stacked_on: Some(1),
+        next: Some(Verb::Stacked),
+        ..plain(2)
+    };
+    let all = [
+        ("in review", with(&|_| ())),
+        ("approved", with(&|p| p.pr.review = Review::Approved)),
+        ("draft", with(&|p| p.pr.state = PrState::Draft)),
+        ("CI failing", with(&|p| p.pr.ci = Ci::Fail)),
+        ("conflict", with(&|p| p.pr.conflict = true)),
+        ("open threads", with(&|p| p.pr.threads = 1)),
+        ("stacked", vec![plain(1), on_top]),
+        ("merged", with(&|p| p.pr.state = PrState::Merged)),
+    ];
+    let ground = 20.0;
+    (all.into_iter())
+        .map(|(words, prs)| {
+            let mut s = String::new();
+            for (i, p) in prs.iter().enumerate() {
+                let x = 2.0 + 8.0 * i as f64;
+                let tone = match p.next {
+                    Some(Verb::Stacked) => Tone::Stacked,
+                    _ => Tone::Review,
                 };
-                let _ = write!(
-                    s,
-                    r#"<a class="col" href="{}" target="_blank" rel="noopener" tabindex="-1">{}<rect class="hit" x="{}" y="0" width="{pitch}" height="{}"/>{}<text class="no {class}" x="{}" y="{}" text-anchor="middle">{}</text></a>"#,
-                    esc(&p.pr.url),
-                    title(p),
-                    x - (pitch - d.w) / 2.0,
-                    ground + 18.0,
-                    bar(p, x, ground, d, t),
-                    x + d.w / 2.0,
-                    ground + 14.0,
-                    p.pr.number,
-                );
-                x += pitch + if p.pr.conflict { 9.0 } else { 0.0 };
+                s.push_str(&if p.pr.state.live() {
+                    bar(p, x, ground, &SMALL, tone)
+                } else {
+                    pip(p, x, ground + 2.0, 3.0)
+                });
             }
-            let _ = write!(
-                s,
-                r#"<path class="ground{}" d="M{} {}H{}"/>"#,
-                if foreign(stack) { " foreign" } else { "" },
-                from - 4.0,
-                ground + 1.0,
-                x - pitch + d.w + 4.0
-            );
-        }
-        let name = &repo[0][0].pr.repo;
-        let _ = write!(
-            s,
-            r#"<text x="{}" y="{}">{}</text>"#,
-            left - 3.0,
-            ground + 28.0,
-            esc(name)
-        );
-        x = f64::max(x, left + name.chars().count() as f64 * 6.2);
-    }
-    let mut axis = String::new();
-    for (reach, word) in [
-        (Reach::Approved, "approved"),
-        (Reach::Review, "in review"),
-        (Reach::Draft, "draft"),
-    ] {
-        let y = ground - d.height(reach);
-        let _ = write!(
-            axis,
-            r#"<path class="axis" d="M{LABELS} {}H{x}"/><text x="{}" y="{}" text-anchor="end">{word}</text>"#,
-            y + 0.5,
-            LABELS - 8.0,
-            y + 4.0
-        );
-    }
-    Some((x + 4.0, ground + 34.0, axis + &s))
+            let to = prs.len() as f64 * 8.0 + 1.0;
+            let _ = write!(s, r#"<path class="ground" d="M1 {}H{to}"/>"#, ground + 0.5);
+            (s, words)
+        })
+        .collect()
 }
 
 // ---- on call: the same slot is time, now at the right ----
@@ -636,6 +621,22 @@ mod tests {
         assert_eq!(paths(&p).2, paths(&plain).2, "no CI is not a weaker state");
         p.pr.conflict = true;
         assert_ne!(paths(&p).2, paths(&plain).2);
+    }
+
+    #[test]
+    fn a_row_set_aside_has_no_yellow() {
+        let mut r = row(1);
+        r.prs = vec![pr("a", 1, None, Some(Verb::Merge))];
+        r.next = vec![next(Turn::You, Verb::Merge, "a#1")];
+        assert!(strip(&r).unwrap().contains("m you"));
+        r.quiet = true;
+        assert!(!strip(&r).unwrap().contains("m you"));
+    }
+
+    #[test]
+    fn the_legend_tells_every_mark_apart() {
+        let drawn: std::collections::HashSet<_> = legend().into_iter().map(|(s, _)| s).collect();
+        assert_eq!(drawn.len(), 8);
     }
 
     #[test]

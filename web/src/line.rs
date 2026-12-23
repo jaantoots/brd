@@ -9,19 +9,27 @@ use crate::icons::{self, ic};
 use crate::keys::{self, Act, BOARD, tip};
 use crate::list::{cell, ring};
 use crate::mode::{Mode, Pick};
-use crate::{moves, time};
+use crate::{marks, moves, time};
 
 #[component]
 pub fn Foot() -> impl IntoView {
     let app = use_app();
     let asking = Memo::new(move |_| {
-        // A reply keeps its question in sight.
-        let r = match app.mode.get() {
-            None => app.row(),
-            Some(Mode::Reply(id)) => app.row_of(id),
-            _ => None,
-        }?;
-        Some((r.id, moves::open_ask(&r)?.clone(), r.claim.clone()))
+        // A reply keeps its own question in sight, whatever is asked meanwhile.
+        let (r, ask) = match app.mode.get() {
+            None => {
+                let r = app.row()?;
+                let ask = moves::open_ask(&r)?.clone();
+                (r, ask)
+            }
+            Some(Mode::Reply(id, ask)) => {
+                let r = app.row_of(id)?;
+                let ask = r.asks.iter().find(|a| a.id == ask)?.clone();
+                (r, ask)
+            }
+            _ => return None,
+        };
+        Some((r.id, ask, r.claim.clone()))
     });
     let choosing = Memo::new(move |_| app.mode.with(Option::is_some));
     let line = move || match choosing.get() {
@@ -30,6 +38,9 @@ pub fn Foot() -> impl IntoView {
     };
     view! {
         <footer>
+            <div class="heard" role="status" aria-live="polite">
+                {move || app.said.get().map(|s| s.words)}
+            </div>
             {move || app.map.get().then(|| view! { <Map /> })}
             {move || asking.get().map(|(id, a, c)| question(app, id, &a, c.as_ref()))}
             {move || choosing.get().then(|| view! { <Choices /> })}
@@ -42,9 +53,10 @@ pub fn Foot() -> impl IntoView {
 fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + use<> {
     let ask = a.id;
     let at = a.at.clone();
+    let over = a.answer.is_some();
     let options: Vec<_> = (a.options.iter().enumerate())
         .map(|(i, o)| {
-            let default = a.default.as_ref() == Some(o);
+            let default = a.default.as_ref() == Some(o) && !over;
             let text = o.clone();
             let answer = move |_| app.answer(id, ask, text.clone());
             let title = if default {
@@ -53,7 +65,7 @@ fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + us
                 format!("answer with {}", i + 1)
             };
             view! {
-                <button class="option" class:default=default tabindex="-1" title=title on:click=answer>
+                <button class="option" class:default=default disabled=over tabindex="-1" title=title on:click=answer>
                     <kbd>{i + 1}</kbd>
                     <span>{o.clone()}</span>
                     {default.then(|| ic(icons::SPACE, "space"))}
@@ -61,7 +73,11 @@ fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + us
             }
         })
         .collect();
-    let reply = move |_| app.ask(Mode::Reply(id));
+    let reply = move |_| app.ask(Mode::Reply(id, ask));
+    let answered = a
+        .answer
+        .clone()
+        .map(|t| view! { <b>{format!("answered “{t}”")}</b> });
     view! {
         <div class="ask">
             <span class="turn mine">{ic(icons::ANSWER, "a question for you")}</span>
@@ -74,8 +90,8 @@ fn question(app: App, id: i64, a: &Ask, c: Option<&Claim>) -> impl IntoView + us
                     </span>
                 </p>
                 <div class="options">
-                    {options}
-                    <button class="option" tabindex="-1" title=tip(Act::Reply) on:click=reply>
+                    {options} {answered}
+                    <button disabled=over class="option" tabindex="-1" title=tip(Act::Reply) on:click=reply>
                         <kbd>"i"</kbd>
                         {ic(icons::FINISH, tip(Act::Reply))}
                     </button>
@@ -104,16 +120,40 @@ fn Says() -> impl IntoView {
                     {m.error.map(|e| view! { <span class="words bad" title=e.clone()>{e.clone()}</span> })}
                 }
             });
-        let space = match yours {
-            Some(n) => view! {
-                <button class=cell(n) tabindex="-1" title=tip(Act::Move) on:click=move |_| app.run(Act::Move, " ")>
-                    {ic(icons::SPACE, "space")}
-                </button>
+        let space = match (&r, yours) {
+            (Some(r), Some(n)) => {
+                let does = moves::of(r, n).words;
+                // The default answer is filled above, and one such mark is enough.
+                let default = moves::open_ask(r).is_some_and(|a| a.default.is_some());
+                let class = if default { "turn" } else { cell(n) };
+                view! {
+                    <button class=class tabindex="-1" title=format!("{does} (space)") aria-label=does on:click=move |_| app.run(Act::Move, " ")>
+                        {ic(icons::SPACE, "space")}
+                    </button>
+                }
+                .into_any()
             }
-            .into_any(),
-            None => view! { <span class="turn"></span> }.into_any(),
+            _ => view! { <span class="turn"></span> }.into_any(),
         };
-        view! { {space} {said} }
+        let none = app.no_match().then(|| {
+            view! { <span class="words idle">"no match · esc clears"</span> }
+        });
+        view! { {space} {said} {none} }
+    };
+    // Nothing left here: where something is.
+    let elsewhere = move || {
+        let b = app
+            .next_board()
+            .filter(|_| !app.some_yours() && !app.no_match())?;
+        let to = app.follow(Place {
+            slug: b.board.slug.clone(),
+            item: None,
+        });
+        Some(view! {
+            <a class="offer" href=format!("/b/{}", b.board.slug) tabindex="-1" title=tip(Act::Boards) on:click=to>
+                <kbd>"b"</kbd> {b.board.name.clone()} <span class="count some">{b.pressing}</span>
+            </a>
+        })
     };
     let said = move || {
         app.said.get().map(|s| {
@@ -126,7 +166,7 @@ fn Says() -> impl IntoView {
                 }
             });
             view! {
-                <span class="said" class:bad=s.bad role="status">
+                <span class="said" class:bad=s.bad>
                     <span class="words" title=s.words.clone()>{s.words.clone()}</span>
                     {undo}
                 </span>
@@ -144,7 +184,7 @@ fn Says() -> impl IntoView {
     };
     move || match app.going.get() {
         true => going().into_any(),
-        false => view! { {next} {said} }.into_any(),
+        false => view! { {next} {elsewhere} {said} }.into_any(),
     }
 }
 
@@ -188,7 +228,7 @@ fn State() -> impl IntoView {
         (!app.live.get()).then(|| view! { <span class="bad">{icon()}</span> })
     };
     let filter = move || {
-        let f = app.filter.get();
+        let f = app.filter();
         let shown = !f.trim().is_empty() && app.mode.with(|m| *m != Some(Mode::Filter));
         shown.then(|| {
             view! {
@@ -204,15 +244,22 @@ fn State() -> impl IntoView {
             .map(|b| {
                 let slug = b.board.slug.clone();
                 let title = format!(
-                    "{}: {} yours, {} with agents, {} with others, {} queued",
-                    b.board.name, b.you, b.agents, b.others, b.queue
+                    "{}: {} held up by you, {} more yours, {} with agents, {} with others, {} queued",
+                    b.board.name,
+                    b.pressing,
+                    b.you - b.pressing,
+                    b.agents,
+                    b.others,
+                    b.queue
                 );
+                let rest = b.you - b.pressing;
                 let class = if slug == here { "board here" } else { "board" };
                 let place = Place { slug, item: None };
                 view! {
                     <a class=class href=place.path() tabindex="-1" title=title on:click=app.follow(place)>
                         <span class="name">{b.board.name.clone()}</span>
-                        <span class="count" class:some=b.you != 0>{b.you}</span>
+                        {(b.pressing > 0).then(|| view! { <span class="count some">{b.pressing}</span> })}
+                        {(rest > 0).then(|| view! { <span class="count">{rest}</span> })}
                     </a>
                 }
             })
@@ -229,6 +276,9 @@ fn State() -> impl IntoView {
     }
 }
 
+/// Characters left from which on it is worth saying.
+const NEAR: i64 = 60;
+
 /// Where a prompt is typed.
 #[component]
 fn Prompt() -> impl IntoView {
@@ -236,18 +286,30 @@ fn Prompt() -> impl IntoView {
     let mode = Memo::new(move |_| app.mode.get());
     let about = move || {
         let m = mode.get()?;
-        let on = m.item().and_then(|id| app.row_of(id)).map(|r| r.name());
+        let row = m.item().and_then(|id| app.row_of(id));
         let so_far = match &m {
-            Mode::NewMore(n) => {
-                let parts = std::iter::once(&n.title).chain(&n.brief).chain(&n.links);
-                Some(parts.cloned().collect::<Vec<_>>().join(" · "))
+            Mode::New(s) => {
+                let said: Vec<String> = s.others().cloned().collect();
+                Some(said.join(" · ")).filter(|s| !s.is_empty())
             }
+            Mode::Edit(_, _, s) if s.at() > 0 => s.others().next().cloned(),
             Mode::Went(_, o) => Some(o.name().into()),
+            Mode::Ticket(_) => row.as_ref().map(|r| {
+                let project = app
+                    .view
+                    .with(|v| v.as_ref()?.board.sources.jira.clone()?.project);
+                let epic = r.parent.as_ref().map(|p| format!("{} {}", p.key, p.title));
+                let parts = [project, Some(r.title.clone()), epic];
+                parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+            }),
             _ => None,
         };
+        // The cursor can be elsewhere by now.
+        let away = m.item().is_some_and(|id| app.at() != Some(id));
+        let on = row.map(|r| (r.name(), r.title.clone()));
         Some(view! {
             <span class="turn">{ic(m.icon(), m.asks())}</span>
-            {on.map(|k| view! { <span class="key">{k}</span> })}
+            {on.map(|(k, t)| view! { <span class="key" class:away=away title=t>{k}</span> })}
             {so_far.map(|t| view! { <span class="so-far" title=t.clone()>{t.clone()}</span> })}
         })
     };
@@ -271,16 +333,28 @@ fn Prompt() -> impl IntoView {
     };
     let left = move || {
         let n = app.text.with(|t| t.trim().chars().count());
-        let limited = matches!(mode.get(), Some(Mode::NewMore(_) | Mode::Reply(_)));
-        (limited && n > BRIEF_MAX / 2).then(|| {
-            view! { <span class="left" class:bad={n > BRIEF_MAX}>{BRIEF_MAX as i64 - n as i64}</span> }
+        let left = mode.with(|m| m.as_ref()?.room())? as i64 - n as i64;
+        (left <= NEAR).then(|| {
+            view! { <span class="left" class:bad=left < 0 title="characters left">{left}</span> }
         })
+    };
+    let nothing = move || {
+        let searched = |q: &str| app.found.with(|(asked, _)| asked == q);
+        let none = match mode.get()? {
+            Mode::Filter => app.no_match().then_some("no match · esc clears"),
+            Mode::Assign(_) => app.text.with(|t| {
+                (searched(t) && !t.trim().is_empty() && app.choices().is_empty())
+                    .then_some("nobody by that name")
+            }),
+            _ => None,
+        };
+        none.map(|t| view! { <span class="words idle">{t}</span> })
     };
     let refused = move || {
         let s = app.said.get().filter(|s| s.bad)?;
-        Some(view! { <span class="said bad" role="alert">{s.words}</span> })
+        Some(view! { <span class="said bad" title=s.words.clone()>{s.words.clone()}</span> })
     };
-    view! { {about} {field} {left} {refused} }
+    view! { {about} {field} {nothing} {left} {refused} }
 }
 
 /// What a prompt offers, by key.
@@ -288,7 +362,9 @@ fn Prompt() -> impl IntoView {
 fn Choices() -> impl IntoView {
     let app = use_app();
     let all = Memo::new(move |_| app.choices());
+    let hot = Memo::new(move |_| all.with(|all| app.hot_of(all)));
     let command = move || app.mode.with(|m| *m == Some(Mode::Command));
+    let by_line = move || app.mode.with(|m| matches!(m, Some(Mode::Prs(_))));
     let list = move || {
         (all.get().into_iter().enumerate())
             .map(|(i, c)| {
@@ -305,11 +381,11 @@ fn Choices() -> impl IntoView {
                 view! {
                     <button
                         class="choice"
-                        class:hot=move || app.hot.get() == i
+                        class:hot=move || hot.get() == i
                         class:now=c.now
                         class:off=!c.on
                         role="option"
-                        aria-selected=move || (app.hot.get() == i).to_string()
+                        aria-selected=move || (hot.get() == i).to_string()
                         tabindex="-1"
                         title=title
                         on:click=move |_| app.choose(pick.clone())
@@ -324,56 +400,57 @@ fn Choices() -> impl IntoView {
             .collect::<Vec<_>>()
     };
     view! {
-        <div class="choices" class:columns=command class:empty=move || all.with(Vec::is_empty) role="listbox" aria-label="Choices">
+        <div class="choices" class:columns=command class:lines=by_line class:empty=move || all.with(Vec::is_empty) role="listbox" aria-label="Choices">
             {list}
         </div>
     }
 }
 
-/// The keyboard as it lies, with what each key does here; what doesn't apply is dim.
+/// The keyboard as it lies, with what each key does here; what doesn't apply is dim. Below it,
+/// what the marks in the list say.
 #[component]
 fn Map() -> impl IntoView {
     let app = use_app();
     let cap = move |key: &'static str| {
-        let Some(k) = keys::find(key) else {
-            return view! { <span class="cap free"><kbd>{key}</kbd></span> }.into_any();
-        };
-        // Only as many digits as there are answers.
-        let answers = move |n: usize| {
-            app.row()
-                .is_some_and(|r| moves::open_ask(&r).is_some_and(|a| n <= a.options.len()))
-        };
-        let on = Memo::new(move |_| {
-            app.applies(k.applies) && (k.act != Act::Choose || key.parse().is_ok_and(answers))
-        });
+        let k = keys::find(key)?;
+        let on = Memo::new(move |_| app.applies(k.applies));
+        let digits = k.act == Act::Choose;
+        let shown = if digits { "1–9" } else { keys::shown(key) };
         let hot = move || on.get() && matches!(k.act, Act::Move | Act::Choose);
-        view! {
+        Some(view! {
             <button
                 class="cap"
                 class:off=move || !on.get()
                 class:hot=hot
                 tabindex="-1"
                 title=k.words
-                on:click=move |_| app.run(k.act, key)
+                // Which digit is a question of its own.
+                on:click=move |_| if !digits { app.run(k.act, key) }
             >
-                <kbd>{keys::shown(key)}</kbd>
+                <kbd>{shown}</kbd>
                 <span>{k.name}</span>
             </button>
-        }
-        .into_any()
+        })
     };
     let rows: Vec<_> = (BOARD.iter())
         .map(|row| {
             let caps: Vec<_> = (row.iter())
                 .map(|(plain, shifted)| {
-                    let bare = keys::find(plain).is_none() && keys::find(shifted).is_some();
-                    let plain = (!bare).then(|| cap(plain));
-                    let shifted = (!shifted.is_empty()).then(|| cap(shifted));
-                    view! { <span class="caps">{plain} {shifted}</span> }
+                    view! { <span class="caps" class:hole=plain.is_empty() && shifted.is_empty()>{cap(plain)} {cap(shifted)}</span> }
                 })
                 .collect();
             view! { <div class="keys">{caps}</div> }
         })
         .collect();
-    view! { <div id="map">{rows}</div> }
+    let legend: Vec<_> = (marks::legend().into_iter())
+        .map(|(s, words)| {
+            view! {
+                <span>
+                    <svg class="marks" width="20" height="26" aria-hidden="true" inner_html=s></svg>
+                    {words}
+                </span>
+            }
+        })
+        .collect();
+    view! { <div id="map">{rows} <div class="legend">{legend}</div></div> }
 }

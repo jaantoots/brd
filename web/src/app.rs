@@ -12,11 +12,13 @@ use leptos::task::spawn_local;
 use leptos_router::NavigateOptions;
 use leptos_router::hooks::{use_location, use_navigate};
 
-use crate::groups::{self, Layout, Line, Section, Sel, section};
-use crate::keys::Ctx;
-use crate::mode::Mode;
+use crate::groups::{self, Filters, Layout, Line, Section, Sel, section};
+use crate::keys::{self, Act, Ctx};
+use crate::mode::{Mode, Pick, Steps};
+use crate::moves::{self, Target};
+use crate::settle::{Ready, Shown};
 use crate::undo::Done;
-use crate::{api, moves};
+use crate::{api, dom, news};
 
 /// Panels, in Tab order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,45 @@ pub struct Said {
     pub undo: bool,
 }
 
+/// The item a message is about, to drop it once something else happens there.
+struct About {
+    item: Option<i64>,
+    /// The first read that shows what the message tells of.
+    from: u64,
+    then: Option<Target>,
+}
+
+/// An item you acted on: the cursor leaves it when none of its moves is yours any more.
+struct Leaving {
+    item: i64,
+    /// The first read that will show the result, once the write is in.
+    from: Option<u64>,
+}
+
+/// An item to put the cursor on once it is read.
+struct Expected {
+    item: i64,
+    from: u64,
+    /// Even if its group must be unfolded for it.
+    unfold: bool,
+}
+
+/// A write on its way to Jira, to tell how it ended.
+pub struct Sent {
+    pub op: i64,
+    pub item: i64,
+    pub from: u64,
+    pub end: End,
+}
+
+pub enum End {
+    /// It showed at once, so only a refusal is news.
+    Shown,
+    Retried(Box<Done>),
+    /// It gives the item its key.
+    Ticket,
+}
+
 /// `/b/:slug` and `/b/:slug/i/:id`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Place {
@@ -86,6 +127,9 @@ impl Place {
     }
 }
 
+/// The highlighted choice, and those with keys of their own.
+type Offered = (Option<Pick>, Vec<(String, Pick)>);
+
 type Navigate = Box<dyn Fn(&str, NavigateOptions) + Send + Sync>;
 
 #[derive(Clone, Copy)]
@@ -101,8 +145,7 @@ pub struct App {
     details: RwSignal<HashMap<i64, Arc<Detail>>>,
 
     pub layout: RwSignal<Layout>,
-    /// The filter as typed.
-    pub filter: RwSignal<String>,
+    filters: RwSignal<Filters>,
     pub lines: Memo<Vec<Line>>,
     pub sel: RwSignal<Option<Sel>>,
     pub pane: RwSignal<Pane>,
@@ -112,24 +155,39 @@ pub struct App {
 
     pub mode: RwSignal<Option<Mode>>,
     pub text: RwSignal<String>,
-    pub hot: RwSignal<usize>,
-    /// People found in Jira for what is typed.
-    pub found: RwSignal<Vec<Person>>,
+    /// The highlighted choice, itself rather than its place; none is the first.
+    pub hot: RwSignal<Option<Pick>>,
+    /// The last search for people in Jira, and whom it found.
+    pub found: RwSignal<(String, Vec<Person>)>,
     /// `g` was pressed.
     pub going: RwSignal<bool>,
     pub map: RwSignal<bool>,
     pub said: RwSignal<Option<Said>>,
     pub done: RwSignal<Vec<Done>>,
 
+    /// What Space and the digits act on, as last seen.
+    row_shown: StoredValue<Shown<Target>>,
+    /// What a prompt offers, as last seen.
+    choices_shown: StoredValue<Shown<Offered>>,
+
     /// Text left in a prompt by Esc, by prompt and item.
     pub drafts: StoredValue<HashMap<String, String>>,
+    /// A new item left half made.
+    pub unfinished: StoredValue<Steps>,
+    /// A prompt's text is being sent; it stays until that has worked.
+    pub sending: StoredValue<bool>,
+    pub sent: StoredValue<Vec<Sent>>,
+    /// The rows when you asked to read the sources, and the first read with what that found.
+    pub asked_news: StoredValue<Option<(Arc<Loaded>, Option<u64>)>>,
     cache: StoredValue<HashMap<String, Arc<Loaded>>>,
     cursors: StoredValue<HashMap<String, Sel>>,
+    /// Where the cursor was before the filter.
+    pub before_filter: StoredValue<Option<Sel>>,
     /// An item to show even if its group is folded.
     wanted: StoredValue<Option<i64>>,
-    expected: StoredValue<Option<i64>>,
-    /// The item just acted on, and the first read that will show the result.
-    moved: StoredValue<Option<(i64, u64)>>,
+    expected: StoredValue<Option<Expected>>,
+    leaving: StoredValue<Option<Leaving>>,
+    about: StoredValue<Option<About>>,
     round: StoredValue<u64>,
     busy: StoredValue<bool>,
     again: StoredValue<bool>,
@@ -151,6 +209,7 @@ impl App {
         let navigate = use_navigate();
         let view = RwSignal::new(None::<Arc<Loaded>>);
         let layout = RwSignal::new(Layout::default());
+        let filters = RwSignal::new(Filters::default());
         let app = Self {
             now: RwSignal::new(js_sys::Date::now()),
             place: Memo::new(move |_| Place::parse(&path.get())),
@@ -161,12 +220,12 @@ impl App {
             syncing: RwSignal::new(false),
             details: RwSignal::default(),
             layout,
-            filter: RwSignal::default(),
+            filters,
             lines: Memo::new(move |_| {
                 let layout = layout.get();
                 view.with(|v| {
-                    v.as_ref()
-                        .map_or(vec![], |v| groups::lines(&v.rows, &layout))
+                    let Some(v) = v else { return vec![] };
+                    filters.with(|f| groups::lines(&v.rows, &layout, f.of(&v.board.slug)))
                 })
             }),
             sel: RwSignal::new(None),
@@ -175,18 +234,26 @@ impl App {
             armed: RwSignal::new(false),
             mode: RwSignal::new(None),
             text: RwSignal::default(),
-            hot: RwSignal::new(0),
+            hot: RwSignal::new(None),
             found: RwSignal::default(),
             going: RwSignal::new(false),
             map: RwSignal::new(false),
             said: RwSignal::new(None),
             done: RwSignal::default(),
+            row_shown: StoredValue::default(),
+            choices_shown: StoredValue::default(),
             drafts: StoredValue::default(),
+            unfinished: StoredValue::default(),
+            sending: StoredValue::new(false),
+            sent: StoredValue::new(vec![]),
+            asked_news: StoredValue::new(None),
             cache: StoredValue::default(),
             cursors: StoredValue::default(),
+            before_filter: StoredValue::new(None),
             wanted: StoredValue::new(None),
             expected: StoredValue::new(None),
-            moved: StoredValue::new(None),
+            leaving: StoredValue::new(None),
+            about: StoredValue::new(None),
             round: StoredValue::new(0),
             busy: StoredValue::new(false),
             again: StoredValue::new(false),
@@ -196,6 +263,8 @@ impl App {
         app.follow_url();
         app.keep_cursor();
         app.read_detail_of_cursor();
+        Effect::new(move || app.see_row(moves::target(app.row().as_deref()), false));
+        Effect::new(move || app.see_choices(app.choices_as_seen(), false));
         api::listen(move || app.refresh(), move |on| app.live.set(on));
         let tick = move || app.now.set(js_sys::Date::now());
         let _ = set_interval_with_handle(tick, Duration::from_secs(10));
@@ -219,6 +288,14 @@ impl App {
         move |e| {
             if !(e.meta_key() || e.ctrl_key() || e.shift_key() || e.alt_key()) {
                 e.prevent_default();
+                let at = to.item.map(Sel::Item).filter(|_| to.slug == self.slug());
+                if at.is_some()
+                    && self
+                        .lines
+                        .with_untracked(|l| l.iter().any(|l| l.sel() == at))
+                {
+                    self.go(at);
+                }
                 self.navigate(&to, false);
             }
         }
@@ -298,13 +375,10 @@ impl App {
         match untrack(|| self.row_of(id)) {
             // In a folded group. Unfolding it runs this again, with the line there.
             Some(r) if self.wanted.get_value() == Some(id) => {
-                self.filter.set(String::new());
-                self.layout.update(|l| {
-                    l.filter = Filter::default();
-                    match section(&r) {
-                        Section::Aside => l.aside = true,
-                        _ => l.queue = true,
-                    }
+                self.set_filter(String::new());
+                self.layout.update(|l| match section(&r) {
+                    Section::Aside => l.aside = true,
+                    _ => l.queue = true,
                 });
             }
             Some(_) => self.place(groups::after(before, lines, gone)),
@@ -418,28 +492,179 @@ impl App {
         });
         self.cache
             .update_value(|c| _ = c.insert(new.board.slug.clone(), new.clone()));
-        if old.as_ref() == Some(&new) {
-            return;
-        }
         let before = self.lines.get_untracked();
-        self.view.set(Some(new.clone()));
-        if let Some(id) = self.expected.get_value()
-            && new.row(id).is_some()
-        {
-            self.expected.set_value(None);
-            return self.show(id);
+        if old.as_ref() != Some(&new) {
+            self.view.set(Some(new.clone()));
         }
-        // The item just acted on keeps the cursor while any of its moves are still yours.
-        if let Some((id, from)) = self.moved.get_value()
-            && round >= from
+        self.outcomes(&new, round);
+        self.stale(&new, round);
+        self.tell_news(&new, round);
+        self.leave_done(&new, &before, round);
+        let due = |e: &Expected| round >= e.from && new.row(e.item).is_some();
+        if self.expected.with_value(|e| e.as_ref().is_some_and(due))
+            && let Some(e) = self.expected.try_update_value(Option::take).flatten()
         {
-            self.moved.set_value(None);
-            let over = new.row(id).is_none_or(|r| !moves::mine(r));
-            if over && self.sel.get_untracked() == Some(Sel::Item(id)) {
-                let after = self.lines.get_untracked();
-                self.place(groups::after(&before, &after, Sel::Item(id)));
+            let to = Some(Sel::Item(e.item));
+            if e.unfold {
+                self.show(e.item);
+            } else if self
+                .lines
+                .with_untracked(|l| l.iter().any(|l| l.sel() == to))
+            {
+                self.place(to);
             }
         }
+    }
+
+    /// The item just acted on keeps the cursor while any of its moves are still yours, and while
+    /// a retried write is on its way.
+    fn leave_done(self, new: &Loaded, before: &[Line], round: u64) {
+        let Some((id, from)) = (self.leaving).with_value(|l| l.as_ref().map(|l| (l.item, l.from)))
+        else {
+            return;
+        };
+        let retried = |s: &Sent| s.item == id && matches!(s.end, End::Retried(_));
+        if self.sent.with_value(|all| all.iter().any(retried)) {
+            return;
+        }
+        let over = new.row(id).is_none_or(|r| !moves::mine(r));
+        if over || from.is_some_and(|from| round >= from) {
+            self.leaving.set_value(None);
+        }
+        if over && self.sel.get_untracked() == Some(Sel::Item(id)) {
+            let yours = |id| new.row(id).is_some_and(|r| moves::mine(r));
+            let after = self.lines.get_untracked();
+            let to = groups::next_yours(before, &after, Some(Sel::Item(id)), yours);
+            if to.is_some() {
+                self.place(to);
+            }
+        }
+    }
+
+    /// How writes on their way to Jira ended.
+    fn outcomes(self, new: &Loaded, round: u64) {
+        let mut ended = vec![];
+        self.sent.update_value(|all| {
+            let (due, wait) = (all.drain(..)).partition(|s| {
+                let row = new.row(s.item);
+                round >= s.from && !row.is_some_and(|r| moves::sending(r).any(|o| o.id == s.op))
+            });
+            (ended, *all) = (due, wait);
+        });
+        for s in ended {
+            let row = new.row(s.item);
+            let name = row.map_or_else(|| format!("#{}", s.item), |r| r.name());
+            let failed = row.and_then(|r| moves::failed(r).find(|o| o.id == s.op));
+            if let Some(o) = failed {
+                let again = if matches!(s.end, End::Retried(_)) {
+                    " again"
+                } else {
+                    ""
+                };
+                let why = o.error.as_deref().unwrap_or("Jira gave no reason");
+                self.tell(
+                    Some(s.item),
+                    format!("{name} {} refused{again}: {why}", o.write.field()),
+                    true,
+                    false,
+                );
+                continue;
+            }
+            match s.end {
+                End::Shown => {}
+                End::Retried(d) => self.did(*d),
+                End::Ticket => {
+                    let was = format!("#{}", s.item);
+                    let words = match row.and_then(|r| r.key.as_ref()) {
+                        Some(key) => format!("{was} is {key} now"),
+                        None => format!("{was} has its ticket"),
+                    };
+                    self.tell(Some(s.item), words, false, false);
+                }
+            }
+        }
+    }
+
+    /// Drop the message once its item changes beyond what it tells of.
+    fn stale(self, new: &Loaded, round: u64) {
+        let over = self.about.try_update_value(|about| {
+            let a = about.as_mut().filter(|a| round >= a.from)?;
+            let now = moves::target(a.item.and_then(|id| new.row(id)).map(|r| &**r));
+            let over = a.then.as_ref().is_some_and(|then| *then != now);
+            a.then = Some(now);
+            over.then(|| *about = None)
+        });
+        if over.flatten().is_some() {
+            self.said.set(None);
+        }
+    }
+
+    /// What reading the sources brought, when you asked for it.
+    fn tell_news(self, new: &Loaded, round: u64) {
+        let due = (self.asked_news).with_value(|a| {
+            let (was, from) = a.as_ref()?;
+            (round >= (*from)?).then(|| was.clone())
+        });
+        if let Some(was) = due {
+            self.asked_news.set_value(None);
+            if was.board.id == new.board.id {
+                self.say(news::between(&was.rows, &new.rows));
+            }
+        }
+    }
+
+    /// The first read that will show what is done now.
+    pub fn next_round(self) -> u64 {
+        self.round.get_value() + 1
+    }
+
+    // ---- what you have seen ----
+
+    fn see_row(self, t: Target, yours: bool) {
+        (self.row_shown).update_value(|s| s.show(t, yours, dom::now()));
+    }
+
+    fn see_choices(self, c: Offered, yours: bool) {
+        (self.choices_shown).update_value(|s| s.show(c, yours, dom::now()));
+    }
+
+    /// What the prompt offers now. Tracks.
+    fn choices_as_seen(self) -> Offered {
+        let all = self.choices();
+        let hot = all.get(self.hot_of(&all)).map(|c| c.pick.clone());
+        let keyed = (all.into_iter()).filter(|c| !c.key.is_empty());
+        (hot, keyed.map(|c| (c.key, c.pick)).collect())
+    }
+
+    /// The choices are as you made them: opened, typed or stepped through.
+    pub fn chose(self) {
+        self.see_choices(untrack(|| self.choices_as_seen()), true);
+    }
+
+    /// The focus moved in a redrawn panel.
+    pub fn unsettle(self) {
+        self.row_shown.update_value(|s| s.disturb(dom::now()));
+    }
+
+    /// Whether a key that acts on the row may, on what you have seen of it.
+    pub fn ready(self) -> bool {
+        let now = dom::now();
+        let ready = self.row_shown.with_value(|s| s.ready(now));
+        match ready {
+            Ready::Yes => self.row_shown.update_value(|s| s.acted(now)),
+            Ready::Unseen => dom::flash("#list .on .turn"),
+            Ready::Again => {}
+        }
+        ready == Ready::Yes
+    }
+
+    /// The same for one that takes a choice.
+    pub fn ready_to_choose(self) -> bool {
+        let ready = self.choices_shown.with_value(|s| s.ready(dom::now()));
+        if ready == Ready::Unseen {
+            dom::flash("#line .turn");
+        }
+        ready == Ready::Yes
     }
 
     // ---- the cursor ----
@@ -482,29 +707,52 @@ impl App {
         }
     }
 
+    /// You put it there.
     pub fn go(self, to: Option<Sel>) {
-        self.moved.set_value(None);
+        self.leaving.set_value(None);
         self.place(to);
+        self.see_row(moves::target(self.row_now().as_deref()), true);
     }
 
-    /// Show an item wherever it is, once it is read.
-    pub fn show(self, id: i64) {
-        self.wanted.set_value(Some(id));
-        self.go(Some(Sel::Item(id)));
+    /// Show an item wherever it is.
+    fn show(self, id: i64) {
+        self.want(id);
+        self.leaving.set_value(None);
+        self.place(Some(Sel::Item(id)));
         let lines = self.lines.get_untracked();
         self.settle(&lines, &lines);
     }
 
-    /// An item just made: the cursor goes there once it is read.
-    pub fn expect(self, id: i64) {
-        self.expected.set_value(Some(id));
+    /// If its group is folded, unfold it.
+    pub fn want(self, id: i64) {
+        self.wanted.set_value(Some(id));
     }
 
-    pub fn acted_on(self, id: i64) {
-        let round = self.round.get_value() + 1;
-        if self.at_now() == Some(id) {
-            self.moved.set_value(Some((id, round)));
+    /// The cursor goes to this item once it is read again.
+    pub fn expect(self, item: i64, unfold: bool) {
+        let from = self.next_round();
+        self.expected
+            .set_value(Some(Expected { item, from, unfold }));
+    }
+
+    /// You are acting on this item: once that is over, on to the next.
+    pub fn leave_after(self, item: i64) {
+        if self.at_now() == Some(item) {
+            self.leaving.set_value(Some(Leaving { item, from: None }));
         }
+    }
+
+    /// The act is in; the next read shows it. Refused, the cursor stays.
+    pub fn acted(self, item: i64, done: bool) {
+        let from = self.next_round();
+        self.leaving.update_value(|leaving| {
+            if let Some(l) = leaving.as_mut().filter(|l| l.item == item) {
+                l.from = Some(from);
+                if !done {
+                    *leaving = None;
+                }
+            }
+        });
     }
 
     pub fn open(self, id: Option<i64>) {
@@ -529,6 +777,10 @@ impl App {
             .with(|v| Some(v.as_ref()?.board.sources.jira.as_ref()?.site.clone()))
     }
 
+    pub fn applies_now(self, act: Act) -> bool {
+        untrack(|| self.applies(keys::of(act).applies))
+    }
+
     /// Whether a key applies here and now. Tracks.
     pub fn applies(self, f: fn(&Ctx) -> bool) -> bool {
         let undo = self.done.with(|d| !d.is_empty());
@@ -539,26 +791,90 @@ impl App {
             };
             f(&Ctx {
                 row: row.map(|r| &**r),
+                local: v.as_ref().is_some_and(|v| !v.board.sources.synced()),
                 jira: v.as_ref().and_then(|v| v.board.sources.jira.as_ref()),
                 undo,
             })
         })
     }
 
-    pub fn say(self, words: impl Into<String>) {
-        self.said.set(Some(Said {
-            words: words.into(),
-            bad: false,
-            undo: false,
+    /// The filter of the board on screen. Tracks.
+    pub fn filter(self) -> String {
+        let slug = self.place.with(|p| p.slug.clone());
+        self.filters.with(|f| f.of(&slug).to_string())
+    }
+
+    pub fn set_filter(self, text: String) {
+        let slug = self.slug();
+        if self.filters.with_untracked(|f| f.of(&slug) != text) {
+            self.filters.update(|f| f.set(&slug, text));
+        }
+    }
+
+    /// The filter hides everything, so no key has an item to act on. Tracks.
+    pub fn no_match(self) -> bool {
+        self.lines.with(Vec::is_empty) && !self.filter().trim().is_empty()
+    }
+
+    /// The next board that has something held up by you. Tracks.
+    pub fn next_board(self) -> Option<BoardSummary> {
+        let here = self.place.with(|p| p.slug.clone());
+        self.boards.with(|all| {
+            let i = all.iter().position(|b| b.board.slug == here)?;
+            let mut others = all[i + 1..].iter().chain(&all[..i]);
+            others.find(|b| b.pressing > 0).cloned()
+        })
+    }
+
+    /// Whether anything on this board is yours. Tracks.
+    pub fn some_yours(self) -> bool {
+        (self.view).with(|v| {
+            v.as_ref()
+                .is_some_and(|v| v.rows.iter().any(|r| moves::mine(r)))
+        })
+    }
+
+    // ---- the line ----
+
+    /// `item` is what it is about; `undo` says that `z` takes it back.
+    pub fn tell(self, item: Option<i64>, words: String, bad: bool, undo: bool) {
+        let from = self.next_round();
+        self.about.set_value(Some(About {
+            item,
+            from,
+            then: None,
         }));
+        self.said.set(Some(Said { words, bad, undo }));
+    }
+
+    /// Something about the row as it is now.
+    fn remark(self, words: String, bad: bool) {
+        let row = self.row_now();
+        self.about.set_value(Some(About {
+            item: self.at_now(),
+            from: 0,
+            then: Some(moves::target(row.as_deref())),
+        }));
+        let undo = false;
+        self.said.set(Some(Said { words, bad, undo }));
+    }
+
+    pub fn say(self, words: impl Into<String>) {
+        self.remark(words.into(), false);
     }
 
     pub fn complain(self, words: impl Into<String>) {
-        self.said.set(Some(Said {
-            words: words.into(),
-            bad: true,
-            undo: false,
-        }));
+        self.remark(words.into(), true);
+    }
+
+    /// A write that went wrong; the read after it may show why.
+    pub fn refused(self, item: i64, words: String) {
+        self.tell(Some(item), words, true, false);
+    }
+
+    pub fn did(self, d: Done) {
+        self.tell(Some(d.item), d.words.clone(), false, d.back.possible());
+        self.done.update(|all| all.push(d));
     }
 }
 

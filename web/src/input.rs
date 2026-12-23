@@ -17,7 +17,7 @@ pub fn listen(app: App) {
         }
         let handled = match app.mode.get_untracked() {
             Some(m) => prompt(app, &m, &e),
-            None => !e.ctrl_key() && press(app, &e.key()),
+            None => !e.ctrl_key() && press(app, &name(&e), e.repeat()),
         };
         if handled {
             e.prevent_default();
@@ -26,6 +26,9 @@ pub fn listen(app: App) {
     // The mouse and the browser move the focus too.
     let _ = window_event_listener(ev::focusin, move |e| {
         let el = e.target().and_then(|t| t.dyn_into::<Element>().ok());
+        if let Some(el) = &el {
+            dom::note_stop(el);
+        }
         let within = |s| (el.as_ref()).is_some_and(|e| e.closest(s).ok().flatten().is_some());
         for (s, pane) in [
             ("#list", Pane::List),
@@ -39,10 +42,19 @@ pub fn listen(app: App) {
     });
 }
 
-fn press(app: App, key: &str) -> bool {
+/// A key as the registry names it. Shift shows in the letters; Space has to be told.
+fn name(e: &ev::KeyboardEvent) -> String {
+    match e.key() {
+        key if key == " " && e.shift_key() => keys::SHIFT_SPACE.into(),
+        key => key,
+    }
+}
+
+/// `held` keys repeat; only moving and scrolling do.
+fn press(app: App, key: &str, held: bool) -> bool {
     if app.going.get_untracked() {
-        if key == "Shift" {
-            return false;
+        if key == "Shift" || held {
+            return held;
         }
         app.going.set(false);
         let chord = format!("g {key}");
@@ -56,16 +68,21 @@ fn press(app: App, key: &str) -> bool {
     let Some(k) = keys::find(key) else {
         return false;
     };
+    if held && !k.act.repeats() {
+        return true;
+    }
     let pane = app.pane.get_untracked();
-    if pane != Pane::List {
-        match k.act {
-            Act::Down => dom::step_in(pane, 1),
-            Act::Up => dom::step_in(pane, -1),
-            Act::Open | Act::Move if dom::press_stop() => {}
-            _ => app.run(k.act, key),
+    match k.act {
+        Act::Down if pane != Pane::List => dom::step_in(pane, 1),
+        Act::Up if pane != Pane::List => dom::step_in(pane, -1),
+        Act::Open | Act::Move if pane != Pane::List && dom::on_stop() => {
+            if app.ready() {
+                dom::press_stop();
+            }
         }
-    } else {
-        app.run(k.act, key);
+        Act::Move | Act::MoveSeen | Act::Choose if !app.applies_now(k.act) => app.run(k.act, key),
+        Act::Move | Act::MoveSeen | Act::Choose if !app.ready() => {}
+        _ => app.run(k.act, key),
     }
     true
 }
@@ -74,23 +91,17 @@ fn press(app: App, key: &str) -> bool {
 fn prompt(app: App, m: &Mode, e: &ev::KeyboardEvent) -> bool {
     let typed = m.typed();
     let step = |by: isize| {
-        let n = untrack(|| app.choices()).len() as isize;
-        if n > 0 {
-            (app.hot).update(|h| *h = (*h as isize + by).rem_euclid(n) as usize);
-            dom::reveal(".choice.hot");
-        }
+        app.step_choice(by);
         true
     };
     let key = e.key();
     match key.as_str() {
+        "Enter" if e.shift_key() && m.lines() => return false,
+        "Escape" | "Enter" if e.repeat() => return true,
         "Escape" => {
-            if *m == Mode::Filter {
-                app.set_filter(String::new());
-            }
-            app.leave();
+            app.step_out();
             return true;
         }
-        "Enter" if e.shift_key() && matches!(m, Mode::Comment(_)) => return false,
         "Enter" => {
             app.submit();
             return true;
@@ -108,7 +119,9 @@ fn prompt(app: App, m: &Mode, e: &ev::KeyboardEvent) -> bool {
     let digit = key.chars().all(|c| c.is_ascii_digit());
     if !typed || (digit && matches!(m, Mode::Assign(_))) {
         if let Some(c) = (untrack(|| app.choices()).into_iter()).find(|c| c.key == key) {
-            app.choose(c.pick);
+            if !e.repeat() && app.ready_to_choose() {
+                app.choose(c.pick);
+            }
             return true;
         }
         if !typed {

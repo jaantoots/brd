@@ -6,9 +6,10 @@ use brd_model::{Write, *};
 use leptos::prelude::*;
 
 use crate::app::{App, Beside, Pane, Place, use_app};
+use crate::groups::{Section, Sel, section};
 use crate::icons::{self, Icon, ic};
 use crate::keys::{self, Act, tip};
-use crate::list::{cell, change, ring};
+use crate::list::{cell, change, held, ring};
 use crate::marks::{self, SMALL, Tone};
 use crate::mode::http;
 use crate::{md, moves, time};
@@ -16,7 +17,8 @@ use crate::{md, moves, time};
 #[component]
 pub fn Item() -> impl IntoView {
     let app = use_app();
-    let id = Memo::new(move |_| app.place.with(|p| p.item));
+    // What the cursor is on, which a filter or a folded group can take off the item in the URL.
+    let id = Memo::new(move |_| app.at());
     let row = Memo::new(move |_| app.row_of(id.get()?));
     let detail = Memo::new(move |_| app.detail(id.get()?));
     // Another item starts at its top; a refetch leaves the scroll alone.
@@ -32,7 +34,13 @@ pub fn Item() -> impl IntoView {
             aria-label=name
             class:focus=move || app.pane.get() == Pane::Item
         >
+            {move || match app.sel.get() {
+                Some(Sel::Fold(s)) => Some(folded(app, s)),
+                _ => None,
+            }}
             {move || row.get().map(|r| top(app, &r))}
+            {move || detail.get().and_then(|d| rulings(&d))}
+            {move || row.get().map(|r| evidence(app, &r))}
             {move || detail.get().map(|d| texts(app, &d))}
             {move || row.get().map(|r| links(&r))}
         </section>
@@ -59,10 +67,32 @@ fn top(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
             </div>
         </header>
         {moves_list(app, r)}
-        {prs(r)}
-        {occurrences(app, r)}
-        {claim(app, r)}
     }
+}
+
+fn evidence(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
+    view! { {prs(r)} {occurrences(app, r)} }
+}
+
+/// What a folded group holds, by sign and in words.
+fn folded(app: App, s: Section) -> AnyView {
+    app.view.with(|v| {
+        let rows: Vec<&Arc<Row>> = (v.iter().flat_map(|v| &v.rows))
+            .filter(|r| section(r) == s)
+            .collect();
+        let all: Vec<_> = (held(s, &rows).into_iter())
+            .map(|(i, t, n)| {
+                view! {
+                    <div class="ln">
+                        <span class="gutter">{ic(i, &t)}</span>
+                        <span class="num">{n}</span>
+                        <span>{t}</span>
+                    </div>
+                }
+            })
+            .collect();
+        view! { <div class="sec first">{all}</div> }.into_any()
+    })
 }
 
 fn facts(app: App, r: &Row) -> impl IntoView + use<> {
@@ -137,7 +167,20 @@ fn facts(app: App, r: &Row) -> impl IntoView + use<> {
             }
         })
         .collect();
-    view! { <div class="facts">{phase} {priority} {who} {closed} {waiting} {parent} {signals}</div> }
+    let claim = r.claim.as_ref().map(|c| {
+        let beat = c.beat.clone();
+        view! {
+            <span class="claim" class:agent=!c.stale title=tip(Act::Release)>
+                {ring(app, c)} <span>{c.actor.clone()}</span> <span class="place">{c.place.clone()}</span>
+                <span class="place">{move || time::ago(app.now.get(), &beat)}</span>
+            </span>
+        }
+    });
+    view! {
+        <div class="facts">
+            {phase} {priority} {who} {claim} {closed} {waiting} {parent} {signals}
+        </div>
+    }
 }
 
 // ---- moves ----
@@ -159,9 +202,10 @@ fn moves_list(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
             };
             if n.turn == Turn::You {
                 let (row, n) = (r.clone(), n.clone());
+                let stop = format!("move {}", n.verb.words());
                 let press = move |_| app.make(&row, &n);
                 view! {
-                    <button class="ln move" data-stop tabindex="-1" title=words on:click=press>
+                    <button class="ln move" data-stop=stop tabindex="-1" title=words on:click=press>
                         {inner}
                     </button>
                 }
@@ -255,6 +299,22 @@ fn on_what(r: &Row, n: &Next) -> AnyView {
     }
 }
 
+/// The questions the doc leaves open, in its words.
+fn rulings(d: &Detail) -> Option<impl IntoView + use<>> {
+    let doc = d.doc.as_ref().filter(|d| !d.rulings.is_empty())?;
+    let all: Vec<_> = (doc.rulings.iter())
+        .map(|q| {
+            view! {
+                <div class="block">
+                    <span class="gutter">{ic(icons::ANSWER, "a ruling the doc leaves open")}</span>
+                    <div class="prose" inner_html=md::html(q, false)></div>
+                </div>
+            }
+        })
+        .collect();
+    Some(view! { <div class="sec rulings">{all}</div> })
+}
+
 // ---- pull requests ----
 
 fn drawing((w, h, s): (f64, f64, String), says: &'static str) -> impl IntoView {
@@ -274,7 +334,6 @@ fn prs(r: &Row) -> impl IntoView + use<> {
     if r.prs.is_empty() {
         return None;
     }
-    let chart = marks::chart(r).map(|c| drawing(c, "Pull requests by how far review has got"));
     let mut all = vec![];
     for repo in marks::stacks(r) {
         let mut first = true;
@@ -305,7 +364,7 @@ fn prs(r: &Row) -> impl IntoView + use<> {
             </div>
         }
     });
-    Some(view! { <div class="sec prs">{chart} {all} {landed}</div> })
+    Some(view! { <div class="sec prs">{all} {landed}</div> })
 }
 
 /// `under` stands on the PR of the line above; `more` carries the one below.
@@ -346,20 +405,27 @@ fn pr(r: &Row, p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView
     let conflict = (p.pr.conflict).then(|| sign(icons::CONFLICT, "conflicts with its base".into()));
     let threads = (p.pr.threads > 0).then(|| {
         let n = p.pr.threads;
-        view! { <span class="threads">{ic(icons::THREAD, format!("{n} open threads"))} {n}</span> }
+        view! { <span class="threads">{ic(icons::THREAD, format!("{n} open threads"))}<span>{n}</span></span> }
     });
     let base = (!p.pr.on_default && p.stacked_on.is_none()).then(|| {
         view! { <span class="base" title=format!("onto {}", p.pr.base)>{p.pr.base.clone()}</span> }
     });
+    let title = format!(
+        "{}: {}, +{} −{}",
+        p.pr.id().short(),
+        marks::say(p),
+        p.pr.additions,
+        p.pr.deletions
+    );
     view! {
         <a
             class=format!("ln pr {}", tone.class())
-            data-stop
+            data-stop=p.pr.url.clone()
             href=p.pr.url.clone()
             target="_blank"
             rel="noopener"
             tabindex="-1"
-            title=format!("{}: {}", p.pr.id().short(), marks::say(p))
+            title=title
         >
             <svg class="marks rail" width="44" height="24" inner_html=rail></svg>
             <span class="num" class:yours=tone == Tone::You>{p.pr.number}</span>
@@ -370,7 +436,6 @@ fn pr(r: &Row, p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView
             <span class="sign">{conflict}</span>
             <span class="sign">{ci}</span>
             <span class="sign">{review.map(|(i, t)| sign(i, t))}</span>
-            <span class="size">{format!("+{} −{}", p.pr.additions, p.pr.deletions)}</span>
         </a>
     }
 }
@@ -414,7 +479,7 @@ fn occurrences(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
                 time::stamp_of(&s.last_seen)
             );
             view! {
-                <a class="ln seen" data-stop href=s.url.clone() target="_blank" rel="noopener" tabindex="-1" title=title>
+                <a class="ln seen" data-stop=s.url.clone() href=s.url.clone() target="_blank" rel="noopener" tabindex="-1" title=title>
                     <span class="gutter">{ic(icons::SENTRY, "Sentry issue")}</span>
                     <span class="issue">{s.id.clone()}</span>
                     <span class="place">{format!("{}×", s.count)}</span>
@@ -425,24 +490,6 @@ fn occurrences(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
         })
         .collect();
     Some(view! { <div class="sec">{chart} {seen} {sentry}</div> })
-}
-
-fn claim(app: App, r: &Row) -> impl IntoView + use<> {
-    r.claim.as_ref().map(|c| {
-        let beat = c.beat.clone();
-        view! {
-            <div class="sec">
-                <div class="ln claimed" class:live=!c.stale>
-                    <span class="gutter">{ring(app, c)}</span>
-                    <span>{c.actor.clone()}</span>
-                    <span class="place text" title=c.place.clone()>{c.place.clone()}</span>
-                    <span class="age" title="last heard from">
-                        {move || time::ago(app.now.get(), &beat)}
-                    </span>
-                </div>
-            </div>
-        }
-    })
 }
 
 // ---- texts, from the detail ----
@@ -465,19 +512,13 @@ fn prose(s: &str, breaks: bool) -> impl IntoView + use<> {
 fn doc(doc: &Doc) -> impl IntoView + use<> {
     let path = match doc.url.as_deref().and_then(http) {
         Some(u) => view! {
-            <a class="path" data-stop href=u.to_string() target="_blank" rel="noopener" tabindex="-1" title=tip(Act::GoDoc)>
+            <a class="path" data-stop="doc" href=u.to_string() target="_blank" rel="noopener" tabindex="-1" title=tip(Act::GoDoc)>
                 {doc.path.clone()}
             </a>
         }
         .into_any(),
         None => view! { <span class="path">{doc.path.clone()}</span> }.into_any(),
     };
-    let rulings = (!doc.rulings.is_empty()).then(|| {
-        let all: Vec<_> = (doc.rulings.iter())
-            .map(|q| view! { <li inner_html=md::html(q, false)></li> })
-            .collect();
-        view! { <ul class="rulings" title="rulings the doc leaves open">{all}</ul> }
-    });
     let labelled = |label: &str, text: &str| {
         (!text.trim().is_empty()).then(|| {
             let html = md::html(&format!("**{label}** {text}"), false);
@@ -485,7 +526,7 @@ fn doc(doc: &Doc) -> impl IntoView + use<> {
         })
     };
     view! {
-        {path} {rulings} {prose(&doc.lede, false)} {labelled("Status", &doc.status)}
+        {path} {prose(&doc.lede, false)} {labelled("Status", &doc.status)}
         {labelled("Next", &doc.next)}
     }
 }
@@ -496,8 +537,16 @@ fn texts(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
         .doc
         .as_ref()
         .map(|x| block(icons::DOC, "track doc", doc(x)));
-    let brief =
-        (!r.brief.trim().is_empty()).then(|| block(icons::TEXT, "brief", prose(&r.brief, true)));
+    let brief = (!r.brief.trim().is_empty()).then(|| {
+        let text = prose(&r.brief, true);
+        // From before briefs were brief: the start of it, and the rest once it has the focus.
+        if r.brief.chars().count() > BRIEF_MAX {
+            let long = view! { <div class="long" data-stop="brief" tabindex="-1">{text}</div> };
+            block(icons::TEXT, "brief", long)
+        } else {
+            block(icons::TEXT, "brief", text)
+        }
+    });
     let description = (d.doc.is_none() && !d.description.trim().is_empty()).then(|| {
         block(
             icons::JIRA,
@@ -538,7 +587,7 @@ fn texts(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
         let show = move |_| app.beside.set(Some(Beside::Activity));
         view! {
             <div class="sec">
-                <button class="ln" data-stop tabindex="-1" title=format!("activity: {}", tip(Act::Side)) on:click=show>
+                <button class="ln" data-stop="activity" tabindex="-1" title=format!("activity: {}", tip(Act::Side)) on:click=show>
                     <span class="gutter">{ic(icons::CLOCK, "activity")}</span>
                     <span class="place">{format!("{n} {}", if n == 1 { "change" } else { "changes" })}</span>
                     <span class="age">{move || time::ago(app.now.get(), &last)}</span>
@@ -563,7 +612,7 @@ fn links(r: &Row) -> impl IntoView + use<> {
             let ts = l.reference.get("ts").and_then(|t| t.as_str()?.parse::<f64>().ok());
             let text = l.label.clone().filter(|t| !t.is_empty());
             Some(view! {
-                <a class="link" data-stop href=url target="_blank" rel="noopener" tabindex="-1" title=l.text()>
+                <a class="link" data-stop=url.clone() href=url target="_blank" rel="noopener" tabindex="-1" title=l.text()>
                     {ic(icons::link(&l.kind), &l.kind)}
                     <span class="text">{text.unwrap_or_else(|| l.short_text())}</span>
                     <span class="age">{ts.map(|t| time::stamp(t * 1000.0))}</span>

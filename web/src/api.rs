@@ -106,12 +106,16 @@ pub async fn release(id: i64) -> Result<Value> {
     post(format!("/items/{id}/release"), &json!({})).await
 }
 
-pub async fn link(id: i64, url: &str) -> Result<Value> {
+pub async fn link(id: i64, url: &str) -> Result<Link> {
     let link = NewLink {
         url: url.into(),
         label: None,
     };
     post(format!("/items/{id}/links"), &link).await
+}
+
+pub async fn unlink(link: i64) -> Result<Link> {
+    send(Method::DELETE, format!("/links/{link}"), None::<&()>).await
 }
 
 pub async fn write(id: i64, w: &Write) -> Result<Option<Op>> {

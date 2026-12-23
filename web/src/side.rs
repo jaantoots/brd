@@ -17,7 +17,7 @@ use crate::{moves, time};
 #[component]
 pub fn Side() -> impl IntoView {
     let app = use_app();
-    let id = Memo::new(move |_| app.place.with(|p| p.item));
+    let id = Memo::new(move |_| app.at());
     let detail = Memo::new(move |_| app.detail(id.get()?));
     let label = move || match app.beside.get() {
         Some(Beside::Activity) => "Activity",

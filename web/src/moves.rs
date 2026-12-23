@@ -2,13 +2,13 @@
 
 use brd_model::*;
 
-/// The action behind a move.
+/// The action behind a move, with the ids it was drawn with.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Do {
     /// Let an agent's default stand.
     Answer(i64, String),
     /// An ask without a default: type or choose.
-    Reply,
+    Reply(i64),
     Retry(Vec<i64>),
     Url(String),
     /// The track doc, on its host.
@@ -27,6 +27,7 @@ pub enum Do {
     Nothing,
 }
 
+#[derive(Debug, Clone, PartialEq)]
 pub struct Move {
     pub act: Do,
     pub words: String,
@@ -53,13 +54,52 @@ pub fn fields(r: &Row) -> impl Iterator<Item = &Drift> {
         .filter(|d| d.fix.is_some() && d.field != "description")
 }
 
-pub fn mine(r: &Row) -> bool {
-    !r.quiet && r.next.iter().any(|n| n.turn == Turn::You)
+/// Your move, which Space makes.
+pub fn yours(r: &Row) -> Option<&Next> {
+    (r.next.iter()).find(|n| n.turn == Turn::You && !r.quiet)
 }
 
-/// Yours, but nobody is held up by it.
-pub fn housekeeping(v: Verb) -> bool {
-    matches!(v, Verb::Sync | Verb::Fold | Verb::Check)
+pub fn mine(r: &Row) -> bool {
+    yours(r).is_some()
+}
+
+/// What the keys would act on in a row, as you see it: when this changes, look again.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Target {
+    item: Option<i64>,
+    ask: Option<i64>,
+    first: Option<Move>,
+}
+
+pub fn target(r: Option<&Row>) -> Target {
+    Target {
+        item: r.map(|r| r.id),
+        ask: r.and_then(open_ask).map(|a| a.id),
+        first: r.and_then(|r| Some(of(r, yours(r).or(r.next.first())?))),
+    }
+}
+
+/// The question a reply is to, while it still wants one; else why not.
+pub fn to_answer(r: Option<&Row>, ask: i64) -> Result<&Ask, String> {
+    let a = r.and_then(|r| r.asks.iter().find(|a| a.id == ask));
+    match a.map(|a| (a, &a.answer)) {
+        None => Err("the question is gone; not sent".into()),
+        Some((_, Some(said))) => Err(format!("already answered “{said}”; not sent")),
+        Some((a, None)) => Ok(a),
+    }
+}
+
+/// Why marking a row seen would not quiet it.
+pub fn loud(r: &Row) -> Option<&'static str> {
+    if open_ask(r).is_some() {
+        Some("still needs an answer")
+    } else if failed(r).next().is_some() {
+        Some("still has a refused write: retry it, or d drops it")
+    } else if r.next.iter().any(|n| n.verb == Verb::Chase) {
+        Some("is still due: w waits longer")
+    } else {
+        None
+    }
 }
 
 pub fn first_name(name: &str) -> &str {
@@ -82,7 +122,7 @@ pub fn of(r: &Row, n: &Next) -> Move {
                 default: Some(d),
                 ..
             }) => (Do::Answer(*id, d.clone()), format!("answer “{d}”")),
-            Some(_) => (Do::Reply, format!("answer {on}")),
+            Some(a) => (Do::Reply(a.id), format!("answer {on}")),
             None => (
                 n.url.clone().map_or(Do::Doc, Do::Url),
                 match n.count {
@@ -247,26 +287,69 @@ pub mod tests {
         assert_eq!(of(&row(1), &n).act, Do::Url("https://x/drafts.md".into()));
     }
 
-    #[test]
-    fn a_default_stands_and_its_absence_asks() {
-        let mut r = row(1);
-        let mut ask = Ask {
-            id: 7,
+    fn ask(id: i64, answer: Option<&str>) -> Ask {
+        Ask {
+            id,
             item_id: 1,
             at: String::new(),
             by: "claude".into(),
             question: "?".into(),
             options: vec!["A".into()],
             default: Some("A".into()),
-            answer: None,
+            answer: answer.map(Into::into),
             answered_at: None,
-        };
+        }
+    }
+
+    #[test]
+    fn a_reply_goes_to_its_own_question_or_nowhere() {
+        let mut r = row(1);
+        r.asks = vec![ask(7, None)];
+        assert_eq!(to_answer(Some(&r), 7).map(|a| a.id), Ok(7));
+        // Answered meanwhile, and another one asked.
+        r.asks = vec![ask(7, Some("B")), ask(8, None)];
+        let why = to_answer(Some(&r), 7).unwrap_err();
+        assert!(why.contains("already answered “B”"), "{why}");
+        assert!(to_answer(Some(&r), 9).is_err());
+        assert!(to_answer(None, 7).is_err());
+    }
+
+    #[test]
+    fn what_a_key_would_do_changes_with_the_ask_and_the_move_only() {
+        let mut r = row(1);
+        r.asks = vec![ask(7, None)];
+        r.next = vec![next(Turn::You, Verb::Answer, "claude")];
+        let was = target(Some(&r));
+        r.updated_at = "later".into();
+        r.title = "renamed".into();
+        assert_eq!(target(Some(&r)), was);
+        // The same words in another question are another question.
+        r.asks = vec![ask(8, None)];
+        assert_ne!(target(Some(&r)), was);
+        r.asks = vec![ask(7, Some("A"))];
+        r.next = vec![next(Turn::You, Verb::Merge, "x#1")];
+        assert_ne!(target(Some(&r)), was);
+        assert_ne!(target(None), was);
+    }
+
+    #[test]
+    fn a_question_is_not_done_with_by_looking() {
+        let mut r = row(1);
+        assert_eq!(loud(&r), None);
+        r.asks = vec![ask(7, None)];
+        assert_eq!(loud(&r), Some("still needs an answer"));
+    }
+
+    #[test]
+    fn a_default_stands_and_its_absence_asks() {
+        let mut r = row(1);
+        let mut ask = ask(7, None);
         let n = next(Turn::You, Verb::Answer, "claude");
         r.asks = vec![ask.clone()];
         assert_eq!(of(&r, &n).act, Do::Answer(7, "A".into()));
         ask.default = None;
         r.asks = vec![ask];
-        assert_eq!(of(&r, &n).act, Do::Reply);
+        assert_eq!(of(&r, &n).act, Do::Reply(7));
     }
 
     #[test]

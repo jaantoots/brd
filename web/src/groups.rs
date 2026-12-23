@@ -6,8 +6,6 @@ use std::sync::Arc;
 
 use brd_model::*;
 
-use crate::moves::housekeeping;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Section {
     You,
@@ -77,23 +75,36 @@ pub struct Layout {
     pub by_epic: bool,
     pub queue: bool,
     pub aside: bool,
-    pub filter: Filter,
 }
 
-pub fn lines(rows: &[Arc<Row>], l: &Layout) -> Vec<Line> {
+/// The filter of each board, as typed. One that finds a row here says nothing about another board.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Filters(HashMap<String, String>);
+
+impl Filters {
+    pub fn of(&self, slug: &str) -> &str {
+        self.0.get(slug).map_or("", String::as_str)
+    }
+    pub fn set(&mut self, slug: &str, text: String) {
+        self.0.insert(slug.into(), text);
+    }
+}
+
+pub fn lines(rows: &[Arc<Row>], l: &Layout, filter: &str) -> Vec<Line> {
+    let filter = Filter::parse(filter);
     // A search looks everywhere, so nothing stays folded.
-    let searching = !l.filter.is_empty();
+    let searching = !filter.is_empty();
     let open = |s| match s {
         Section::Queue => searching || l.queue,
         Section::Aside => searching || l.aside,
         _ => true,
     };
-    let mut rows: Vec<&Arc<Row>> = rows.iter().filter(|r| l.filter.matches(r)).collect();
-    // What others wait on first, so that the full yellow is one block above the pale.
+    let mut rows: Vec<&Arc<Row>> = rows.iter().filter(|r| filter.matches(r)).collect();
+    // What others wait on first, so that the solid yellow is one block above the housekeeping.
     rows.sort_by_key(|r| {
         let s = section(r);
         let verb = r.next.first().map(|n| n.verb);
-        (s, s == Section::You && verb.is_some_and(housekeeping))
+        (s, s == Section::You && verb.is_some_and(Verb::housekeeping))
     });
     let mut out: Vec<Line> = vec![];
     let mut rules = 0;
@@ -139,7 +150,7 @@ pub fn lines(rows: &[Arc<Row>], l: &Layout) -> Vec<Line> {
     out
 }
 
-/// Epics in the order of their most pressing item, then what belongs to none.
+/// What is yours and belongs to no epic, epics in the order of their most pressing item, the rest.
 fn by_epic(
     shown: &[&Arc<Row>],
     all: &[&Arc<Row>],
@@ -169,6 +180,9 @@ fn by_epic(
             kids.entry(epic).or_default().push(r);
         }
     }
+    let (yours, loose): (Vec<_>, Vec<_>) =
+        (loose.into_iter()).partition(|r| section(r) == Section::You);
+    out.extend(yours.iter().map(|r| Line::item(r.id)));
     for key in order {
         rule(out);
         let under = kids.remove(key).unwrap_or_default();
@@ -239,6 +253,23 @@ pub fn jump(lines: &[Line], at: Option<Sel>, forward: bool) -> Option<Sel> {
     found.map(|(_, s)| *s)
 }
 
+/// Your next item: below where `at` was in `old`, else the first there is.
+pub fn next_yours(
+    old: &[Line],
+    new: &[Line],
+    at: Option<Sel>,
+    yours: impl Fn(i64) -> bool,
+) -> Option<Sel> {
+    let is_yours = |s: &Sel| matches!(s, Sel::Item(id) if yours(*id)) && Some(*s) != at;
+    let left: Vec<Sel> = (new.iter().filter_map(Line::sel))
+        .filter(is_yours)
+        .collect();
+    let from = (old.iter()).position(|l| at.is_some() && l.sel() == at);
+    let below =
+        from.and_then(|i| (old[i + 1..].iter().filter_map(Line::sel)).find(|s| left.contains(s)));
+    below.or_else(|| left.first().copied())
+}
+
 /// Where the cursor goes when `gone` leaves its place: the next line of the old list that is
 /// still there, else the nearest one before it.
 pub fn after(old: &[Line], new: &[Line], gone: Sel) -> Option<Sel> {
@@ -288,7 +319,7 @@ mod tests {
 
     #[test]
     fn pressing_moves_come_before_housekeeping_and_the_rest_folds() {
-        let l = lines(&board(), &Layout::default());
+        let l = lines(&board(), &Layout::default(), "");
         assert_eq!(ids(&l), [2, 1, 3]);
         assert_eq!(
             l[l.len() - 3..],
@@ -302,11 +333,16 @@ mod tests {
 
     #[test]
     fn a_search_opens_the_folds() {
-        let layout = Layout {
-            filter: Filter::parse("pa-5"),
-            ..Default::default()
-        };
-        assert_eq!(ids(&lines(&board(), &layout)), [5]);
+        assert_eq!(ids(&lines(&board(), &Layout::default(), "pa-5")), [5]);
+    }
+
+    #[test]
+    fn a_filter_stays_on_its_board() {
+        let mut f = Filters::default();
+        f.set("on-call", "pa-5".into());
+        let shown = |slug| ids(&lines(&board(), &Layout::default(), f.of(slug)));
+        assert_eq!(shown("on-call"), [5]);
+        assert_eq!(shown("other"), [2, 1, 3]);
     }
 
     #[test]
@@ -314,7 +350,7 @@ mod tests {
         let mut r = Arc::unwrap_or_clone(at(9, Turn::Others, Verb::Review));
         r.quiet = true;
         assert_eq!(
-            lines(&[Arc::new(r)], &Layout::default()),
+            lines(&[Arc::new(r)], &Layout::default(), ""),
             [Line::Fold(Section::Aside)]
         );
     }
@@ -337,9 +373,12 @@ mod tests {
                 by_epic: true,
                 ..Default::default()
             },
+            "",
         );
+        // PA-1 is yours and has no epic.
+        assert_eq!(l[..2], [Line::item(1), Line::Rule(1)]);
         assert_eq!(
-            l[..6],
+            l[2..8],
             [
                 Line::Epic {
                     key: "PA-77".into(),
@@ -350,22 +389,22 @@ mod tests {
                     kid: true,
                     last: true
                 },
-                Line::Rule(1),
+                Line::Rule(2),
                 Line::item(4),
                 Line::Item {
                     id: 3,
                     kid: true,
                     last: true
                 },
-                Line::Rule(2),
+                Line::Rule(3),
             ]
         );
-        assert_eq!(ids(&l), [2, 4, 3, 1]);
+        assert_eq!(ids(&l), [1, 2, 4, 3]);
     }
 
     #[test]
     fn steps_and_jumps() {
-        let l = lines(&board(), &Layout::default());
+        let l = lines(&board(), &Layout::default(), "");
         let item = |i| Some(Sel::Item(i));
         assert_eq!(step(&l, None, 1), item(2));
         assert_eq!(step(&l, item(2), -1), item(2));
@@ -378,9 +417,46 @@ mod tests {
     }
 
     #[test]
+    fn after_a_move_the_cursor_goes_on_down_your_items() {
+        let you = |ids: &[i64]| -> Vec<Arc<Row>> {
+            let mut rows: Vec<_> = (1..=4).map(|i| at(i, Turn::Others, Verb::Review)).collect();
+            for i in ids {
+                rows[*i as usize - 1] = at(*i, Turn::You, Verb::Merge);
+            }
+            rows
+        };
+        let go = |from: i64, before: &[i64], left: &[i64]| {
+            let l = |ids| lines(&you(ids), &Layout::default(), "");
+            let to = next_yours(&l(before), &l(left), Some(Sel::Item(from)), |id| {
+                left.contains(&id)
+            });
+            to.map(|s| match s {
+                Sel::Item(id) => id,
+                Sel::Fold(_) => panic!("a fold line"),
+            })
+        };
+        assert_eq!(go(2, &[1, 2, 3], &[1, 3]), Some(3));
+        // From the last one back to the first, past what is someone else's.
+        assert_eq!(go(3, &[1, 2, 3], &[1, 2]), Some(1));
+        // The one below isn't yours any more either.
+        assert_eq!(go(1, &[1, 2, 3], &[3]), Some(3));
+        assert_eq!(go(1, &[1], &[]), None);
+    }
+
+    #[test]
+    fn your_next_item_from_a_fold_or_from_nowhere_is_the_first() {
+        let l = lines(&board(), &Layout::default(), "");
+        let yours = |id| id <= 2;
+        let next = |at| next_yours(&l, &l, at, yours);
+        assert_eq!(next(None), Some(Sel::Item(2)));
+        assert_eq!(next(Some(Sel::Item(2))), Some(Sel::Item(1)));
+        assert_eq!(next(Some(Sel::Fold(Section::Queue))), Some(Sel::Item(2)));
+    }
+
+    #[test]
     fn the_cursor_moves_on_from_what_left() {
-        let old = lines(&board(), &Layout::default());
-        let new = lines(&board()[..3], &Layout::default());
+        let old = lines(&board(), &Layout::default(), "");
+        let new = lines(&board()[..3], &Layout::default(), "");
         assert_eq!(after(&old, &new, Sel::Item(1)), Some(Sel::Item(3)));
         assert_eq!(after(&old, &new, Sel::Item(3)), Some(Sel::Item(1)));
         assert_eq!(after(&[], &new, Sel::Item(8)), Some(Sel::Item(2)));

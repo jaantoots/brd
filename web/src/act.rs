@@ -6,18 +6,17 @@ use brd_model::{Write, *};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::app::{App, Beside, Pane, Place, Said};
+use crate::app::{App, Beside, End, Pane, Place, Sent};
 use crate::groups::{self, Section, Sel};
 use crate::keys::{self, Act, url_of};
-use crate::mode::{self, Choice, Draft, Known, Mode, Pick};
+use crate::mode::{self, Choice, Known, Mode, Pick, Steps};
 use crate::moves::{self, Do};
 use crate::undo::{self, Back, Done};
 use crate::{api, dom};
 
 impl App {
     pub fn run(self, act: Act, key: &str) {
-        let key_of = keys::of(act);
-        if !untrack(|| self.applies(key_of.applies)) {
+        if !self.applies_now(act) {
             return self.say(format!("{} does nothing here", keys::shown(key)));
         }
         self.said.set(None);
@@ -30,6 +29,13 @@ impl App {
             Act::Bottom => self.go(groups::step(&lines(), sel, 9999)),
             Act::NextGroup => self.go(groups::jump(&lines(), sel, true)),
             Act::PrevGroup => self.go(groups::jump(&lines(), sel, false)),
+            Act::Yours => {
+                let yours = |id| untrack(|| self.row_of(id)).is_some_and(|r| moves::mine(&r));
+                match groups::next_yours(&lines(), &lines(), sel, yours) {
+                    None => self.say("nothing else here is yours"),
+                    to => self.go(to),
+                }
+            }
             Act::ScrollDown => dom::scroll_panel(self.pane.get_untracked(), 1.0),
             Act::ScrollUp => dom::scroll_panel(self.pane.get_untracked(), -1.0),
             Act::Open => self.enter(),
@@ -42,17 +48,23 @@ impl App {
             Act::Keys => self.map.update(|m| *m = !*m),
             Act::Go => self.going.set(true),
             Act::Filter => {
+                let filter = untrack(|| self.filter());
+                if filter.is_empty() {
+                    self.before_filter.set_value(sel);
+                }
                 self.ask(Mode::Filter);
-                self.text.set(self.filter.get_untracked());
+                self.text.set(filter);
             }
             Act::Command => self.ask(Mode::Command),
             Act::Boards => {
                 self.ask(Mode::Board);
-                // `b` then Enter goes to the next one.
-                let n = self.boards.with_untracked(Vec::len).max(1);
-                self.hot.update(|h| *h = (*h + 1) % n);
+                // `b` then Enter goes to where something waits, else to the next one.
+                match untrack(|| self.next_board()) {
+                    Some(b) => self.warm(|c| c.pick == Pick::Board(b.board.slug.clone())),
+                    None => self.step_choice(1),
+                }
             }
-            Act::New => self.ask(Mode::NewTitle),
+            Act::New => self.ask(Mode::New(self.unfinished.get_value())),
             Act::Undo => self.undo(),
             Act::Sync => self.sync(),
             _ => {
@@ -66,9 +78,13 @@ impl App {
     fn run_on(self, act: Act, key: &str, r: &Row) {
         let id = r.id;
         match act {
-            Act::Move => {
-                if let Some(n) = r.next.iter().find(|n| n.turn == Turn::You) {
-                    self.make(r, n);
+            Act::Move | Act::MoveSeen => {
+                let Some(n) = moves::yours(r) else { return };
+                let link = matches!(moves::of(r, n).act, Do::Url(_) | Do::Doc);
+                self.make(r, n);
+                // Any other move changes the row itself, or asks something first.
+                if act == Act::MoveSeen && link {
+                    self.ack(r);
                 }
             }
             Act::Choose => {
@@ -79,22 +95,28 @@ impl App {
                     self.answer(id, a.id, option.clone());
                 }
             }
-            Act::Reply => self.ask(Mode::Reply(id)),
+            Act::Reply => {
+                if let Some(a) = moves::open_ask(r) {
+                    self.ask(Mode::Reply(id, a.id));
+                }
+            }
+            Act::Link => self.ask(Mode::Link(id)),
+            Act::Edit => {
+                let was = [r.title.clone(), r.brief.clone()];
+                self.ask(Mode::Edit(id, was.clone(), Steps::of(was)));
+            }
             Act::Status => self.ask(Mode::Status(id)),
             Act::Assign => {
-                self.found.set(vec![]);
+                self.found.set(Default::default());
                 self.ask(Mode::Assign(id));
             }
             Act::Priority => self.ask(Mode::Priority(id)),
             Act::Comment => self.ask(Mode::Comment(id)),
             Act::Hold => self.hold(r),
             Act::Close => self.ask(Mode::Outcome(id)),
-            Act::Ack => self.ack(id),
+            Act::Ack => self.ack(r),
             Act::Diff => self.diff(id),
-            Act::Ticket => self.write(id, "creating its ticket".into(), async move {
-                api::ticket(id).await?;
-                Ok(Back::No("the ticket is in Jira; close it there"))
-            }),
+            Act::Ticket => self.ask(Mode::Ticket(id)),
             Act::Release => self.write(id, "claim released".into(), async move {
                 api::release(id).await?;
                 Ok(Back::No("the agent must claim it again itself"))
@@ -111,15 +133,11 @@ impl App {
             Act::CopyKey => self.copy(r.name()),
             Act::CopyUrl => self.copy(url_of(r).unwrap_or_default().into()),
             Act::Browse => dom::open_url(url_of(r).unwrap_or_default()),
-            Act::GoPr => {
-                let named = r.next.iter().find_map(|n| {
-                    let on = n.target.as_deref()?;
-                    r.prs.iter().find(|p| p.pr.id().short() == on)
-                });
-                if let Some(p) = named.or(r.prs.first()) {
-                    dom::open_url(&p.pr.url);
-                }
-            }
+            Act::GoPr => match mode::open_prs(r)[..] {
+                [] => dom::open_url(r.prs.first().map_or("", |p| &p.pr.url)),
+                [p] => dom::open_url(&p.pr.url),
+                _ => self.ask(Mode::Prs(id)),
+            },
             Act::GoDoc => self.open_doc(id),
             Act::GoSentry => {
                 if let Some(s) = r.sentry.iter().max_by_key(|s| s.last_seen.as_str()) {
@@ -137,13 +155,8 @@ impl App {
         let id = r.id;
         match moves::of(r, n).act {
             Do::Answer(ask, text) => self.answer(id, ask, text),
-            Do::Reply => self.ask(Mode::Reply(id)),
-            Do::Retry(ops) => self.write(id, "tried again".into(), async move {
-                for op in &ops {
-                    api::op(*op, "retry").await?;
-                }
-                Ok(Back::Ops(ops))
-            }),
+            Do::Reply(ask) => self.ask(Mode::Reply(id, ask)),
+            Do::Retry(ops) => self.retry(r, ops),
             Do::Url(url) => dom::open_url(&url),
             Do::Doc => self.open_doc(id),
             Do::Done => {
@@ -154,7 +167,7 @@ impl App {
                 self.ask(Mode::Outcome(id));
                 self.warm(|c| c.pick == Pick::Outcome(Outcome::Fixed));
             }
-            Do::Ack => self.ack(id),
+            Do::Ack => self.ack(r),
             Do::Chase => self.hold(r),
             Do::Push => self.push(id, PushRequest::default()),
             Do::Diff => self.show_diff(id),
@@ -176,16 +189,62 @@ impl App {
     }
 
     pub fn answer(self, id: i64, ask: i64, text: String) {
+        // Chosen after all, while a reply was being typed.
+        if (self.mode).with_untracked(|m| matches!(m, Some(Mode::Reply(_, a)) if *a == ask)) {
+            self.leave();
+        }
         self.write(id, format!("answered “{text}”"), async move {
             api::answer(ask, &text).await?;
             Ok(Back::No("the agent has the answer already"))
         });
     }
 
-    fn ack(self, id: i64) {
+    fn ack(self, r: &Row) {
+        if let Some(why) = moves::loud(r) {
+            return self.say(format!("{} {why}", r.name()));
+        }
+        let id = r.id;
         self.write(id, "seen".into(), async move {
             Ok(Back::Mark(api::ack(id).await?))
         });
+    }
+
+    /// Whether it worked shows only once Jira has answered.
+    fn retry(self, r: &Row, ops: Vec<i64>) {
+        let id = r.id;
+        let written = |op: i64| {
+            let what = (r.ops.iter()).find(|o| o.id == op).map(|o| o.write.field());
+            End::Retried(Box::new(Done {
+                item: id,
+                words: format!("{} {} written", r.name(), what.unwrap_or_default()),
+                back: Back::Ops(vec![op]),
+            }))
+        };
+        let all: Vec<(i64, End)> = ops.iter().map(|op| (*op, written(*op))).collect();
+        self.leave_after(id);
+        self.say(format!("{} trying again", r.name()));
+        spawn_local(async move {
+            for (op, end) in all {
+                match api::op(op, "retry").await {
+                    Ok(_) => self.track(op, id, end),
+                    Err(e) => self.refused(id, e.to_string()),
+                }
+            }
+            self.acted(id, true);
+            self.refresh();
+        });
+    }
+
+    /// Say how a write ends that Jira has yet to take.
+    fn track(self, op: i64, item: i64, end: End) {
+        let from = self.next_round();
+        let sent = Sent {
+            op,
+            item,
+            from,
+            end,
+        };
+        self.sent.update_value(|all| all.push(sent));
     }
 
     fn hold(self, r: &Row) {
@@ -245,38 +304,68 @@ impl App {
 
     /// Run a write, read the result back at once, and remember how to undo it.
     fn write(self, id: i64, words: String, f: impl Future<Output = api::Result<Back>> + 'static) {
+        self.perform(id, words, None, f);
+    }
+
+    /// The same for what the open prompt holds. It stays until that has worked, so a refusal
+    /// loses nothing typed.
+    fn send(self, id: i64, words: String, f: impl Future<Output = api::Result<Back>> + 'static) {
+        if !self.sending.get_value() {
+            self.sending.set_value(true);
+            self.perform(id, words, self.mode.get_untracked(), f);
+        }
+    }
+
+    fn perform(
+        self,
+        id: i64,
+        words: String,
+        from: Option<Mode>,
+        f: impl Future<Output = api::Result<Back>> + 'static,
+    ) {
         let row = untrack(|| self.row_of(id));
-        let was_mine = row.as_ref().is_some_and(|r| moves::mine(r));
+        if row.as_ref().is_some_and(|r| moves::mine(r)) {
+            self.leave_after(id);
+        }
         let words = match row {
             Some(r) => format!("{} {words}", r.name()),
             None => words,
         };
         spawn_local(async move {
-            match f.await {
-                Ok(Back::Ops(ops)) if ops.is_empty() => self.say(format!("{words}: already so")),
+            let got = f.await;
+            if from.is_some() {
+                self.sending.set_value(false);
+                if got.is_ok() {
+                    self.used(from);
+                }
+            }
+            let done = matches!(&got, Ok(b) if !matches!(b, Back::Ops(ops) if ops.is_empty()));
+            self.acted(id, done);
+            match got {
+                Ok(_) if !done => self.say(format!("{words}: already so")),
                 Ok(back) => {
+                    if let Back::Ops(ops) = &back {
+                        ops.iter().for_each(|op| self.track(*op, id, End::Shown));
+                    }
                     self.did(Done {
                         item: id,
                         words,
                         back,
                     });
-                    if was_mine {
-                        self.acted_on(id);
-                    }
                 }
-                Err(e) => self.complain(e.to_string()),
+                Err(e) => self.refused(id, e.to_string()),
             }
             self.refresh();
         });
     }
 
-    fn did(self, d: Done) {
-        self.said.set(Some(Said {
-            words: d.words.clone(),
-            bad: false,
-            undo: d.back.possible(),
-        }));
-        self.done.update(|all| all.push(d));
+    /// The text of this prompt has gone where it was meant to.
+    fn used(self, m: Option<Mode>) {
+        if self.mode.get_untracked() == m {
+            self.finish();
+        } else if let Some(d) = m.and_then(|m| m.draft()) {
+            self.drafts.update_value(|all| _ = all.remove(&d));
+        }
     }
 
     fn undo(self) {
@@ -286,12 +375,13 @@ impl App {
         spawn_local(async move {
             match undo::undo(&last).await {
                 Ok(()) => {
-                    self.say(format!("undone: {}", last.words));
+                    let words = format!("undone: {}", last.words);
+                    self.tell(Some(last.item), words, false, false);
                     if !last.back.deletes() {
-                        self.show(last.item);
+                        self.expect(last.item, false);
                     }
                 }
-                Err(e) => self.complain(format!("not undone, {}: {e}", last.words)),
+                Err(e) => self.refused(last.item, format!("not undone, {}: {e}", last.words)),
             }
             self.refresh();
         });
@@ -308,9 +398,19 @@ impl App {
         }
         self.syncing.set(true);
         let slug = self.slug();
+        let was = self.view.get_untracked();
+        self.asked_news
+            .set_value(was.clone().map(|was| (was, None)));
         spawn_local(async move {
-            if let Err(e) = api::sync(&slug).await {
-                self.complain(e.to_string());
+            match api::sync(&slug).await {
+                Ok(_) => {
+                    let from = Some(self.next_round());
+                    self.asked_news.set_value(was.map(|was| (was, from)));
+                }
+                Err(e) => {
+                    self.asked_news.set_value(None);
+                    self.complain(e.to_string());
+                }
             }
             self.syncing.set(false);
             self.refresh();
@@ -346,9 +446,12 @@ impl App {
         }
     }
 
-    /// One step out: the second panel, the item, the map, the filter.
+    /// One step out: a filter that hides everything, the second panel, the item, the map, the
+    /// filter.
     fn back(self) {
-        if self.beside.get_untracked().is_some() {
+        if untrack(|| self.no_match()) {
+            self.clear_filter();
+        } else if self.beside.get_untracked().is_some() {
             self.beside.set(None);
             self.armed.set(false);
             if self.pane.get_untracked() == Pane::Side {
@@ -361,7 +464,24 @@ impl App {
         } else if self.map.get_untracked() {
             self.map.set(false);
         } else {
-            self.set_filter(String::new());
+            self.clear_filter();
+        }
+    }
+
+    /// Back to the whole list, on the item that was found, or without one where you were.
+    pub fn clear_filter(self) {
+        match self.at_now() {
+            Some(id) => {
+                self.want(id);
+                self.set_filter(String::new());
+            }
+            None => {
+                self.set_filter(String::new());
+                let lines = self.lines.get_untracked();
+                let was = self.before_filter.get_value();
+                let there = was.filter(|s| lines.iter().any(|l| l.sel() == Some(*s)));
+                self.go(there.or_else(|| groups::step(&lines, None, 0)));
+            }
         }
     }
 
@@ -398,8 +518,17 @@ impl App {
 
     pub fn ask(self, m: Mode) {
         self.said.set(None);
-        let draft = (m.draft()).and_then(|d| self.drafts.with_value(|all| all.get(&d).cloned()));
-        self.text.set(draft.unwrap_or_default());
+        let text = match &m {
+            Mode::New(s) | Mode::Edit(_, _, s) => s.text(),
+            m => (m.draft())
+                .and_then(|d| self.drafts.with_value(|all| all.get(&d).cloned()))
+                .unwrap_or_default(),
+        };
+        self.prompt(m, text);
+    }
+
+    fn prompt(self, m: Mode, text: String) {
+        self.text.set(text);
         let over = m == Mode::Filter;
         self.mode.set(Some(m));
         self.warm(|c| c.now);
@@ -408,8 +537,26 @@ impl App {
 
     /// Highlight the first choice that fits.
     fn warm(self, f: impl Fn(&Choice) -> bool) {
-        let at = untrack(|| self.choices()).iter().position(f);
-        self.hot.set(at.unwrap_or(0));
+        let fits = untrack(|| self.choices()).into_iter().find(f);
+        self.hot.set(fits.map(|c| c.pick));
+        self.chose();
+    }
+
+    /// Where the highlight is among these. Tracks.
+    pub fn hot_of(self, all: &[Choice]) -> usize {
+        self.hot.with(|h| mode::held(all, h.as_ref()))
+    }
+
+    pub fn step_choice(self, by: isize) {
+        let all = untrack(|| self.choices());
+        if all.is_empty() {
+            return;
+        }
+        let at = untrack(|| self.hot_of(&all)) as isize;
+        let to = (at + by).rem_euclid(all.len() as isize) as usize;
+        self.hot.set(Some(all[to].pick.clone()));
+        self.chose();
+        dom::reveal(".choice.hot");
     }
 
     /// What the open prompt offers. Tracks.
@@ -424,7 +571,7 @@ impl App {
             &Known {
                 row: row.as_deref(),
                 people: view.as_ref().map_or(&[], |v| &v.people),
-                found: &self.found.get(),
+                found: &self.found.get().1,
                 rows: view.as_ref().map_or(&[], |v| &v.rows),
                 boards: &self.boards.get(),
                 slug: &self.place.with(|p| p.slug.clone()),
@@ -441,11 +588,33 @@ impl App {
         out
     }
 
+    /// Esc in a prompt: the step before, or out.
+    pub fn step_out(self) {
+        let typed = self.text.get_untracked();
+        let Some(m) = self.mode.get_untracked() else {
+            return;
+        };
+        if let Some((m, text)) = m.earlier(&typed) {
+            self.said.set(None);
+            return self.prompt(m, text);
+        }
+        if m == Mode::Filter {
+            self.clear_filter();
+        }
+        self.leave();
+    }
+
     /// Close the prompt, keeping its text for next time.
     pub fn leave(self) {
-        if let Some(d) = self.mode.with_untracked(|m| m.as_ref()?.draft()) {
-            let text = self.text.get_untracked();
-            self.drafts.update_value(|all| _ = all.insert(d, text));
+        let text = self.text.get_untracked();
+        match self.mode.get_untracked() {
+            Some(Mode::New(s)) => self.unfinished.set_value(s.with(&text).first()),
+            Some(m) => {
+                if let Some(d) = m.draft() {
+                    self.drafts.update_value(|all| _ = all.insert(d, text));
+                }
+            }
+            None => {}
         }
         self.mode.set(None);
         dom::focus_pane(self.pane.get_untracked());
@@ -457,13 +626,9 @@ impl App {
         self.leave();
     }
 
-    pub fn set_filter(self, text: String) {
-        self.layout.update(|l| l.filter = Filter::parse(&text));
-        self.filter.set(text);
-    }
-
     pub fn typed(self, text: String) {
-        self.hot.set(0);
+        self.said.set(None);
+        self.hot.set(None);
         match self.mode.get_untracked() {
             Some(Mode::Filter) => {
                 self.set_filter(text.clone());
@@ -474,6 +639,7 @@ impl App {
             _ => {}
         }
         self.text.set(text);
+        self.chose();
     }
 
     /// Ask Jira who that is, once typing pauses.
@@ -489,7 +655,7 @@ impl App {
                 return;
             }
             match api::people(&slug, q.trim()).await {
-                Ok(p) if still() => self.found.set(p),
+                Ok(p) if still() => self.found.set((q, p)),
                 Ok(_) => {}
                 Err(e) => self.complain(e.to_string()),
             }
@@ -543,6 +709,7 @@ impl App {
                     self.wait(id, Some(Waiting { on, until }));
                 }
             }
+            Pick::Pr(url) => dom::open_url(&url),
             Pick::Board(slug) => self.navigate(&Place { slug, item: None }, false),
             Pick::Run(act) => self.run(act, keys::of(act).keys[0]),
         }
@@ -608,86 +775,151 @@ impl App {
             return;
         };
         let typed = self.text.with_untracked(|t| t.trim().to_string());
-        let hot = untrack(|| self.choices())
-            .into_iter()
-            .nth(self.hot.get_untracked());
+        let too_long = |n: usize| typed.chars().count() > n;
+        let limit = |n: usize| self.complain(format!("at most {n} characters"));
         match m {
             Mode::Filter => {
                 self.mode.set(None);
                 self.focus(Pane::List);
             }
-            Mode::Comment(id) if !typed.is_empty() => {
-                self.finish();
-                self.write(id, "commented".into(), async move {
-                    api::write(id, &Write::Comment(typed)).await?;
-                    Ok(Back::No("the comment is on the ticket; delete it there"))
-                });
-            }
-            Mode::Reply(id) if !typed.is_empty() => {
-                self.finish();
+            Mode::Comment(_) | Mode::Reply(..) | Mode::Link(_) if typed.is_empty() => {}
+            Mode::Comment(id) => self.send(id, "commented".into(), async move {
+                if let Some(op) = api::write(id, &Write::Comment(typed)).await? {
+                    self.track(op.id, id, End::Shown);
+                }
+                Ok(Back::No("the comment is on the ticket; delete it there"))
+            }),
+            Mode::Reply(id, ask) => {
                 let row = untrack(|| self.row_of(id));
-                if let Some(a) = row.as_deref().and_then(moves::open_ask) {
-                    self.answer(id, a.id, typed);
+                match moves::to_answer(row.as_deref(), ask) {
+                    Ok(_) if too_long(ENTRY_MAX) => limit(ENTRY_MAX),
+                    Ok(_) => self.send(id, format!("answered “{typed}”"), async move {
+                        api::answer(ask, &typed).await?;
+                        Ok(Back::No("the agent has the answer already"))
+                    }),
+                    Err(why) => self.complain(why),
                 }
             }
+            Mode::Link(id) => match mode::went(&typed, untrack(|| self.site()).as_deref()) {
+                Some(url) => self.send(id, "linked".into(), async move {
+                    Ok(Back::Link(api::link(id, &url).await?.id))
+                }),
+                None => self.complain("a URL, or a ticket key"),
+            },
+            Mode::Ticket(id) => {
+                self.finish();
+                self.write(id, "creating its ticket".into(), async move {
+                    if let Some(op) = api::ticket(id).await? {
+                        self.track(op.id, id, End::Ticket);
+                    }
+                    Ok(Back::No("the ticket is in Jira; close it there"))
+                });
+            }
+            Mode::Went(_, Outcome::HandedOff) if typed.is_empty() => {}
             Mode::Went(id, o) => {
                 let site = untrack(|| self.site());
-                match o {
-                    Outcome::HandedOff if typed.is_empty() => {}
-                    Outcome::HandedOff => {
+                match (o, mode::went(&typed, site.as_deref())) {
+                    (Outcome::HandedOff, _) => {
                         self.finish();
                         self.close(id, o, Some(typed), None);
                     }
-                    _ => match mode::went(&typed, site.as_deref()) {
-                        Some(url) => {
-                            self.finish();
-                            self.close(id, o, None, Some(url));
-                        }
-                        None => self.complain("a ticket key or its URL"),
-                    },
+                    (_, None) => self.complain("a ticket key or its URL"),
+                    (_, url) => {
+                        self.finish();
+                        self.close(id, o, None, url);
+                    }
                 }
             }
-            Mode::NewTitle if !typed.is_empty() => {
-                self.finish();
-                self.ask(Mode::NewMore(Draft {
-                    title: typed,
-                    ..Default::default()
-                }));
+            Mode::New(s) => {
+                let room = Mode::New(s.clone()).room();
+                let last = s.at() + 1 >= s.texts().len();
+                match (s.at(), typed.as_str()) {
+                    (0, "") => {}
+                    (_, "") if last => self.create(s.with("")),
+                    (_, "") => self.ask(Mode::New(s.with(""))),
+                    (_, t) if mode::http(t).is_none() && room.is_some_and(too_long) => {
+                        limit(BRIEF_MAX);
+                    }
+                    (_, t) => self.ask(Mode::New(s.with(t).next())),
+                }
             }
-            Mode::NewMore(mut new) => {
-                if typed.is_empty() {
-                    self.finish();
-                    return self.create(new);
-                }
-                if mode::http(&typed).is_some() {
-                    new.links.push(typed);
-                } else if typed.chars().count() > BRIEF_MAX {
-                    return self.complain(format!("at most {BRIEF_MAX} characters"));
-                } else {
-                    new.brief = Some(typed);
-                }
-                self.ask(Mode::NewMore(new));
+            Mode::Edit(_, _, s) if s.at() == 0 && typed.is_empty() => {}
+            Mode::Edit(id, was, s) if s.at() == 0 => {
+                self.ask(Mode::Edit(id, was, s.with(&typed).next()));
             }
-            m => match hot {
-                Some(c) => self.choose(c.pick),
-                None if matches!(m, Mode::HoldUntil(..)) => {
-                    self.complain("a date: 12-28, mon, tomorrow or +3");
+            Mode::Edit(_, was, _) if too_long(BRIEF_MAX.max(was[1].chars().count())) => {
+                limit(BRIEF_MAX);
+            }
+            Mode::Edit(id, was, s) => self.edit(id, was, s, typed),
+            m => {
+                let all = untrack(|| self.choices());
+                let hot = all.get(untrack(|| self.hot_of(&all)));
+                match hot.map(|c| c.pick.clone()) {
+                    Some(pick) if self.ready_to_choose() => self.choose(pick),
+                    None if matches!(m, Mode::HoldUntil(..)) => {
+                        self.complain("a date: 12-28, mon, tomorrow or +3");
+                    }
+                    _ => {}
                 }
-                None => {}
-            },
+            }
         }
     }
 
-    fn create(self, draft: Draft) {
+    fn edit(self, id: i64, was: [String; 2], s: Steps, brief: String) {
+        let Some(r) = untrack(|| self.row_of(id)) else {
+            return self.complain("the item is gone; not saved");
+        };
+        let now = [r.title.clone(), r.brief.clone()];
+        if now != was {
+            let text = self.text.get_untracked();
+            self.prompt(Mode::Edit(id, now, s), text);
+            return self.complain("someone changed it meanwhile; ⏎ again replaces that");
+        }
+        let title = s.texts()[0].clone();
+        let [was_title, was_brief] = was;
+        let changed = |to: &String, was: &String| (to != was).then(|| to.clone());
+        let to = ItemPatch {
+            base_rev: Some(r.rev),
+            title: changed(&title, &was_title),
+            brief: changed(&brief, &was_brief),
+            ..Default::default()
+        };
+        if to.title.is_none() && to.brief.is_none() {
+            self.finish();
+            return self.say("nothing changed");
+        }
+        let long = to.brief.is_some() && was_brief.chars().count() > BRIEF_MAX;
+        let back = if long {
+            Back::No("the old brief is over the limit; `brd log` has it")
+        } else {
+            Back::Patch(ItemPatch {
+                title: changed(&was_title, &title),
+                brief: changed(&was_brief, &brief),
+                ..Default::default()
+            })
+        };
+        self.send(id, "edited".into(), async move {
+            api::patch(id, &to).await?;
+            Ok(back)
+        });
+    }
+
+    fn create(self, s: Steps) {
+        if self.sending.get_value() {
+            return;
+        }
+        self.sending.set_value(true);
         let slug = self.slug();
+        let from = self.mode.get_untracked();
         spawn_local(async move {
-            let new = NewItem {
-                title: draft.title.clone(),
-                brief: draft.brief.clone(),
-                links: draft.links.clone(),
-            };
-            match api::create(&slug, &new).await {
+            let got = api::create(&slug, &mode::new_item(&s)).await;
+            self.sending.set_value(false);
+            match got {
                 Ok(row) => {
+                    if self.mode.get_untracked() == from {
+                        self.finish();
+                    }
+                    self.unfinished.set_value(Steps::default());
                     self.did(Done {
                         item: row.id,
                         words: format!("new item “{}”", row.title),
@@ -696,13 +928,9 @@ impl App {
                             ..Default::default()
                         }),
                     });
-                    self.expect(row.id);
+                    self.expect(row.id, true);
                 }
-                Err(e) => {
-                    // Nothing typed is lost to a refusal.
-                    self.ask(Mode::NewMore(draft));
-                    self.complain(e.to_string());
-                }
+                Err(e) => self.complain(e.to_string()),
             }
             self.refresh();
         });

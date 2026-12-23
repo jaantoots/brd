@@ -4,14 +4,75 @@ use brd_model::*;
 
 use crate::icons::{self, Icon};
 use crate::keys::{Act, KEYS};
-use crate::time;
+use crate::{marks, time};
 
-/// A new item so far.
+/// Texts asked one after another. Going back a step keeps them all.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Draft {
-    pub title: String,
-    pub brief: Option<String>,
-    pub links: Vec<String>,
+pub struct Steps {
+    texts: Vec<String>,
+    at: usize,
+}
+
+impl Steps {
+    pub fn of(texts: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            texts: texts.into_iter().collect(),
+            at: 0,
+        }
+    }
+    pub fn at(&self) -> usize {
+        self.at
+    }
+    /// The text of this step.
+    pub fn text(&self) -> String {
+        self.texts.get(self.at).cloned().unwrap_or_default()
+    }
+    /// What this step doesn't ask, in order.
+    pub fn others(&self) -> impl Iterator<Item = &String> {
+        (self.texts.iter().enumerate())
+            .filter(|(i, _)| *i != self.at)
+            .map(|(_, t)| t)
+    }
+    pub fn texts(&self) -> &[String] {
+        &self.texts
+    }
+    /// With this step's text as typed; an empty one goes, except the first.
+    pub fn with(mut self, typed: &str) -> Self {
+        match (self.texts.get_mut(self.at), typed.trim()) {
+            (Some(_), "") if self.at > 0 => _ = self.texts.remove(self.at),
+            (Some(t), typed) => *t = typed.into(),
+            (None, "") => {}
+            (None, typed) => self.texts.push(typed.into()),
+        }
+        self
+    }
+    pub fn next(self) -> Self {
+        Self {
+            at: self.at + 1,
+            ..self
+        }
+    }
+    pub fn back(self) -> Option<Self> {
+        Some(Self {
+            at: self.at.checked_sub(1)?,
+            ..self
+        })
+    }
+    pub fn first(self) -> Self {
+        Self { at: 0, ..self }
+    }
+}
+
+/// A new item from its steps: the title, then links and lines of the brief in any order.
+pub fn new_item(s: &Steps) -> NewItem {
+    let (links, brief): (Vec<_>, Vec<_>) =
+        (s.texts.iter().skip(1).cloned()).partition(|t| http(t).is_some());
+    let brief = brief.join("\n");
+    NewItem {
+        title: s.texts.first().cloned().unwrap_or_default(),
+        brief: Some(brief).filter(|b| !b.is_empty()),
+        links,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,14 +84,21 @@ pub enum Mode {
     Priority(i64),
     Assign(i64),
     Comment(i64),
-    Reply(i64),
+    /// On an item, to one of its questions.
+    Reply(i64, i64),
     HoldOn(i64),
     HoldUntil(i64, String),
     Outcome(i64),
     /// Where the work went, for the outcomes that must say.
     Went(i64, Outcome),
-    NewTitle,
-    NewMore(Draft),
+    /// A new ticket can't be taken back, so it is shown first.
+    Ticket(i64),
+    /// Which of its open PRs.
+    Prs(i64),
+    Link(i64),
+    New(Steps),
+    /// Title, then brief, with what they were.
+    Edit(i64, [String; 2], Steps),
 }
 
 impl Mode {
@@ -38,8 +106,18 @@ impl Mode {
     pub fn typed(&self) -> bool {
         !matches!(
             self,
-            Self::Board | Self::Status(_) | Self::Priority(_) | Self::Outcome(_)
+            Self::Board
+                | Self::Status(_)
+                | Self::Priority(_)
+                | Self::Outcome(_)
+                | Self::Ticket(_)
+                | Self::Prs(_)
         )
+    }
+
+    /// Its text can have line breaks.
+    pub fn lines(&self) -> bool {
+        matches!(self, Self::Comment(_)) || matches!(self, Self::Edit(_, _, s) if s.at == 1)
     }
 
     /// The item it is about; the prompt stays on it wherever the cursor goes.
@@ -49,21 +127,62 @@ impl Mode {
             | Self::Priority(id)
             | Self::Assign(id)
             | Self::Comment(id)
-            | Self::Reply(id)
+            | Self::Reply(id, _)
             | Self::HoldOn(id)
             | Self::HoldUntil(id, _)
             | Self::Outcome(id)
-            | Self::Went(id, _) => Some(*id),
+            | Self::Went(id, _)
+            | Self::Ticket(id)
+            | Self::Prs(id)
+            | Self::Link(id)
+            | Self::Edit(id, ..) => Some(*id),
+            Self::Filter | Self::Command | Self::Board | Self::New(_) => None,
+        }
+    }
+
+    /// Text worth keeping when Esc leaves the prompt, by what it is for.
+    pub fn draft(&self) -> Option<String> {
+        match self {
+            Self::Comment(id) => Some(format!("comment {id}")),
+            Self::Reply(_, ask) => Some(format!("reply {ask}")),
             _ => None,
         }
     }
 
-    /// Text worth keeping when Esc leaves the prompt.
-    pub fn draft(&self) -> Option<String> {
+    /// The step before this one and its text, given what is typed here.
+    pub fn earlier(&self, typed: &str) -> Option<(Self, String)> {
+        let step = |s: &Steps| {
+            let s = s.clone().with(typed).back()?;
+            let text = s.text();
+            Some((s, text))
+        };
         match self {
-            Self::Comment(id) => Some(format!("comment {id}")),
-            Self::Reply(id) => Some(format!("reply {id}")),
-            Self::NewTitle => Some("new".into()),
+            Self::New(s) => step(s).map(|(s, t)| (Self::New(s), t)),
+            Self::Edit(id, was, s) => {
+                // An emptied brief is an answer too, so the step stays.
+                let mut s = s.clone();
+                if let Some(t) = s.texts.get_mut(s.at) {
+                    *t = typed.into();
+                }
+                let s = s.back()?;
+                let text = s.text();
+                Some((Self::Edit(*id, was.clone(), s), text))
+            }
+            Self::HoldUntil(id, who) => Some((Self::HoldOn(*id), who.clone())),
+            Self::Went(id, _) => Some((Self::Outcome(*id), String::new())),
+            _ => None,
+        }
+    }
+
+    /// How many characters it takes, where that is limited.
+    pub fn room(&self) -> Option<usize> {
+        match self {
+            Self::Reply(..) => Some(ENTRY_MAX),
+            Self::Edit(_, _, s) => (s.at == 1).then_some(BRIEF_MAX),
+            Self::New(s) if s.at > 0 => {
+                let brief = (s.others().skip(1)).filter(|t| http(t).is_none());
+                Some(BRIEF_MAX.saturating_sub(brief.map(|t| t.chars().count() + 1).sum()))
+            }
             _ => None,
         }
     }
@@ -77,10 +196,14 @@ impl Mode {
             Self::Priority(_) => icons::HIGH,
             Self::Assign(_) => icons::PERSON,
             Self::Comment(_) => icons::THREAD,
-            Self::Reply(_) => icons::ANSWER,
+            Self::Reply(..) => icons::ANSWER,
             Self::HoldOn(_) | Self::HoldUntil(..) => icons::WAIT,
             Self::Outcome(_) | Self::Went(..) => icons::CLOSE_OUT,
-            Self::NewTitle | Self::NewMore(_) => icons::PLUS,
+            Self::Ticket(_) => icons::JIRA,
+            Self::Prs(_) => icons::PR,
+            Self::Link(_) => icons::OUT,
+            Self::New(_) => icons::PLUS,
+            Self::Edit(..) => icons::FINISH,
         }
     }
 
@@ -94,16 +217,26 @@ impl Mode {
             Self::Priority(_) => "priority".into(),
             Self::Assign(_) => "assign to".into(),
             Self::Comment(_) => "comment, as markdown; shift ⏎ for a new line".into(),
-            Self::Reply(_) => "answer".into(),
+            Self::Reply(..) => "answer".into(),
             Self::HoldOn(_) => "waiting on whom, or what".into(),
             Self::HoldUntil(_, who) => format!("{who}, until: 12-28, mon, +3 or nothing"),
             Self::Outcome(_) => "closed as".into(),
             Self::Went(_, Outcome::HandedOff) => "to whom".into(),
             Self::Went(..) => "ticket key or URL".into(),
-            Self::NewTitle => "title".into(),
-            Self::NewMore(_) => "a link, or what happens in a line or two; ⏎ to add it".into(),
+            Self::Ticket(_) => "⏎ creates this ticket".into(),
+            Self::Prs(_) => "open which".into(),
+            Self::Link(_) => "link: a URL, or a ticket key".into(),
+            Self::New(s) | Self::Edit(_, _, s) if s.at == 0 => "title".into(),
+            Self::New(_) => "a link, or what happens in a line or two; ⏎ to add it".into(),
+            Self::Edit(..) => "what happens, in a line or two".into(),
         }
     }
+}
+
+/// Where the highlight is: on the choice you put it on, wherever that has moved to, else on the
+/// first.
+pub fn held(all: &[Choice], hot: Option<&Pick>) -> usize {
+    (all.iter().position(|c| Some(&c.pick) == hot)).unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,6 +251,8 @@ pub enum Pick {
     Until(Option<String>),
     Resume,
     Board(String),
+    /// A PR, by its address.
+    Pr(String),
     Run(Act),
 }
 
@@ -155,6 +290,23 @@ impl Choice {
     fn now(self, now: bool) -> Self {
         Self { now, ..self }
     }
+}
+
+/// The key of the choice at `i`.
+fn digit(i: usize) -> String {
+    if i < 9 {
+        (i + 1).to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// An item's open PRs, the one its move is on first.
+pub fn open_prs(r: &Row) -> Vec<&RowPr> {
+    let mut all: Vec<&RowPr> = marks::stacks(r).into_iter().flatten().flatten().collect();
+    let on = |p: &&RowPr| (r.next.iter()).position(|n| n.url.as_deref() == Some(&p.pr.url));
+    all.sort_by_key(|p| on(p).unwrap_or(usize::MAX));
+    all
 }
 
 /// What the choices are drawn from.
@@ -208,20 +360,26 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
         }
         Mode::Board => (k.boards.iter().enumerate())
             .map(|(i, b)| {
-                let key = if i < 9 {
-                    (i + 1).to_string()
-                } else {
-                    String::new()
-                };
                 let pick = Pick::Board(b.board.slug.clone());
                 Choice {
-                    note: if b.you > 0 {
-                        b.you.to_string()
+                    note: if b.pressing > 0 {
+                        b.pressing.to_string()
                     } else {
                         String::new()
                     },
-                    ..Choice::new(key, None, &b.board.name, pick).now(b.board.slug == k.slug)
+                    ..Choice::new(digit(i), None, &b.board.name, pick).now(b.board.slug == k.slug)
                 }
+            })
+            .collect(),
+        Mode::Prs(_) => (k.row.into_iter().flat_map(open_prs).enumerate())
+            .map(|(i, p)| Choice {
+                note: p.pr.bare_title().into(),
+                ..Choice::new(
+                    digit(i),
+                    Some(p.next.map_or(icons::PR, icons::verb)),
+                    p.pr.id().short(),
+                    Pick::Pr(p.pr.url.clone()),
+                )
             })
             .collect(),
         Mode::Assign(_) => {
@@ -234,13 +392,8 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
             let mut out: Vec<Choice> = (people.into_iter().enumerate())
                 .map(|(i, p)| {
                     // No name has a digit in it, so digits can choose while letters search.
-                    let key = if i < 9 {
-                        (i + 1).to_string()
-                    } else {
-                        String::new()
-                    };
                     let pick = Pick::Assignee(Some(p.clone()));
-                    Choice::new(key, Some(icons::PERSON), &p.name, pick)
+                    Choice::new(digit(i), Some(icons::PERSON), &p.name, pick)
                         .now(now.is_some_and(|n| n.id == p.id))
                 })
                 .collect();
@@ -409,6 +562,63 @@ mod tests {
         assert_eq!(first(&until, ""), Pick::Until(None));
         assert_eq!(first(&until, "+2"), Pick::Until(Some("2026-12-25".into())));
         assert!(choices(&until, &known(None, &[], "someday")).is_empty());
+    }
+
+    #[test]
+    fn the_highlight_stays_on_its_choice() {
+        let p = |id: &str, name: &str| Person {
+            id: id.into(),
+            name: name.into(),
+        };
+        let list = |people: &[Person]| choices(&Mode::Assign(1), &known(None, people, ""));
+        let before = list(&[p("1", "Ada"), p("2", "Bo")]);
+        let hot = before[1].pick.clone();
+        assert_eq!(held(&before, Some(&hot)), 1);
+        let after = list(&[p("1", "Ada"), p("3", "Al"), p("2", "Bo")]);
+        assert_eq!(after[held(&after, Some(&hot))].text, "Bo");
+        // Gone: the first, as with nothing highlighted yet.
+        assert_eq!(held(&list(&[p("1", "Ada")]), Some(&hot)), 0);
+        assert_eq!(held(&after, None), 0);
+    }
+
+    #[test]
+    fn going_back_a_step_loses_nothing() {
+        // Title, a link, and a brief half typed.
+        let s = Steps::default().with("It broke").next();
+        let s = s.with("https://a.b/c").next();
+        let (m, text) = Mode::New(s).earlier("in the EU").unwrap();
+        assert_eq!(text, "https://a.b/c");
+        let (m, text) = m.earlier(&text).unwrap();
+        assert_eq!(text, "It broke");
+        assert_eq!(m.earlier(&text), None);
+        let Mode::New(s) = m else { panic!("{m:?}") };
+        let s = s.with("It broke twice").next().next();
+        assert_eq!(s.text(), "in the EU");
+        let item = new_item(&s.next().with("since noon"));
+        assert_eq!(item.title, "It broke twice");
+        assert_eq!(item.brief.as_deref(), Some("in the EU\nsince noon"));
+        assert_eq!(item.links, ["https://a.b/c"]);
+    }
+
+    #[test]
+    fn an_emptied_step_goes_but_an_edited_brief_can_be_emptied() {
+        let s = Steps::of(["t", "x", "y"].map(String::from)).next();
+        assert_eq!(s.with("").texts(), ["t", "y"]);
+        let s = Steps::of(["t", "b"].map(String::from)).next();
+        let edit = Mode::Edit(1, ["t".into(), "b".into()], s);
+        let Some((Mode::Edit(_, _, s), _)) = edit.earlier("") else {
+            panic!("no step back")
+        };
+        assert_eq!(s.texts(), ["t", ""]);
+    }
+
+    #[test]
+    fn room_left_counts_the_whole_brief() {
+        let s = Steps::of(["t", "https://a.b", "12345"].map(String::from));
+        let at = |n| (0..n).fold(s.clone(), |s, _| s.next());
+        assert_eq!(Mode::New(at(0)).room(), None);
+        assert_eq!(Mode::New(at(2)).room(), Some(BRIEF_MAX));
+        assert_eq!(Mode::New(at(3)).room(), Some(BRIEF_MAX - 6));
     }
 
     #[test]

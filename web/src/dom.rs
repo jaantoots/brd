@@ -6,7 +6,7 @@ use web_sys::{
     Element, HtmlElement, HtmlTextAreaElement, ScrollIntoViewOptions, ScrollLogicalPosition,
 };
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::RefCell;
 
 use crate::app::Pane;
 use crate::mode::http;
@@ -23,6 +23,25 @@ impl Pane {
             Self::Side => "side",
         }
     }
+}
+
+pub fn now() -> f64 {
+    js_sys::Date::now()
+}
+
+/// Blink once: a key was ignored because this has just changed.
+pub fn flash(selector: &str) {
+    let Ok(Some(el)) = document().query_selector(selector) else {
+        return;
+    };
+    let Ok(el) = el.dyn_into::<HtmlElement>() else {
+        return;
+    };
+    let classes = el.class_list();
+    let _ = classes.remove_1("flash");
+    // Reading the layout makes the browser start the animation over.
+    let _ = el.offset_width();
+    let _ = classes.add_1("flash");
 }
 
 /// Once what was just opened is on the page.
@@ -71,8 +90,21 @@ pub fn scroll_panel(pane: Pane, by: f64) {
     }
 }
 
-/// Which stop had the focus last, to find it again when the panel is redrawn.
-static STOP: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    /// The stop that had the focus last, by its `data-stop` and its place, to find it again when
+    /// the panel is redrawn.
+    static STOP: RefCell<(String, usize)> = RefCell::default();
+}
+
+/// Remember the stop that has the focus.
+pub fn note_stop(el: &Element) {
+    let Some(name) = el.get_attribute("data-stop") else {
+        return;
+    };
+    let panel = el.closest("section").ok().flatten();
+    let at = panel.and_then(|p| stops(&p).iter().position(|s| **s == *el));
+    STOP.set((name, at.unwrap_or(0)));
+}
 
 fn stops(panel: &Element) -> Vec<HtmlElement> {
     let Ok(all) = panel.query_selector_all("[data-stop]") else {
@@ -98,12 +130,12 @@ pub fn step_in(pane: Pane, by: i32) {
         None if by > 0 => 0,
         None => last,
     };
-    STOP.store(to, Ordering::Relaxed);
     let _ = stops[to].focus();
 }
 
-/// Put the focus back in a panel whose focused part was just redrawn.
-pub fn keep_focus(pane: Pane) {
+/// Put the focus back in a panel whose focused part was just redrawn. `elsewhere` runs when that
+/// part is gone and the focus had to go to another.
+pub fn keep_focus(pane: Pane, elsewhere: impl Fn() + 'static) {
     request_animation_frame(move || {
         let lost = document()
             .active_element()
@@ -112,23 +144,31 @@ pub fn keep_focus(pane: Pane) {
             return;
         };
         let stops = stops(&el);
-        let at = STOP
-            .load(Ordering::Relaxed)
-            .min(stops.len().saturating_sub(1));
-        let _ = stops.get(at).unwrap_or(&el).focus();
+        let (name, at) = STOP.with_borrow(Clone::clone);
+        let same = |s: &&HtmlElement| s.get_attribute("data-stop").as_ref() == Some(&name);
+        let found = stops.iter().find(same);
+        if found.is_none() {
+            elsewhere();
+        }
+        let near = || stops.get(at.min(stops.len().saturating_sub(1)));
+        let _ = found.or_else(near).unwrap_or(&el).focus();
     });
 }
 
-/// Press the link or button that has the focus inside a panel. False when none has.
-pub fn press_stop() -> bool {
-    let el = document()
-        .active_element()
-        .and_then(|e| e.dyn_into::<HtmlElement>().ok());
-    let el = el.filter(|e| e.has_attribute("data-stop"));
-    if let Some(el) = &el {
+fn focused_stop() -> Option<HtmlElement> {
+    let el = document().active_element()?.dyn_into::<HtmlElement>();
+    el.ok().filter(|e| e.has_attribute("data-stop"))
+}
+
+/// Whether a link or button inside a panel has the focus.
+pub fn on_stop() -> bool {
+    focused_stop().is_some()
+}
+
+pub fn press_stop() {
+    if let Some(el) = focused_stop() {
         el.click();
     }
-    el.is_some()
 }
 
 /// In a new tab. Links come from tickets and docs, so only web addresses are followed.

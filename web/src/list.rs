@@ -7,7 +7,7 @@ use leptos::prelude::*;
 
 use crate::app::{App, Pane, Place, use_app};
 use crate::groups::{Line, Section, Sel, section};
-use crate::icons::{self, ic};
+use crate::icons::{self, Icon, ic};
 use crate::keys::{Act, tip};
 use crate::{dom, marks, moves, time};
 
@@ -127,19 +127,23 @@ fn cells(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
     let exactly = format!("since {}", time::stamp_of(&since));
     let priority = r.priority.filter(|p| *p != Priority::Medium);
     let priority = priority.map(|p| ic(icons::priority(p), format!("{} priority", p.name())));
+    let unread = (r.unread && !r.quiet).then(|| {
+        let t = "changed since you looked";
+        view! { <span class="new" role="img" title=t aria-label=t></span> }
+    });
     view! {
         {turn_cell(app, r)}
         <a class="rest" href=place.path() tabindex="-1" on:click=app.follow(place)>
             <span class="key" title=r.name()>{key}</span>
-            <span class="prio">{priority}</span>
+            <span class="prio">{unread} {priority}</span>
             <span class="title" title=r.title.clone()>{r.title.clone()}</span>
             <span class="flags">{flags(r)}</span>
             <span class="strip">{strip(app, r)}</span>
-            <span class="target">{head.map(|n| target(r, n))}</span>
             <span class="who">{who(app, r)}</span>
             <span class="age" title=exactly>
                 {move || time::ago(app.now.get(), &since)}
             </span>
+            <span class="target">{head.map(|n| target(r, n))}</span>
         </a>
     }
 }
@@ -181,10 +185,11 @@ fn turn_cell(app: App, r: &Arc<Row>) -> AnyView {
     view! { <span class="turn">{ic(icon, words)}</span> }.into_any()
 }
 
-/// How a move's cell is filled: yellow for yours, pale for housekeeping, blue for an agent's.
+/// How a move's cell looks: solid yellow when someone or something is held up by you, a strip of
+/// it for housekeeping, blue for an agent's.
 pub fn cell(n: &Next) -> &'static str {
     match n.turn {
-        Turn::You if moves::housekeeping(n.verb) => "turn mine soft",
+        Turn::You if n.verb.housekeeping() => "turn mine soft",
         Turn::You => "turn mine",
         Turn::Agents => "turn agent",
         _ => "turn",
@@ -242,7 +247,7 @@ pub fn change(field: &str, from: &str, to: &str) -> impl IntoView + use<> {
     view! { <span class="change">{a} <span class="to">"→"</span> {b}</span> }
 }
 
-/// What the headline is on.
+/// What the headline is on, unless the row says so already.
 fn target(r: &Row, n: &Next) -> AnyView {
     let on = n.target.clone().unwrap_or_default();
     let text =
@@ -252,7 +257,11 @@ fn target(r: &Row, n: &Next) -> AnyView {
         return text(to.unwrap_or_default());
     }
     match n.verb {
-        Verb::Answer => text(moves::open_ask(r).map_or(on, |a| a.question.clone())),
+        Verb::Answer => text(match moves::open_ask(r) {
+            Some(a) => a.question.clone(),
+            None if n.count > 1 => format!("{} rulings", n.count),
+            None => "a ruling".into(),
+        }),
         Verb::Retry => match moves::failed(r).next() {
             Some(o) => match &o.from {
                 Some(from) if !matches!(o.write, Write::Description(_)) => {
@@ -277,8 +286,11 @@ fn target(r: &Row, n: &Next) -> AnyView {
             let sign = Outcome::parse(&on).map(|o| ic(icons::outcome(o), o.name()));
             view! { {sign} {link} }.into_any()
         }
-        Verb::Theirs | Verb::Working | Verb::Queued | Verb::Held => ().into_any(),
+        Verb::Theirs | Verb::Working | Verb::Queued | Verb::Held | Verb::Fold => ().into_any(),
         _ => match on.split_once('#').filter(|_| !on.contains(' ')) {
+            Some((repo, _)) if r.kind == "pr" && n.count < 2 => {
+                view! { <span class="repo">{repo.to_string()}</span> }.into_any()
+            }
             Some((repo, number)) => view! {
                 <span class="repo">{repo.to_string()}</span>
                 <b>{format!("#{number}")}</b>
@@ -294,7 +306,8 @@ fn target(r: &Row, n: &Next) -> AnyView {
 fn who(app: App, r: &Row) -> AnyView {
     if let Some(c) = &r.claim {
         let class = if c.stale { "claim" } else { "claim live" };
-        return view! { <span class=class>{ring(app, c)} {c.actor.clone()}</span> }.into_any();
+        return view! { <span class=class>{ring(app, c)}<span>{c.actor.clone()}</span></span> }
+            .into_any();
     }
     match &r.assignee {
         Some(p) if !r.mine => {
@@ -361,7 +374,10 @@ fn fold(app: App, s: Section) -> impl IntoView {
                 .filter(|r| section(r) == s)
                 .collect();
             let count = rows.len();
-            view! { <span class="key">{count}</span> <span class="sums">{sums(s, &rows)}</span> }
+            let sums: Vec<_> = (held(s, &rows).into_iter())
+                .map(|(i, t, n)| view! { <span class="sum">{ic(i, t)} {n}</span> })
+                .collect();
+            view! { <span class="key">{count}</span> <span class="sums">{sums}</span> }
         })
     };
     view! {
@@ -386,7 +402,8 @@ fn fold(app: App, s: Section) -> impl IntoView {
     }
 }
 
-fn sums(s: Section, rows: &[&Arc<Row>]) -> impl IntoView + use<> {
+/// What a folded group holds: a sign, what it means, how many.
+pub fn held(s: Section, rows: &[&Arc<Row>]) -> Vec<(Icon, String, usize)> {
     let n = |f: &dyn Fn(&Row) -> bool| rows.iter().filter(|r| f(r)).count();
     let mut parts = vec![];
     if s == Section::Queue {
@@ -413,8 +430,6 @@ fn sums(s: Section, rows: &[&Arc<Row>]) -> impl IntoView + use<> {
             n(&|r| r.quiet),
         ));
     }
-    (parts.into_iter())
-        .filter(|(_, _, n)| *n > 0)
-        .map(|(i, t, n)| view! { <span class="sum">{ic(i, t)} {n}</span> })
-        .collect::<Vec<_>>()
+    parts.retain(|(_, _, n)| *n > 0);
+    parts
 }
