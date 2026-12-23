@@ -86,6 +86,7 @@ pub mod tests {
     pub fn row(id: i64) -> Row {
         Row {
             id,
+            number: Some(id),
             rev: 1,
             key: Some(format!("PA-{id}")),
             url: None,

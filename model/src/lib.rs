@@ -181,6 +181,8 @@ pub struct Waiting {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: i64,
+    /// What a local board's item goes by. Others go by their ticket, doc or PR.
+    pub number: Option<i64>,
     pub rev: i64,
     pub board_id: i64,
     pub title: String,
@@ -494,6 +496,9 @@ pub struct RowPr {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub id: i64,
+    /// Of a local board's item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<i64>,
     pub rev: i64,
     /// Ticket key, when there is one.
     pub key: Option<String>,
@@ -545,7 +550,9 @@ impl Row {
             (Some(k), ..) => k.clone(),
             (None, "idea", _) if self.doc.is_some() => self.doc.clone().unwrap_or_default(),
             (None, "pr", Some(p)) => p.pr.id().short(),
-            _ => format!("#{}", self.id),
+            _ => self
+                .number
+                .map_or_else(|| self.title.clone(), |n| format!("#{n}")),
         }
     }
 }
@@ -725,7 +732,7 @@ impl Filter {
             _ => {
                 has(&r.title, t)
                     || has(&r.name(), t)
-                    || r.id.to_string() == t.trim_start_matches('#')
+                    || (r.number).is_some_and(|n| n.to_string() == t.trim_start_matches('#'))
                     || r.parent
                         .as_ref()
                         .is_some_and(|p| has(&p.title, t) || has(&p.key, t))

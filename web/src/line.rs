@@ -45,7 +45,8 @@ pub fn Foot() -> impl IntoView {
             {move || app.map.get().then(|| view! { <Map /> })}
             {move || asking.get().map(|(id, a, c)| question(app, id, &a, c.as_ref()))}
             {move || choosing.get().then(|| view! { <Choices /> })}
-            <div id="line">{line} <State /></div>
+            // A prompt has the line to itself.
+            <div id="line">{line} {move || (!choosing.get()).then(|| view! { <State /> })}</div>
         </footer>
     }
 }
@@ -300,6 +301,8 @@ fn Prompt() -> impl IntoView {
             ></textarea>
         }
         .into_any(),
+        // What would be written says it too.
+        false if mode.with(|m| m.as_ref().is_some_and(Mode::writes)) => ().into_any(),
         false => view! { <span class="words idle">{asks}</span> }.into_any(),
     };
     let left = move || {

@@ -9,7 +9,7 @@ description: Coordinate work through brd, the user's list of work by status, joi
 update: push the PR, link the ticket, and the item moves by itself. You say only what those can't.
 
 Run `brd brief` first: it prints this branch's item, your claims, answers to your questions, and what is open.
-A `<ref>` is `PA-1068`, `storefront#1177`, a doc's name, an item id, or `.` for the current branch's item.
+A `<ref>` is `PA-1068`, `storefront#1177`, a doc's name, an item's number (`#86`), or `.` for the current branch's item.
 
 | when | do |
 |---|---|

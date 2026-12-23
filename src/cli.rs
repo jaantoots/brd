@@ -30,7 +30,7 @@ pub struct Cli {
 }
 
 const HELP: &str = "\
-<REF> is an item id (86), a ticket key (PA-1068), a PR (storefront#1177), a doc's name, a Sentry
+<REF> is an item's number (86), a ticket key (PA-1068), a PR (storefront#1177), a doc's name, a Sentry
 id, or `.` for the item the current git branch belongs to.
 
 State is derived from docs, Jira, GitHub and Sentry; there is no status to set on a local item.
@@ -162,7 +162,7 @@ enum Cmd {
     /// Delete a local item (kept in history)
     Rm { reference: String },
     /// Bring a deleted item back
-    Restore { id: i64 },
+    Restore { number: String },
     /// Write a field to Jira: status, priority or assignee
     Set {
         reference: String,
@@ -350,7 +350,10 @@ impl App {
             [one] => Ok(*one),
             [] => bail!("nothing matches '{r}'"),
             many => {
-                let ids: Vec<String> = many.iter().map(|i| format!("#{i}")).collect();
+                let ids = many
+                    .iter()
+                    .map(|i| self.name(*i))
+                    .collect::<Result<Vec<_>>>()?;
                 bail!("'{r}' could be {}", ids.join(" or "))
             }
         }
@@ -506,7 +509,7 @@ impl App {
                         links,
                     },
                 )?;
-                println!("#{} added to {slug}", item.id);
+                println!("{} added to {slug}", self.name(item.id)?);
             }
             Cmd::Edit {
                 reference,
@@ -522,7 +525,7 @@ impl App {
                         ..Default::default()
                     },
                 )?;
-                println!("#{id} edited");
+                println!("{} edited", self.name(id)?);
             }
             Cmd::Link {
                 reference,
@@ -532,11 +535,11 @@ impl App {
                 let id = self.item(&reference)?;
                 let url = self.as_url(&url)?;
                 let l = self.s().add_link(id, &url, label)?;
-                println!("#{id} links [{}] {}", l.id, l.text());
+                println!("{} links [{}] {}", self.name(id)?, l.id, l.text());
             }
             Cmd::Unlink { link } => {
                 let l = self.s().remove_link(link)?;
-                println!("#{} no longer links {}", l.item_id, l.text());
+                println!("{} no longer links {}", self.name(l.item_id)?, l.text());
             }
             Cmd::Claim { reference, take } => {
                 let id = self.item(&reference)?;
@@ -645,7 +648,7 @@ impl App {
                         ..Default::default()
                     },
                 )?;
-                println!("#{id} is open again");
+                println!("{} is open again", self.name(id)?);
             }
             Cmd::Ack { reference } => {
                 let id = self.item(&reference)?;
@@ -654,8 +657,12 @@ impl App {
             }
             Cmd::Rm { reference } => {
                 let id = self.item(&reference)?;
+                let name = self.name(id)?;
                 if self.s().row(id)?.kind != "local" {
-                    bail!("#{id} follows its source; it goes when that does");
+                    bail!(
+                        "{} follows its source; it goes when that does",
+                        self.name(id)?
+                    );
                 }
                 self.patch(
                     id,
@@ -664,9 +671,13 @@ impl App {
                         ..Default::default()
                     },
                 )?;
-                println!("#{id} deleted (undo: brd restore {id})");
+                println!("{name} deleted (undo: brd restore {name})");
             }
-            Cmd::Restore { id } => {
+            Cmd::Restore { number } => {
+                let number = number.trim_start_matches('#');
+                let id = self
+                    .s()
+                    .numbered(number.parse().context("an item's number")?)?;
                 self.patch(
                     id,
                     ItemPatch {
@@ -674,7 +685,7 @@ impl App {
                         ..Default::default()
                     },
                 )?;
-                println!("#{id} restored");
+                println!("#{number} restored");
             }
             Cmd::Set {
                 reference,
@@ -850,7 +861,11 @@ impl App {
                 ..Default::default()
             },
         )?;
-        println!("#{id} closed: {}", outcome.name().to_lowercase());
+        println!(
+            "{} closed: {}",
+            self.name(id)?,
+            outcome.name().to_lowercase()
+        );
         Ok(())
     }
 
@@ -1008,7 +1023,16 @@ impl App {
                         d.root = root.to_string_lossy().into_owned();
                         docs::read(&d.root).map_err(anyhow::Error::msg)?;
                     }
+                    let was = self.s().view(&slug, true)?.rows;
                     self.s().set_sources(&slug, new)?;
+                    let now = self.s().view(&slug, true)?.rows;
+                    for r in was.iter().filter(|r| !now.iter().any(|n| n.id == r.id)) {
+                        eprintln!(
+                            "{} leaves the board: no ticket, doc or PR. {}",
+                            r.name(),
+                            r.title
+                        );
+                    }
                 }
                 print_json(&self.s().board(&slug)?.sources)?;
             }
@@ -1167,7 +1191,7 @@ impl Out {
     fn item(&self, d: &Detail) {
         let r = &d.row;
         println!("{}", self.bold(&format!("{} {}", r.name(), r.title)));
-        let mut facts = vec![format!("#{}", r.id), r.kind.clone()];
+        let mut facts = vec![r.kind.clone()];
         facts.extend(r.phase.map(|p| p.name().to_string()));
         facts.extend(r.priority.map(|p| p.name().to_lowercase()));
         facts.extend(r.assignee.as_ref().map(|a| a.name.clone()));

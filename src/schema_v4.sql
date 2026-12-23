@@ -16,9 +16,16 @@ JOIN board_revs r ON r.board_id = b.id
   AND r.rev = (SELECT MAX(rev) FROM board_revs WHERE board_id = b.id)
 JOIN txns t ON t.id = r.txn_id;
 
+-- What a local board's item goes by; the items there were keep theirs.
+DROP TRIGGER items_no_update;
+ALTER TABLE items ADD COLUMN number INTEGER;
+UPDATE items SET number = id;
+CREATE UNIQUE INDEX items_number ON items(number);
+CREATE TRIGGER items_no_update BEFORE UPDATE ON items BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+
 DROP VIEW item_current;
 CREATE VIEW item_current AS
-SELECT i.id, i.board_id, r.rev, r.title, r.description, r.status, r.note, r.deleted,
+SELECT i.id, i.number, i.board_id, r.rev, r.title, r.description, r.status, r.note, r.deleted,
        r.waiting, r.closed, r.ticket, r.doc, r.pr,
        (SELECT t1.at FROM item_revs r1 JOIN txns t1 ON t1.id = r1.txn_id
          WHERE r1.item_id = i.id AND r1.rev = 1) AS created_at,

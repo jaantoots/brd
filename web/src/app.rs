@@ -526,7 +526,7 @@ impl App {
         });
         for s in ended {
             let row = new.row(s.item);
-            let name = row.map_or_else(|| format!("#{}", s.item), |r| r.name());
+            let name = row.map(|r| r.name()).unwrap_or_default();
             let failed = row.and_then(|r| facts::failed(r).find(|o| o.id == s.op));
             if let Some(o) = failed {
                 let why = o.error.clone().unwrap_or_default();
@@ -545,7 +545,7 @@ impl App {
                     };
                     let key = row.and_then(|r| r.key.clone().or_else(|| link(r)));
                     let key = key.unwrap_or_default();
-                    let note = Note::new(icons::JIRA, "ticket", key).on(format!("#{}", s.item));
+                    let note = Note::new(icons::JIRA, "ticket", key).on(name);
                     self.tell(Some(s.item), note, false, false);
                 }
             }

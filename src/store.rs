@@ -254,7 +254,26 @@ impl Store {
 
     /// Not part of `BoardPatch`: an exec source is a command, so only the CLI sets sources.
     pub fn set_sources(&mut self, slug: &str, sources: Sources) -> Result<Board> {
-        self.revise_board(slug, None, |b| b.sources = sources)
+        let board = self.revise_board(slug, None, |b| b.sources = sources)?;
+        if board.sources.synced() {
+            self.write(|tx| {
+                for i in board_items(&tx.tx, board.id)? {
+                    if i.ticket.is_none()
+                        && i.doc.is_none()
+                        && i.pr.is_none()
+                        && adopts(&board, &i).is_none()
+                    {
+                        let gone = ItemState {
+                            deleted: true,
+                            ..ItemState::of(&i)
+                        };
+                        revise_item(tx, &i, &gone)?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(board)
     }
 
     fn revise_board(
@@ -315,6 +334,12 @@ impl Store {
                     board.slug
                 )));
             }
+            if board.sources.synced() {
+                return Err(Error::BadRequest(format!(
+                    "'{}' takes its items from its sources: add a doc, ticket or PR there",
+                    board.slug
+                )));
+            }
             let state = ItemState {
                 title: one_line("title", &new.title)?,
                 brief: check_brief(new.brief.as_deref().unwrap_or(""), "")?,
@@ -332,7 +357,7 @@ impl Store {
         let id = canonical(&self.conn, id)?;
         self.write(|tx| {
             let cur = item_by_id(&tx.tx, id)?;
-            check_rev("item", &format!("#{id}"), cur.rev, patch.base_rev)?;
+            check_rev("item", &called(&cur), cur.rev, patch.base_rev)?;
             let mut next = ItemState::of(&cur);
             if let Some(t) = patch.title {
                 next.title = one_line("title", &t)?;
@@ -460,8 +485,11 @@ impl Store {
                 && !take
             {
                 return Err(Error::Conflict(format!(
-                    "#{item_id} is claimed by {} in {} (active {}); --take takes it over",
-                    c.actor, c.place, c.beat
+                    "{} is claimed by {} in {} (active {}); --take takes it over",
+                    called(&item_by_id(&tx.tx, item_id)?),
+                    c.actor,
+                    c.place,
+                    c.beat
                 )));
             }
             let at = now();
@@ -625,15 +653,17 @@ impl Store {
                 )?;
                 if item.ticket.is_some() || made {
                     return Err(Error::Conflict(format!(
-                        "#{item_id} already has a ticket, or a create to retry or drop"
+                        "{} already has a ticket, or a create to retry or drop",
+                        called(&item)
                     )));
                 }
                 return insert_op(tx, item_id, None, &write, None).map(Some);
             }
             // The target is fixed here: the item may stand for another ticket by the time it is sent.
-            let Some(key) = item.ticket else {
+            let Some(key) = item.ticket.clone() else {
                 return Err(Error::BadRequest(format!(
-                    "#{item_id} has no ticket to write to"
+                    "{} has no ticket to write to",
+                    called(&item)
                 )));
             };
             let now = match remote(&tx.tx, &ticket_key(&key))? {
@@ -1243,9 +1273,18 @@ impl Store {
 
     /// Items a reference could mean, on one board or on any: an id, a ticket key, a doc's name,
     /// `repo#n`, or a branch.
+    /// The item that goes by this number, deleted or not.
+    pub fn numbered(&self, n: i64) -> Result<i64> {
+        self.conn
+            .query_row("SELECT id FROM items WHERE number = ?1", [n], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("no item #{n}")))
+    }
+
     pub fn find(&self, board: Option<&Board>, reference: &str) -> Result<Vec<i64>> {
         let r = reference.trim();
-        if let Ok(id) = r.trim_start_matches('#').parse::<i64>() {
+        if let Ok(n) = r.trim_start_matches('#').parse::<i64>() {
+            let id = self.numbered(n)?;
             let id = aliases(&self.conn)?
                 .iter()
                 .find(|a| a.0 == id)
@@ -1292,6 +1331,17 @@ pub enum OpDone {
 }
 
 /// Bring a synced board's items in line with its docs, tickets and PRs.
+/// The one ticket that an item from before the board had sources links, which it stands for.
+fn adopts(board: &Board, i: &Item) -> Option<String> {
+    let site = board.sources.jira.as_ref().map(|j| j.site.as_str());
+    let mut keys =
+        (i.links.iter()).filter(|l| l.kind == "jira" && l.reference["site"].as_str() == site);
+    match (keys.next(), keys.next()) {
+        (Some(l), None) => Some(str_field(&l.reference, "key").into()),
+        _ => None,
+    }
+}
+
 /// None are read yet, or the board has no docs: no checks.
 fn rules(c: &Connection, board: &Board) -> Result<Rules> {
     let Some(d) = &board.sources.docs else {
@@ -1310,15 +1360,8 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
     let mut items = board_items(&tx.tx, board.id)?;
     // An item from before the board had sources stands for the one ticket it links.
     for i in &mut items {
-        let site = board.sources.jira.as_ref().map(|j| j.site.as_str());
-        let mut keys =
-            (i.links.iter()).filter(|l| l.kind == "jira" && l.reference["site"].as_str() == site);
-        if i.ticket.is_none()
-            && i.doc.is_none()
-            && i.pr.is_none()
-            && let (Some(l), None) = (keys.next(), keys.next())
-        {
-            i.ticket = Some(str_field(&l.reference, "key").into());
+        if i.ticket.is_none() && i.doc.is_none() && i.pr.is_none() {
+            i.ticket = adopts(board, i);
         }
     }
     let find = |items: &[Item], f: &dyn Fn(&Item) -> bool| items.iter().position(f);
@@ -1514,6 +1557,7 @@ fn new_item(
 ) -> Item {
     Item {
         id: 0,
+        number: None,
         rev: 0,
         board_id: 0,
         title,
@@ -1652,7 +1696,7 @@ fn outcome_of_note(note: &str, has_ticket: bool) -> Outcome {
 
 const BOARD_COLS: &str = "id, rev, slug, name, sources, archived, updated_at";
 const ITEM_COLS: &str = "id, rev, board_id, title, description, waiting, closed, ticket, doc, pr, \
-     deleted, created_at, updated_at, updated_by";
+     deleted, created_at, updated_at, updated_by, number";
 const LINK_COLS: &str = "id, item_id, rev, kind, ref, url, label, created_at, removed, \
      (SELECT name FROM slack_channels WHERE kind = 'slack' AND channel = json_extract(ref, '$.channel'))";
 const OP_COLS: &str = "id, item_id, actor, at, write, prior, state, error, target, tries";
@@ -1701,6 +1745,7 @@ fn item_from_row(r: &SqlRow) -> rusqlite::Result<Item> {
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
         updated_by: r.get(13)?,
+        number: r.get(14)?,
         links: Vec::new(),
     })
 }
@@ -2242,6 +2287,14 @@ fn board_items(c: &Connection, board_id: i64) -> Result<Vec<Item>> {
     Ok(items)
 }
 
+/// What people call an item.
+fn called(i: &Item) -> String {
+    (i.ticket.clone())
+        .or_else(|| i.doc.clone())
+        .or_else(|| i.number.map(|n| format!("#{n}")))
+        .unwrap_or_else(|| i.title.clone())
+}
+
 fn item_by_id(c: &Connection, id: i64) -> Result<Item> {
     let mut item = c
         .query_row(
@@ -2290,8 +2343,12 @@ impl ItemState {
 
 fn insert_item(tx: &mut Tx, board_id: i64, s: &ItemState) -> Result<i64> {
     let txn = tx.txn()?;
-    tx.tx
-        .execute("INSERT INTO items (board_id) VALUES (?1)", [board_id])?;
+    let own = s.ticket.is_none() && s.doc.is_none() && s.pr.is_none();
+    tx.tx.execute(
+        "INSERT INTO items (board_id, number)
+         VALUES (?1, CASE WHEN ?2 THEN (SELECT COALESCE(MAX(number), 0) + 1 FROM items) END)",
+        params![board_id, own],
+    )?;
     let id = tx.tx.last_insert_rowid();
     insert_item_rev(&tx.tx, id, 1, txn, s)?;
     Ok(id)
@@ -2344,10 +2401,7 @@ fn add_link(tx: &mut Tx, item_id: i64, url: &str, label: Option<String>) -> Resu
         |r| r.get(0),
     )?;
     if dup {
-        return Err(Error::Conflict(format!(
-            "item #{item_id} already links {}",
-            parsed.url
-        )));
+        return Err(Error::Conflict(format!("it already links {}", parsed.url)));
     }
     let txn = tx.txn()?;
     tx.tx

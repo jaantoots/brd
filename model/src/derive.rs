@@ -326,6 +326,7 @@ impl<'a> World<'a> {
 
         Row {
             id: item.id,
+            number: item.number,
             rev: item.rev,
             key: item.ticket.clone(),
             url: ticket
@@ -613,7 +614,7 @@ fn names(reference: &str, item: &Item) -> bool {
     let r = reference.trim().trim_start_matches('#');
     item.ticket.as_deref() == Some(r)
         || item.doc.as_deref() == Some(r)
-        || item.id.to_string() == r
+        || item.number.is_some_and(|n| n.to_string() == r)
         || item
             .pr
             .as_deref()

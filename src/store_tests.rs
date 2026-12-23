@@ -385,7 +385,6 @@ fn joining_keeps_what_was_said_on_both() {
         vec![],
     );
     assert_eq!(s.find(None, "PA-1").unwrap(), [ticket_item]);
-    assert_eq!(s.find(None, &format!("#{idea}")).unwrap(), [ticket_item]);
     assert_eq!(names(&s).len(), 1);
     let asks = s.row(ticket_item).unwrap().asks;
     assert_eq!(asks.len(), 2);
@@ -955,4 +954,30 @@ fn a_label_isnt_undone_by_a_read_from_before_it() {
     s.apply(&b, unsure).unwrap();
     sync(&mut s, vec![], vec![], vec![old]);
     assert!(s.pr(&key).unwrap().unwrap().label("ready").is_some());
+}
+
+#[test]
+fn a_board_has_its_own_items_or_its_sources_and_only_its_own_are_numbered() {
+    let mut s = store();
+    let first = add(&mut s, "one", &[]);
+    sync(&mut s, vec![doc("a", None), doc("b", None)], vec![], vec![]);
+    let second = add(&mut s, "two", &[]);
+    assert_eq!((first.number, second.number), (Some(1), Some(2)));
+    assert!(second.id > 2, "docs took ids in between, and no numbers");
+    assert_eq!(s.find(None, "#2").unwrap(), [second.id]);
+    let new = NewItem {
+        title: "x".into(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        s.create_item("synced", new),
+        Err(Error::BadRequest(_))
+    ));
+
+    // Given sources, it keeps what stands for one ticket there, and lets go of the rest.
+    let ticketed = add(&mut s, "three", &["https://j.example/browse/PA-7"]);
+    s.set_sources("local", sources()).unwrap();
+    let left = s.rows(&s.board("local").unwrap()).unwrap();
+    assert_eq!(left.iter().map(|r| r.id).collect::<Vec<_>>(), [ticketed.id]);
+    assert_eq!(s.numbered(2).unwrap(), second.id, "kept in history");
 }

@@ -22,7 +22,9 @@ Single binary (Rust): CLI, HTTP server and embedded Leptos web UI over one SQLit
 
 ## Items and their sources
 
-A **board** is `local` (on call) or has **sources** (checkout redesign). An item joins, by key:
+A **board** either holds its own items (on call) or takes them all from its **sources** (checkout redesign). Own items are
+numbered, in one sequence over all boards; the others go by their ticket, doc or PR and have no number. A board that is
+given sources keeps the items that link one ticket there, and lets go of the rest. An item joins, by key:
 
 | source | read | supplies | brd writes |
 |---|---|---|---|
@@ -179,7 +181,7 @@ Sources are set only from the CLI, since an exec source is a command.
 
 ## CLI
 
-A `<ref>` is an item id, a ticket key, `repo#n`, a doc's name, or `.` for the current worktree's branch.
+A `<ref>` is an item's number, a ticket key, `repo#n`, a doc's name, or `.` for the current worktree's branch.
 Board: `-b` > `$BRD_BOARD` > nearest `.brd` file > the only board.
 
 ```

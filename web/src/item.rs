@@ -509,7 +509,7 @@ fn texts(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
             <div class="sec">
                 <button class="ln" data-stop="activity" tabindex="-1" title=tip(Act::Side) on:click=show>
                     <span class="gutter">{ic(icons::CLOCK, "activity")}</span>
-                    <span class="place">{n}</span>
+                    <span class="place">{n} {if n == 1 { " change" } else { " changes" }}</span>
                     <span class="age">{move || time::ago(app.now.get(), &last)}</span>
                 </button>
             </div>

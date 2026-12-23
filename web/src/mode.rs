@@ -398,7 +398,7 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
             let keys = |all: &[&RowPr]| all.iter().map(|p| p.pr.id().key()).collect();
             let mut out = vec![];
             if can.len() > 1 {
-                let text = can.len().to_string();
+                let text = format!("all {}", can.len());
                 out.push((
                     icons::REVIEW,
                     text,

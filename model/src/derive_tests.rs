@@ -20,6 +20,7 @@ fn person(id: &str) -> Person {
 fn item() -> Item {
     Item {
         id: 1,
+        number: Some(1),
         rev: 1,
         board_id: 1,
         title: "local title".into(),
