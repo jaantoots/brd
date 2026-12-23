@@ -1389,6 +1389,8 @@ fn outcome_of_note(note: &str, has_ticket: bool) -> Outcome {
     let says = |words: &[&str]| words.iter().any(|w| n.contains(w));
     if has_ticket && says(&["recorded", "filed as"]) {
         Outcome::Recorded
+    } else if says(&["won't do", "wont do", "won't fix"]) {
+        Outcome::WontDo
     } else if says(&[
         "no action",
         "self-heal",
@@ -1401,13 +1403,7 @@ fn outcome_of_note(note: &str, has_ticket: bool) -> Outcome {
         Outcome::Fixed
     } else if has_ticket && says(&["recorded", "filed", "pa-", "raises"]) {
         Outcome::Recorded
-    } else if says(&[
-        "redirected",
-        "outside",
-        "handled by",
-        "with robert",
-        "owners",
-    ]) {
+    } else if says(&["redirected", "outside", "handled by", "owners"]) {
         Outcome::HandedOff
     } else {
         Outcome::Answered
