@@ -1009,3 +1009,22 @@ fn a_pr_that_an_item_of_another_board_links_is_no_item_here() {
     sync(&mut s, vec![], vec![], prs());
     assert_eq!(here(&s), 0);
 }
+
+#[test]
+fn naming_another_outcome_keeps_when_it_closed() {
+    let mut s = store();
+    let id = add(&mut s, "a", &[]).id;
+    let at = Some("2026-12-01T00:00:00.000Z".to_string());
+    let closed = Closed {
+        outcome: Outcome::Answered,
+        to: None,
+        at: at.clone(),
+    };
+    let patch = ItemPatch {
+        closed: Some(Some(closed)),
+        ..Default::default()
+    };
+    s.patch_item(id, patch).unwrap();
+    let c = close(&mut s, id, Outcome::HandedOff, Some("Ana")).unwrap();
+    assert_eq!(c.closed.unwrap().at, at);
+}

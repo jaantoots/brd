@@ -2273,8 +2273,10 @@ fn check_closed(c: Closed, item: &Item) -> Result<Closed> {
         outcome => Ok(Closed {
             outcome,
             to,
-            // Given when a close is put back.
-            at: c.at.or_else(|| Some(now())),
+            // Given when a close is put back; naming another outcome doesn't close it again.
+            at: (c.at)
+                .or_else(|| item.closed.as_ref()?.at.clone())
+                .or_else(|| Some(now())),
         }),
     }
 }
