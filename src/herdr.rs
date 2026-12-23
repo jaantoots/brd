@@ -215,7 +215,11 @@ pub fn launch(r: &Row, board: &Board, p: &Prompt) -> Result<(), String> {
     if !agents(&accounts()).contains(&p.agent) {
         return Err(format!("no agent '{}'", p.agent.words()));
     }
-    let mut env = vec![format!("BRD_PROMPT={}", preface(r, &p.text))];
+    let mut env = vec![
+        format!("BRD_PROMPT={}", preface(r, &p.text)),
+        // A worktree may have no `.brd` to say it.
+        format!("BRD_BOARD={}", board.slug),
+    ];
     if let Some(name) = &p.agent.account {
         let dir = accounts().join(name);
         env.push(format!("CLAUDE_SECURESTORAGE_CONFIG_DIR={}", dir.display()));
