@@ -128,13 +128,13 @@ pub fn app(state: AppState) -> Router {
 /// Refuse requests from other sites: a `Host` that isn't loopback (DNS rebinding), or an `Origin`
 /// that isn't this server. This API can write to Jira as you.
 async fn local_only(req: Request, next: axum::middleware::Next) -> Response {
-    match foreign(req.headers()) {
+    match foreign(req.uri().path(), req.headers()) {
         Some(why) => ApiError(StatusCode::FORBIDDEN, why).into_response(),
         None => next.run(req).await,
     }
 }
 
-fn foreign(headers: &header::HeaderMap) -> Option<String> {
+fn foreign(path: &str, headers: &header::HeaderMap) -> Option<String> {
     let get = |name| (headers.get(name)).map(|h| h.to_str().unwrap_or("?"));
     let host = get(header::HOST).unwrap_or("");
     let name = match host.strip_prefix('[') {
@@ -143,6 +143,11 @@ fn foreign(headers: &header::HeaderMap) -> Option<String> {
     };
     if !matches!(name, "localhost" | "127.0.0.1" | "::1") {
         return Some(format!("host '{host}' not allowed"));
+    }
+    // Browsers leave `Origin` off some requests, but say where every one comes from.
+    let from = headers.get("sec-fetch-site").and_then(|h| h.to_str().ok());
+    if path.starts_with("/api") && from.is_some_and(|f| !matches!(f, "same-origin" | "none")) {
+        return Some("request from another site not allowed".into());
     }
     get(header::ORIGIN)
         .filter(|o| *o != format!("http://{host}"))

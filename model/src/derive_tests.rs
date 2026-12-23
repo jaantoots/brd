@@ -472,6 +472,8 @@ fn a_write_shows_at_once_and_a_failed_one_asks() {
         ops: vec![Op {
             id: 1,
             item_id: 1,
+            target: Some("PA-1".into()),
+            tries: 1,
             actor: "web".into(),
             at: NOW.into(),
             write: Write::Status(Phase::Progress),
@@ -514,6 +516,7 @@ fn only_an_open_tracks_ruling_is_your_turn() {
 #[test]
 fn hash_ignores_what_jira_does_to_markup() {
     assert_eq!(hash("**a** b\n\nc"), hash("a  b c"));
+    assert_ne!(hash("retries: 1–3"), hash("retries: 13"));
     assert_ne!(hash("a b"), hash("a d"));
 }
 

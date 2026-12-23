@@ -360,7 +360,7 @@ fn docs_tickets_and_prs_join_into_items() {
 }
 
 #[test]
-fn joining_keeps_the_item_that_was_talked_on() {
+fn joining_keeps_what_was_said_on_both() {
     let mut s = store();
     sync(
         &mut s,
@@ -369,22 +369,105 @@ fn joining_keeps_the_item_that_was_talked_on() {
         vec![],
     );
     let idea = s.find(None, "a").unwrap()[0];
-    s.ask(
-        idea,
-        NewAsk {
-            question: "?".into(),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let ticket_item = s.find(None, "PA-1").unwrap()[0];
+    for id in [idea, ticket_item] {
+        s.ask(
+            id,
+            NewAsk {
+                question: "?".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
     sync(
         &mut s,
         vec![doc("a", Some("PA-1"))],
         vec![ticket("PA-1", Phase::Todo)],
         vec![],
     );
-    assert_eq!(s.find(None, "PA-1").unwrap(), [idea]);
+    assert_eq!(s.find(None, "PA-1").unwrap(), [ticket_item]);
+    assert_eq!(s.find(None, &format!("#{idea}")).unwrap(), [ticket_item]);
     assert_eq!(names(&s).len(), 1);
+    let asks = s.row(ticket_item).unwrap().asks;
+    assert_eq!(asks.len(), 2);
+    for a in asks {
+        s.answer(a.id, "yes").unwrap();
+    }
+    assert_ne!(s.row(ticket_item).unwrap().next[0].verb, Verb::Answer);
+}
+
+#[test]
+fn a_write_keeps_its_ticket_when_the_doc_changes_its() {
+    let mut s = store();
+    let tickets = || vec![ticket("PA-1", Phase::Todo), ticket("PA-2", Phase::Todo)];
+    sync(&mut s, vec![doc("a", Some("PA-1"))], tickets(), vec![]);
+    let id = s.find(None, "a").unwrap()[0];
+    s.enqueue(id, Write::Comment("hi".into())).unwrap();
+    sync(&mut s, vec![doc("a", Some("PA-2"))], tickets(), vec![]);
+    assert_eq!(
+        s.next_op().unwrap().unwrap().target.as_deref(),
+        Some("PA-1")
+    );
+    // A doc that no longer names a ticket lets go of it, and the ticket is an item again.
+    sync(&mut s, vec![doc("a", None)], tickets(), vec![]);
+    assert_eq!(names(&s).len(), 3);
+}
+
+#[test]
+fn one_write_at_a_time_per_ticket_across_boards() {
+    let mut s = store();
+    sync(&mut s, vec![], vec![ticket("PA-1", Phase::Todo)], vec![]);
+    s.create_board(NewBoard {
+        slug: "again".into(),
+        name: None,
+    })
+    .unwrap();
+    let b = s.set_sources("again", sources()).unwrap();
+    s.apply(
+        &b,
+        Fetched {
+            tickets: Some(vec![ticket("PA-1", Phase::Todo)]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ids = s.find(None, "PA-1").unwrap();
+    assert_eq!(ids.len(), 2);
+    for id in ids {
+        s.enqueue(id, Write::Comment(format!("from {id}"))).unwrap();
+    }
+    assert!(s.next_op().unwrap().is_some());
+    assert!(s.next_op().unwrap().is_none());
+}
+
+#[test]
+fn a_pr_given_a_ticket_and_a_deleted_ticket_leave_no_rows_behind() {
+    let mut s = store();
+    sync(
+        &mut s,
+        vec![],
+        vec![ticket("PA-1", Phase::Todo)],
+        vec![pr(1, "loose")],
+    );
+    assert_eq!(names(&s).len(), 2);
+    sync(
+        &mut s,
+        vec![],
+        vec![ticket("PA-1", Phase::Todo)],
+        vec![pr(1, "PA-1: loose")],
+    );
+    assert_eq!(names(&s), ["PA-1 PA-1 title"]);
+    let b = s.board("synced").unwrap();
+    s.apply(
+        &b,
+        Fetched {
+            missing: vec!["PA-1".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(s.view("synced", false).unwrap().rows.is_empty());
 }
 
 #[test]

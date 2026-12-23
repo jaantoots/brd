@@ -42,11 +42,13 @@ impl From<Failed> for String {
 
 impl Jira {
     pub fn new(site: &str) -> Result<Self> {
-        let (login, token) = creds::jira(site)?;
-        // Tests point this at a local stand-in; the token then goes only there.
-        let base = match std::env::var("BRD_JIRA_URL") {
-            Ok(u) if u.starts_with("http://127.0.0.1:") => u,
-            _ => format!("https://{site}"),
+        // Debug builds can be pointed at a local stand-in, which never sees the real token.
+        let fake = std::env::var("BRD_JIRA_URL")
+            .ok()
+            .filter(|u| cfg!(debug_assertions) && u.starts_with("http://127.0.0.1:"));
+        let (base, (login, token)) = match fake {
+            Some(u) => (u, ("dev".into(), "dev".into())),
+            None => (format!("https://{site}"), creds::jira(site)?),
         };
         Ok(Self {
             base,
@@ -216,6 +218,30 @@ impl Jira {
             .as_str()
             .map(String::from)
             .ok_or_else(|| Failed::Lost("Jira didn't name the new ticket".into()))
+    }
+
+    /// A ticket of yours with exactly this title, created since `op_at`: what a create whose answer
+    /// was lost may have made.
+    pub fn created_since(&self, project: &str, title: &str, op_at: &str) -> Result<Option<Ticket>> {
+        let jql = format!(
+            "project = {} AND reporter = currentUser() AND created >= -7d ORDER BY created DESC",
+            json!(project)
+        );
+        let body = json!({"jql": jql, "fields": ["summary", "created"], "maxResults": 100});
+        let v = self.call("POST", "/rest/api/3/search/jql", Some(&body))?;
+        // Jira's clock and ours may differ a little.
+        let since = chrono::DateTime::parse_from_rfc3339(op_at)
+            .map(|d| (d - chrono::Duration::minutes(1)).to_utc())
+            .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+            .unwrap_or_default();
+        let hit = (v["issues"].as_array().into_iter().flatten()).find(|i| {
+            i["fields"]["summary"] == title
+                && utc(i["fields"]["created"].as_str().unwrap_or_default()) >= since
+        });
+        match hit.and_then(|i| i["key"].as_str()) {
+            Some(k) => Ok(Some(self.read(k)?)),
+            None => Ok(None),
+        }
     }
 
     /// Assignable people matching `query`.

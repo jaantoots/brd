@@ -85,9 +85,12 @@ is `{turn, verb, target, count, since}`; the first is the row's headline.
 ## Writing to Jira
 
 A write is an **op**, kept in the database until Jira confirms it: `queued → sending → done | failed`.
-Ops on one ticket run in order. Before writing, the ticket is read; if the field no longer holds the
-value the op started from, nothing is written and the op fails saying so. If the answer is lost, the
-ticket is read again; nothing is resent without you. `z` undoes the last field change.
+Its ticket is fixed when it is asked for. Ops on one ticket run one at a time, across boards and processes.
+Before writing, the ticket is read; if the field no longer holds the value the op started from, nothing
+is written and the op fails saying so. If the answer is lost, the ticket is read again, and a new ticket is looked
+for by its title; nothing is resent without you. `z` undoes the last field change, unless someone has changed the
+field since. Jira offers no conditional update, so an edit in the moment between that read and the write can still
+be lost; its history keeps it. Undoing a description restores its words, not formatting that markdown can't hold.
 
 **Projection.** A ticket's wanted state follows from its doc and PRs: a track in `feature/` with a PR
 in review is In Review, otherwise In Progress; an epic with a started ticket is In Progress; priority is
@@ -104,7 +107,7 @@ A description is written to a wider audience than the doc, so pushing it is alwa
 Append-only as before: `txns` groups revisions, `item_revs` and `board_revs` are full snapshots,
 `link_revs` and `entries` (occurrences, asks, answers) only grow. Triggers refuse updates. Not versioned,
 because they are caches or leases: `remotes` (last normalised fetch), `claims`, `marks` (seen),
-`ops`, `pushes` (last projected description), `slack_channels`. Each change of a remote's
+`ops`, `pushes` (last projected description), `aliases` (items that turned out to be one), `slack_channels`. Each change of a remote's
 normalised state is appended to `remote_revs`, which is the item's activity feed.
 
 DB path: `--db` > `$BRD_DB` > `$XDG_DATA_HOME/brd/brd.db`. A migration first writes
@@ -116,13 +119,12 @@ its note where the note says one; `waiting` items wait. Notes leave the current 
 
 ## Credentials
 
-Jira: `$JIRA_API_TOKEN` with `$JIRA_LOGIN`, else the site's `~/.netrc` entry (a `keychain` step slots in
-front of it). GitHub: `$GH_TOKEN`, else `gh auth token`. Sentry: as sentry-cli. A token is sent only to
+Jira: the site's `~/.netrc` entry (`creds::jira` is where a keychain lookup goes). GitHub: `$GH_TOKEN`, else `gh auth token`. Sentry: as sentry-cli. A token is sent only to
 its own configured host over https, never follows a redirect, and is never logged or stored.
 
 ## HTTP API
 
-`127.0.0.1` only. Requests with a non-loopback `Host`, or an `Origin` that isn't this server, are refused.
+`127.0.0.1` only. Requests with a non-loopback `Host`, or from another site or local port, are refused.
 Sources are set only from the CLI, since an exec source is a command.
 
 | method | path | |

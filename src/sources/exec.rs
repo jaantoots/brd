@@ -1,13 +1,14 @@
 //! Signals from a configured command: anything that can print a JSON line can mark an item.
 
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::Result;
 use brd_model::*;
 
-const TIMEOUT: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
 
 pub fn run(src: &ExecSource, cwd: Option<&str>) -> Result<Vec<Signal>> {
     let mut cmd = Command::new("sh");
@@ -18,32 +19,28 @@ pub fn run(src: &ExecSource, cwd: Option<&str>) -> Result<Vec<Signal>> {
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
+    // Its own process group, so a timeout can end whatever it started too.
+    cmd.process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", src.name))?;
     let mut pipe = child.stdout.take().expect("piped");
-    // Read on the side, so a command that prints a lot can't block on a full pipe.
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut s = String::new();
-        pipe.read_to_string(&mut s).map(|_| s)
+        let _ = tx.send(pipe.read_to_string(&mut s).map(|_| s));
     });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(s) => break s,
-            None if started.elapsed() > TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("{}: took over {}s", src.name, TIMEOUT.as_secs()));
-            }
-            None => std::thread::sleep(Duration::from_millis(20)),
-        }
-    };
+    // Output ends when everything holding it has exited, not just the shell.
+    let out = rx.recv_timeout(TIMEOUT);
+    if out.is_err() {
+        let group = format!("-{}", child.id());
+        let _ = Command::new("kill").args(["-9", "--", &group]).status();
+    }
+    let status = child.wait().map_err(|e| format!("{}: {e}", src.name))?;
+    let out = out
+        .map_err(|_| format!("{}: took over {}s", src.name, TIMEOUT.as_secs()))?
+        .map_err(|e| format!("{}: {e}", src.name))?;
     if !status.success() {
         return Err(format!("{}: {status}", src.name));
     }
-    let out = reader
-        .join()
-        .map_err(|_| format!("{}: output unreadable", src.name))?
-        .map_err(|e| format!("{}: {e}", src.name))?;
     parse(&src.name, &out)
 }
 
@@ -87,5 +84,8 @@ mod tests {
         );
         assert!(run(&src("exit 3"), None).unwrap_err().contains("3"));
         assert!(run(&src("echo nope"), None).is_err());
+        // A child left behind holding the output doesn't hold us.
+        let slow = run(&src("sleep 30 & exit 0"), None).unwrap_err();
+        assert!(slow.contains("took over"), "{slow}");
     }
 }

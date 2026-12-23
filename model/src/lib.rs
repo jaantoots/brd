@@ -362,6 +362,10 @@ pub enum OpState {
 pub struct Op {
     pub id: i64,
     pub item_id: i64,
+    /// The ticket it writes to; none for a create.
+    pub target: Option<String>,
+    /// Attempts begun.
+    pub tries: i64,
     pub actor: String,
     pub at: String,
     pub write: Write,

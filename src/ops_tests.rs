@@ -24,8 +24,6 @@ static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
             "BRD_JIRA_URL",
             format!("http://{}", l.local_addr().unwrap()),
         );
-        std::env::set_var("JIRA_LOGIN", "u");
-        std::env::set_var("JIRA_API_TOKEN", "t");
     }
     std::thread::spawn(move || {
         for s in l.incoming() {
@@ -69,11 +67,33 @@ fn answer(method: &str, path: &str, body: &Value) -> (u16, Value) {
     if method != "GET" {
         f.writes.push(format!("{method} {path}"));
     }
+    let now = || {
+        chrono::Utc::now()
+            .format("%Y-%m-%dT%H:%M:%S%.3f+0000")
+            .to_string()
+    };
     if path == "/issue" {
-        let mut t = raw("NEW-1", "To Do", "new");
-        t["fields"]["summary"] = body["fields"]["summary"].clone();
-        f.tickets.insert("NEW-1".into(), t);
-        return (201, json!({"key": "NEW-1"}));
+        let n = f.tickets.keys().filter(|k| k.starts_with("NEW-")).count() + 1;
+        let key = format!("NEW-{n}");
+        let mut t = raw(&key, "To Do", "new");
+        let title = body["fields"]["summary"].clone();
+        let lost = title.as_str().unwrap().starts_with("lost");
+        t["fields"]["summary"] = title;
+        t["fields"]["created"] = json!(now());
+        f.tickets.insert(key.clone(), t);
+        return if lost {
+            (502, Value::Null)
+        } else {
+            (201, json!({ "key": key }))
+        };
+    }
+    if path == "/search/jql" {
+        let made: Vec<&Value> = f
+            .tickets
+            .values()
+            .filter(|t| t["fields"]["created"].is_string())
+            .collect();
+        return (200, json!({ "issues": made }));
     }
     let mut segs = path.trim_start_matches("/issue/").split('/');
     let key = segs.next().unwrap().to_string();
@@ -98,11 +118,15 @@ fn answer(method: &str, path: &str, body: &Value) -> (u16, Value) {
                     json!({"name": "In Progress", "statusCategory": {"key": "indeterminate"}});
             }
             Some("comment") => {
-                let at = chrono::Utc::now()
-                    .format("%Y-%m-%dT%H:%M:%S%.3f+0000")
-                    .to_string();
-                t["fields"]["comment"] = json!({"comments": [
-                    {"id": "1", "author": {"displayName": "Me"}, "created": at, "body": body["body"]}]});
+                let mut all = t["fields"]["comment"]["comments"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                all.push(
+                    json!({"id": all.len().to_string(), "author": {"displayName": "Me"},
+                    "created": now(), "body": body["body"]}),
+                );
+                t["fields"]["comment"] = json!({ "comments": all });
             }
             _ => {
                 for (k, v) in body["fields"].as_object().unwrap() {
@@ -212,6 +236,22 @@ fn a_lost_answer_is_checked_not_resent() {
     let (s, id) = setup("LOST-1");
     let op = send(&s, id, Write::Comment("**done** in `x`".into()));
     assert_eq!((op.state, writes("LOST-1")), (OpState::Done, 1));
+
+    // The same words again, never received: the first comment doesn't stand in for this one.
+    let lost = FAKE.lock().unwrap().tickets.remove("LOST-1").unwrap();
+    let mut t = lost.clone();
+    t["key"] = json!("DEAD-1");
+    FAKE.lock()
+        .unwrap()
+        .tickets
+        .insert("DEAD-1".into(), t.clone());
+    let before = Jira::new("j.example")
+        .unwrap()
+        .read("DEAD-1")
+        .map_err(String::from)
+        .unwrap();
+    assert!(!landed(&op, Some(&before), &before));
+    assert!(landed(&op, None, &before));
 }
 
 #[test]
@@ -245,12 +285,78 @@ fn a_new_ticket_joins_its_item_and_its_doc() {
     crate::server::new_ticket(&mut s, id, None).unwrap();
     let s = Mutex::new(s);
     run_queued(&s).unwrap();
+    let key = s.lock().unwrap().item(id).unwrap().ticket.unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text, format!("---\njira: {key}\n---\n\n# X\n\nWhy.\n"));
+}
+
+#[test]
+fn a_create_that_got_through_is_found_not_repeated() {
+    let (s, _) = setup("OK-2");
+    let id = {
+        let mut s = s.lock().unwrap();
+        s.create_board(NewBoard {
+            slug: "l".into(),
+            name: None,
+        })
+        .unwrap();
+        let src = json!({"jira": {"site": "j.example", "project": "NEW"}});
+        s.set_sources("l", serde_json::from_value(src).unwrap())
+            .unwrap();
+        let new = NewItem {
+            title: "lost one".into(),
+            ..Default::default()
+        };
+        let id = s.create_item("l", new).unwrap().id;
+        crate::server::new_ticket(&mut s, id, None).unwrap();
+        id
+    };
+    run_queued(&s).unwrap();
+    let made = || {
+        let f = FAKE.lock().unwrap();
+        f.tickets
+            .values()
+            .filter(|t| t["fields"]["summary"] == "lost one")
+            .count()
+    };
+    let mut s = s.into_inner().unwrap();
+    assert_eq!((s.item(id).unwrap().links.len(), made()), (1, 1));
+    assert!(crate::server::new_ticket(&mut s, id, None).is_err());
+}
+
+#[test]
+fn an_undo_leaves_later_changes_alone() {
+    let (s, id) = setup("UNDO-1");
+    let op = send(&s, id, Write::Priority(Priority::High));
+    let set = |p: &str| {
+        FAKE.lock().unwrap().tickets.get_mut("UNDO-1").unwrap()["fields"]["priority"] =
+            json!({"name": p});
+    };
+    set("Highest");
+    let back = s.lock().unwrap().undo_op(op.id).unwrap().unwrap();
+    run_queued(&s).unwrap();
     assert_eq!(
-        s.lock().unwrap().item(id).unwrap().ticket.as_deref(),
-        Some("NEW-1")
+        s.lock().unwrap().op(back.id).unwrap().state,
+        OpState::Failed
     );
-    assert_eq!(
-        std::fs::read_to_string(&file).unwrap(),
-        "---\njira: NEW-1\n---\n\n# X\n\nWhy.\n"
-    );
+    s.lock().unwrap().drop_op(back.id).unwrap();
+
+    // Someone else had already made this change, so there is nothing of ours to undo.
+    set("Lowest");
+    let op = send(&s, id, Write::Priority(Priority::Lowest));
+    assert_eq!((op.state, op.from), (OpState::Done, None));
+    assert!(s.lock().unwrap().undo_op(op.id).is_err());
+}
+
+#[test]
+fn an_attempt_that_was_given_up_on_changes_nothing() {
+    let (s, id) = setup("SLOW-1");
+    let mut s = s.into_inner().unwrap();
+    s.enqueue(id, Write::Priority(Priority::High)).unwrap();
+    let first = s.next_op().unwrap().unwrap();
+    s.finish_op(&first, Err("lost".into())).unwrap();
+    s.retry_op(first.id).unwrap();
+    let second = s.next_op().unwrap().unwrap();
+    s.finish_op(&first, Err("late".into())).unwrap();
+    assert_eq!(s.op(second.id).unwrap().state, OpState::Sending);
 }

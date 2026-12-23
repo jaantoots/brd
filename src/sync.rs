@@ -49,8 +49,11 @@ pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
                     .cloned()
                     .collect();
                 more.sort();
-                let more = api.by_key(&more)?;
-                Ok((me, own, more))
+                let found = api.by_key(&more)?;
+                let missing: Vec<String> = (more.into_iter())
+                    .filter(|k| !found.iter().any(|t| t.key == *k))
+                    .collect();
+                Ok((me, own, found, missing))
             })
         });
         let github = (src.github.is_some() || !prs.is_empty()).then(|| {
@@ -73,8 +76,9 @@ pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
         let mut me = Me::default();
         if let Some(h) = jira {
             match h.join().unwrap_or_else(crashed) {
-                Ok((who, own, more)) => {
+                Ok((who, own, more, missing)) => {
                     me.jira = Some(who);
+                    f.missing = missing;
                     f.tickets = own;
                     f.referred.extend(more.into_iter().map(Remote::Ticket));
                     said("jira", None);
@@ -121,7 +125,8 @@ pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
         }
         f.me = me;
     });
-    match read {
+    // The lookups took a while: store the docs as they are now, not as they were.
+    match read.map(|(root, _)| (root.clone(), docs::read(&root))) {
         Some((root, Ok(docs))) => {
             f.docs = Some((root, docs));
             f.states.push(("docs".into(), None));

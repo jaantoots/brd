@@ -403,7 +403,11 @@ impl<'a> World<'a> {
             }
         }
 
-        let gone = self.synced && ticket.is_none() && doc.is_none() && item.doc.is_some();
+        // What it stood for is no longer there.
+        let gone = self.synced
+            && ticket.is_none()
+            && doc.is_none()
+            && (item.doc.is_some() || item.ticket.is_some());
         let pr_over = item.pr.is_some()
             && ticket.is_none()
             && !prs.is_empty()
@@ -452,7 +456,8 @@ impl<'a> World<'a> {
             let who = ticket
                 .and_then(|t| t.assignee.as_ref())
                 .map(|p| p.name.clone());
-            out.extend(moves.into_iter().filter(|n| n.verb == Verb::ReviewPr));
+            // Your own PRs on their ticket are still yours.
+            out.extend(moves.into_iter().filter(|n| n.turn != Turn::Others));
             out.push(one(Turn::Others, Verb::Theirs, who));
             return out;
         }
@@ -484,16 +489,17 @@ impl<'a> World<'a> {
                 ..one(Turn::Agents, Verb::Working, Some(c.actor.clone()))
             });
         }
-        if any || working.is_some() || item.waiting.is_some() {
-            return out;
-        }
         let merged = prs.iter().any(|p| p.state == PrState::Merged);
         let epic = ticket.is_some_and(|t| t.issue_type == "epic");
         let started = ticket.is_some_and(|t| matches!(t.phase, Phase::Progress | Phase::Review));
         let stage = doc.map(|d| d.stage);
+        let landed = !epic && !any && merged && (started || stage == Some(Stage::Feature));
+        if !landed && (any || working.is_some() || item.waiting.is_some()) {
+            return out;
+        }
         out.push(if epic {
             one(Turn::Queue, Verb::Queued, None)
-        } else if merged && (started || stage == Some(Stage::Feature)) {
+        } else if landed {
             one(hands, Verb::CloseOut, prs.first().map(|p| p.id().short()))
         } else if stage == Some(Stage::Feature) || started {
             one(hands, Verb::Start, None)
@@ -607,12 +613,16 @@ pub fn project(d: &Doc) -> String {
     s.trim().to_string()
 }
 
-/// FNV-1a over the words: whitespace and markup differences that a round trip through Jira
-/// introduces don't count as a change.
+/// FNV-1a over the text without spacing and emphasis, which a round trip through Jira may move.
 pub fn hash(text: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in text.bytes().filter(u8::is_ascii_alphanumeric) {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    let kept =
+        (text.chars()).filter(|c| !c.is_whitespace() && !matches!(c, '*' | '_' | '`' | '~' | '\\'));
+    let mut buf = [0; 4];
+    for c in kept {
+        for b in c.encode_utf8(&mut buf).bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
     }
     format!("{h:016x}")
 }

@@ -7,19 +7,15 @@ fn env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// `(login, token)` for a Jira site: `$JIRA_LOGIN` with `$JIRA_API_TOKEN`, else `~/.netrc`.
+/// `(login, token)` for a Jira site, from `$NETRC` or `~/.netrc`: only that file says which site a
+/// token is for.
 pub fn jira(site: &str) -> Result<(String, String), String> {
-    if let (Some(login), Some(token)) = (env("JIRA_LOGIN"), env("JIRA_API_TOKEN")) {
-        return Ok((login, token));
-    }
     let path = env("NETRC")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".netrc")));
     path.and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|text| netrc(&text, site))
-        .ok_or_else(|| {
-            format!("no Jira token: add {site} to ~/.netrc, or set JIRA_LOGIN and JIRA_API_TOKEN")
-        })
+        .ok_or_else(|| format!("no Jira token: add {site} to ~/.netrc"))
 }
 
 fn netrc(text: &str, host: &str) -> Option<(String, String)> {

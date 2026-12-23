@@ -20,15 +20,25 @@ pub fn read(root: &str) -> Result<Vec<Doc>> {
     let web = blob_url(dir);
     let mut out = vec![];
     for (name, stage) in STAGES {
-        let Ok(entries) = std::fs::read_dir(dir.join(name)) else {
-            continue;
+        let entries = match std::fs::read_dir(dir.join(name)) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // Not the same as empty: that would close its items.
+            Err(e) => return Err(format!("{name}/: {e}")),
         };
         for e in entries.flatten() {
             let file = e.file_name().to_string_lossy().into_owned();
             let Some(stem) = file.strip_suffix(".md").filter(|s| *s != "README") else {
                 continue;
             };
-            let text = std::fs::read_to_string(e.path()).map_err(|e| format!("{file}: {e}"))?;
+            let text = match std::fs::read_to_string(e.path()) {
+                Ok(t) => t,
+                // Moved between listing and reading: the next pass finds it.
+                Err(x) if x.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(format!("{file} moved while it was read"));
+                }
+                Err(x) => return Err(format!("{file}: {x}")),
+            };
             out.push(parse(
                 root,
                 &format!("{name}/{file}"),
@@ -239,6 +249,10 @@ fn absolute(text: &str, base: Option<&str>) -> String {
 /// the file changes.
 pub fn set_front(root: &str, path: &str, key: &str, value: &str) -> Result<()> {
     let file = Path::new(root).join(path);
+    // One edit at a time across processes. The directory is locked, as the file is replaced.
+    let dir = std::fs::File::open(file.parent().unwrap_or(Path::new(root)))
+        .and_then(|d| d.lock().map(|()| d))
+        .map_err(|e| format!("{path}: {e}"))?;
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{path}: {e}"))?;
     let new = with_front(&text, key, value);
     if new == text {
@@ -246,6 +260,7 @@ pub fn set_front(root: &str, path: &str, key: &str, value: &str) -> Result<()> {
     }
     let tmp = file.with_extension(format!("md.brd-{}", std::process::id()));
     let done = std::fs::write(&tmp, new).and_then(|()| std::fs::rename(&tmp, &file));
+    drop(dir);
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

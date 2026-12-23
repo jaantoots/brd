@@ -179,4 +179,23 @@ async fn unknown_and_foreign_requests_are_refused() {
             .unwrap();
         assert_eq!(res.status(), want, "{host} {origin:?}");
     }
+    for (from, uri, want) in [
+        ("cross-site", "/api/boards", StatusCode::FORBIDDEN),
+        ("same-site", "/api/boards", StatusCode::FORBIDDEN),
+        ("same-origin", "/api/boards", StatusCode::OK),
+        // Following a link to the page is fine.
+        ("cross-site", "/b/ops", StatusCode::OK),
+    ] {
+        let req = Request::builder()
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:7777")
+            .header("sec-fetch-site", from)
+            .body(HttpBody::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            want,
+            "{from} {uri}"
+        );
+    }
 }
