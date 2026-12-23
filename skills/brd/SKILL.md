@@ -10,9 +10,8 @@ report progress in it. Start with `brd ls` or `brd show <ref>`; `brd --help` has
 `.brd` file; elsewhere pass `-b <board>` (`brd board ls`). Not all work is in brd: if nothing matches, carry on without it.
 
 - `brd claim <ref>` while you work on an item, `brd release <ref>` when you stop. Leave an item that another session has claimed.
-- `brd ask` is for what only the user can settle, not design or implementation choices. Carry on with your default if it is
+- `brd ask` is for what only the user can settle, not implementation choices. Carry on with your default if it is
   easy to undo; otherwise `brd wait`.
 - `set`, `comment`, `ticket` and `push` change the team's Jira: use them only where you would be allowed to edit Jira directly.
   Always give `push` a ref; without one it writes every disagreement on the board.
 - `brd ready` only when the user says that a PR is ready for approval.
-- On-call items follow the on-call repo's `AGENTS.md`.
