@@ -1,6 +1,8 @@
 .PHONY: web build install dev dev-web test check
 
-# rust-toolchain.toml needs rustup's cargo; Homebrew keeps it off PATH.
+# rust-toolchain.toml needs rustup's cargo; Homebrew keeps it off PATH. macOS make ignores
+# this PATH when it runs simple commands without a shell, which a non-default SHELL prevents.
+SHELL := /bin/bash
 export PATH := $(shell brew --prefix rustup 2>/dev/null)/bin:$(PATH)
 
 web:
