@@ -1,5 +1,5 @@
-//! Shapes shared by the store, server, CLI and web UI, and the rules that say whose turn an item
-//! is (see DESIGN.md).
+//! Shapes shared by the store, server, CLI and web UI, and the rules that say where an item
+//! stands (see DESIGN.md).
 
 pub mod derive;
 mod link;
