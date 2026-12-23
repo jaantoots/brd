@@ -435,6 +435,8 @@ pub enum Is {
     Waiting,
     /// The ticket disagrees with its doc or PRs.
     Differs,
+    /// Its ticket is closed, and a PR is still open.
+    TicketClosed,
     /// Closed, and its track doc is still there.
     DocLeft,
     /// Every PR is merged and the item is open.
@@ -669,6 +671,7 @@ impl Is {
             Self::Due => "wait is over",
             Self::Waiting => "waiting on",
             Self::Differs => "differs from Jira",
+            Self::TicketClosed => "ticket already",
             Self::DocLeft => "doc still there",
             Self::Merged => "all PRs merged",
             Self::CiFailing => "CI failing",

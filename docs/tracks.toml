@@ -19,7 +19,8 @@ ticket-from = ["title", "branch", "stack"]
 # approval. That is the author's decision; an agent makes it only when told to.
 #   "label"         it has the label. Leaving draft starts the automatic review and says no more
 #   "out-of-draft"  leaving draft says it, as that also asks other teams for their review
-#   "none"          it needs no approval, so it never holds up the rest of its track
+#   "none"          it needs no approval, so it never holds up the rest of its track. Its author merges it
+#                   themselves, once they have read it
 [approval]
 label = "ready-for-approval"
 

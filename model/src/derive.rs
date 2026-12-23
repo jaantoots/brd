@@ -304,7 +304,7 @@ impl<'a> World<'a> {
         let facts = if gone {
             vec![]
         } else {
-            self.facts(item, over, doc, &prs, &sentry, &local, &drift)
+            self.facts(item, over, ticket, doc, &prs, &sentry, &local, &drift)
         };
 
         let news = self.news_of(item, &prs, &local);
@@ -400,14 +400,15 @@ impl<'a> World<'a> {
             && (item.doc.is_some() || (item.ticket.is_some() && self.jira_read))
     }
 
-    /// Whether it has ended: at its source, or here when it is local.
+    /// Whether it has ended: at its source, or here when it is local. Jira closes a ticket when any of
+    /// its PRs merges, so it takes the others too.
     fn over(&self, item: &Item, ticket: Option<&Ticket>, prs: &[&Pr]) -> bool {
         let pr_over = item.pr.is_some()
             && ticket.is_none()
             && !prs.is_empty()
             && prs.iter().all(|p| !p.state.live());
         match ticket {
-            Some(t) if self.synced => t.phase.closed(),
+            Some(t) if self.synced => t.phase.closed() && !prs.iter().any(|p| p.state.live()),
             _ => item.closed.is_some() || pr_over,
         }
     }
@@ -417,6 +418,7 @@ impl<'a> World<'a> {
         &self,
         item: &Item,
         over: bool,
+        ticket: Option<&Ticket>,
         doc: Option<&Doc>,
         prs: &[&Pr],
         sentry: &[&Sentry],
@@ -471,6 +473,9 @@ impl<'a> World<'a> {
             }
         }
         if !over {
+            if let Some(t) = ticket.filter(|t| self.synced && t.phase.closed()) {
+                say(Is::TicketClosed, Some(t.phase.name().into()), None, 1);
+            }
             if let Some(w) = &item.waiting {
                 let due = w.until.as_deref().is_some_and(|d| d <= &self.now[..10]);
                 let who = w.on.clone().or_else(|| w.until.clone());

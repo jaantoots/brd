@@ -81,6 +81,7 @@ pub fn key(r: &Row, is: Is) -> Option<Act> {
         Is::Recurred => Act::GoSentry,
         Is::Ruling | Is::DocLeft => Act::GoDoc,
         Is::Due | Is::Waiting => Act::Hold,
+        Is::TicketClosed => Act::Status,
         Is::Differs if r.key.is_none() => Act::Ticket,
         Is::Differs if r.drift.iter().any(|d| d.fix.is_some()) => Act::Diff,
         _ => return None,
@@ -117,6 +118,7 @@ pub fn words(r: &Row, f: &Fact) -> String {
                 .collect();
             all.join(", ")
         }
+        Is::TicketClosed => format!("its ticket is already {on}, with PRs open"),
         Is::DocLeft => "its doc is still there".into(),
         Is::Merged => "all its PRs are merged".into(),
         is => format!("{on}{more} {}", is.words()),

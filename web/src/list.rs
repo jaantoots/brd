@@ -235,7 +235,7 @@ pub fn change(field: &str, from: &str, to: &str) -> impl IntoView + use<> {
 pub fn weight(is: Is) -> &'static str {
     match is {
         Is::Refused | Is::Recurred => "bad",
-        Is::Question | Is::Due | Is::Differs | Is::Moved => "warn",
+        Is::Question | Is::Due | Is::Differs | Is::Moved | Is::TicketClosed => "warn",
         _ => "",
     }
 }
@@ -279,6 +279,7 @@ fn notes(r: &Row) -> impl IntoView + use<> {
                 .collect::<Vec<_>>()
                 .into_any(),
             Is::Waiting | Is::Due => text(on),
+            Is::TicketClosed => text(format!("already {on}")),
             _ => ().into_any(),
         };
         view! {

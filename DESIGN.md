@@ -65,11 +65,11 @@ status, the last changed first.
 | status | when |
 |---|---|
 | ready for approval | every open PR that needs an approval is ready for it or has it, and there is one |
-| in progress | the ticket is in progress or in review, which Jira moves between by itself |
+| in progress | the ticket is in progress or in review, which Jira moves between by itself, or closed with a PR still open |
 | to do | the ticket's own status |
 | open | no ticket: a local item, a PR without a key, a doc in a stage whose check says `ticket = "required"` |
 | idea | no ticket: any other doc; folded |
-| closed | the ticket, the local item or the PR has ended; folded |
+| closed | the ticket and all its PRs, the local item or the PR has ended; folded |
 
 A fact is `{is, target, count}`. All that hold are shown, none is ranked as the one that matters, and none moves an item
 to another group. `is:` filters by them.
@@ -82,6 +82,7 @@ to another group. `is:` filters by them.
 | `ruling` | a doc in a stage that needs a ticket leaves something to be ruled on |
 | `waiting`, `due` | it waits on someone; the date it waited until has come |
 | `differs` | something goes against a check, or a description brd pushed is behind its doc |
+| `ticket_closed` | the ticket is closed and a PR is still open: Jira closes it when any of its PRs merges |
 | `doc_left` | closed, and its track doc still exists |
 | `merged` | every PR is merged and the item is open |
 | `ci_failing`, `conflict`, `changes`, `threads`, `approved`, `ready`, `moved`, `review_asked`, `out`, `draft`, `stacked` | so for at least one open PR |

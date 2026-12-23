@@ -103,6 +103,7 @@ pub fn fact(is: Is) -> Icon {
         Is::Due => CHASE,
         Is::Waiting => WAIT,
         Is::Differs => SYNC,
+        Is::TicketClosed => DONE,
         Is::DocLeft => FOLD,
         Is::Merged => MERGE,
         Is::CiFailing => FIX_CI,

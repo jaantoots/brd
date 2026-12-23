@@ -743,3 +743,25 @@ fn a_label_on_its_way_shows_at_once() {
     assert_eq!(see(OpState::Queued), Status::Approval);
     assert_eq!(see(OpState::Failed), Status::Progress);
 }
+
+#[test]
+fn a_ticket_jira_closed_early_stays_open_with_its_prs() {
+    let see = |repo: &str, state| {
+        let mut merged = pr(1, "PA-1: x");
+        merged.state = PrState::Merged;
+        let mut p = pr(2, "PA-1: y");
+        (p.repo, p.state) = (repo.into(), state);
+        let t = Remote::Ticket(ticket("PA-1", Phase::Done));
+        let all = [t, Remote::Pr(merged), Remote::Pr(p)];
+        row(&with_ticket("PA-1"), Local::default(), true, &all)
+    };
+    // Also where it needs no approval: someone still has to merge it.
+    for repo in ["storefront", "internal-documentation"] {
+        let r = see(repo, PrState::Open);
+        assert_eq!(
+            (r.status, facts(&r)),
+            (Status::Progress, vec![Is::TicketClosed, Is::Out])
+        );
+    }
+    assert!(see("storefront", PrState::Merged).over());
+}
