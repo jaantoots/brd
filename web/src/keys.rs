@@ -162,7 +162,7 @@ pub const KEYS: &[Key] = keys! {
     ["v"] Epics "by epic" "group by epic or by status" always;
     ["f"] Ideas "ideas" "unfold ideas: docs without a ticket" always;
     ["F"] Closed "closed" "unfold what is closed" always;
-    ["/"] Filter "filter" "filter: words, status: is: who: repo:" always;
+    ["/"] Filter "filter" "filter: words, status: stage: is: who: repo:" always;
     [":"] Command "command" "run a command by name" always;
     ["?"] Keys "keys" "this map" always;
 };

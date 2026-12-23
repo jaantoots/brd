@@ -1,30 +1,47 @@
-//! Track docs: one markdown file per work item, in a directory per stage.
+//! Track docs: one markdown file per work item, in a directory per stage. `tracks.toml` beside them
+//! says which directories and frontmatter fields, and how tickets and PRs should fit.
 
 use std::path::Path;
 use std::process::Command;
 
 use super::Result;
+use brd_model::rules::{DocRules, Rules};
 use brd_model::*;
 
-const STAGES: [(&str, Stage); 3] = [
-    ("backlog", Stage::Backlog),
-    ("design", Stage::Design),
-    ("feature", Stage::Feature),
-];
+const RULES: &str = "tracks.toml";
 
-pub fn read(root: &str) -> Result<Vec<Doc>> {
+/// What a docs repo holds: how its parts fit together, and the docs.
+#[derive(Debug, Clone, Default)]
+pub struct Tracks {
+    /// `rules` as written.
+    pub text: String,
+    pub rules: Rules,
+    pub docs: Vec<Doc>,
+}
+
+pub fn rules(text: &str) -> Result<Rules> {
+    let parsed: Rules = toml::from_str(text).map_err(|e| format!("{RULES}: {e}"))?;
+    parsed.valid().map_err(|e| format!("{RULES}: {e}"))
+}
+
+pub fn read(root: &str) -> Result<Tracks> {
     let dir = Path::new(root);
-    if !STAGES.iter().any(|(s, _)| dir.join(s).is_dir()) {
-        return Err(format!("{root} has no backlog/, design/ or feature/"));
+    let text =
+        std::fs::read_to_string(dir.join(RULES)).map_err(|e| format!("{root}/{RULES}: {e}"))?;
+    let rules = rules(&text)?;
+    let stages = &rules.docs.stages;
+    if !stages.iter().any(|s| dir.join(s).is_dir()) {
+        return Err(format!("{root} has none of {}/", stages.join("/, ")));
     }
     let web = blob_url(dir);
     let mut out = vec![];
-    for (name, stage) in STAGES {
-        let entries = match std::fs::read_dir(dir.join(name)) {
+    // The furthest stage first: a doc in two at once counts there.
+    for stage in stages.iter().rev() {
+        let entries = match std::fs::read_dir(dir.join(stage)) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             // Not the same as empty: that would close its items.
-            Err(e) => return Err(format!("{name}/: {e}")),
+            Err(e) => return Err(format!("{stage}/: {e}")),
         };
         for e in entries.flatten() {
             let file = e.file_name().to_string_lossy().into_owned();
@@ -39,21 +56,19 @@ pub fn read(root: &str) -> Result<Vec<Doc>> {
                 }
                 Err(x) => return Err(format!("{file}: {x}")),
             };
-            out.push(parse(
-                root,
-                &format!("{name}/{file}"),
-                stem,
-                stage,
-                &text,
-                web.as_deref(),
-            ));
+            let path = format!("{stage}/{file}");
+            let web = web.as_deref();
+            out.push(parse(root, &path, stem, stage, &text, web, &rules.docs));
         }
     }
-    // One document per work item: in two stages at once, the further one counts.
-    out.sort_by(|a: &Doc, b| (&a.name, a.stage).cmp(&(&b.name, b.stage)));
+    out.sort_by(|a: &Doc, b| a.name.cmp(&b.name));
     out.dedup_by(|b, a| a.name == b.name);
     out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(out)
+    Ok(Tracks {
+        text,
+        rules,
+        docs: out,
+    })
 }
 
 /// `https://<host>/<owner>/<repo>/blob/<branch>/` for the checkout's origin.
@@ -83,7 +98,15 @@ fn blob_url(root: &Path) -> Option<String> {
     ))
 }
 
-fn parse(root: &str, path: &str, name: &str, stage: Stage, text: &str, web: Option<&str>) -> Doc {
+fn parse(
+    root: &str,
+    path: &str,
+    name: &str,
+    stage: &str,
+    text: &str,
+    web: Option<&str>,
+    fields: &DocRules,
+) -> Doc {
     let (front, body) = split_front(text);
     let field = |k: &str| {
         front.lines().find_map(|l| {
@@ -125,10 +148,10 @@ fn parse(root: &str, path: &str, name: &str, stage: Stage, text: &str, web: Opti
         root: root.into(),
         path: path.into(),
         name: name.into(),
-        stage,
+        stage: stage.into(),
         title,
-        ticket: field("jira").filter(|k| is_ticket_key(k)),
-        priority: field("priority").and_then(|p| Priority::parse(&p)),
+        ticket: field(&fields.ticket).filter(|k| is_ticket_key(k)),
+        priority: field(&fields.priority).and_then(|p| Priority::parse(&p)),
         lede: link(lede.join("\n\n")),
         rulings: parts
             .iter()
@@ -293,23 +316,26 @@ fn with_front(text: &str, key: &str, value: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::sync::LazyLock;
 
     use super::*;
+
+    pub const EXAMPLE: &str = include_str!("../../docs/tracks.toml");
 
     static DOC: LazyLock<Doc> = LazyLock::new(|| {
         parse(
             "/r",
             "feature/drafts.md",
             "drafts",
-            Stage::Feature,
+            "feature",
             "---\njira: PA-1068\npriority: high\n---\n\n# Drafts and small acts\n\n\
              > **Status:** built. In review as admin\n> [#2063](https://github.com/acme/admin/pull/2063), then \
              [#1177](https://github.com/acme/storefront/pull/1177).\n> **Next:** the **rest** of [the order](#how).\n>\n\
              > **Open product ruling:** whether the switch stays.\n\n\
              The [assistant](../docs/assistant.md) has two\nkinds of tool.\n\nSecond.\n\n## Why\n\nNot this.\n",
             Some("https://github.com/acme/spec/blob/main/"),
+            &rules(EXAMPLE).unwrap().docs,
         )
     });
 
@@ -345,9 +371,10 @@ mod tests {
             "/r",
             "b/x.md",
             "x",
-            Stage::Backlog,
+            "backlog",
             "# X\n\n**Status.** Built. No open owner decisions.\n\nWhy.",
             None,
+            &rules(EXAMPLE).unwrap().docs,
         );
         assert_eq!(
             (d.status.as_str(), d.lede.as_str()),
@@ -380,11 +407,12 @@ mod tests {
             ("backlog/x.md", "# Old"),
             ("feature/x.md", "# New"),
             ("backlog/README.md", "# Not one"),
+            ("tracks.toml", EXAMPLE),
         ] {
             std::fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
             std::fs::write(dir.path().join(path), text).unwrap();
         }
-        let docs = read(dir.path().to_str().unwrap()).unwrap();
+        let docs = read(dir.path().to_str().unwrap()).unwrap().docs;
         assert_eq!(
             docs.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(),
             ["New"]
@@ -401,5 +429,40 @@ mod tests {
         set_front(root, "x.md", "priority", "high", true).unwrap();
         let text = std::fs::read_to_string(dir.path().join("x.md")).unwrap();
         assert_eq!(text, "---\npriority: high\njira: PA-2\n---\n\n# X\n");
+    }
+
+    #[test]
+    fn a_directory_and_its_fields_are_what_the_rules_say() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        assert!(read(root).unwrap_err().contains("tracks.toml"));
+        let own = "[docs]\nstages = [\"ideas\", \"now\"]\nticket = \"key\"\npriority = \"rank\"\n";
+        std::fs::write(dir.path().join("tracks.toml"), own).unwrap();
+        std::fs::create_dir(dir.path().join("now")).unwrap();
+        let text = "---\nkey: PA-2\nrank: low\n---\n\n# X\n";
+        std::fs::write(dir.path().join("now/x.md"), text).unwrap();
+        let d = &read(root).unwrap().docs[0];
+        assert_eq!(
+            (d.stage.as_str(), d.ticket.as_deref(), d.priority),
+            ("now", Some("PA-2"), Some(Priority::Low))
+        );
+    }
+
+    #[test]
+    fn rules_that_make_no_sense_are_refused_with_the_reason() {
+        let refused = |from: &str, to: &str| {
+            assert!(EXAMPLE.contains(from), "{from}");
+            rules(&EXAMPLE.replacen(from, to, 1)).unwrap_err()
+        };
+        assert!(refused("on     = \"feature\"", "on = \"featur\"").contains("no stage"));
+        assert!(
+            refused("\"In Progress\", \"In Review\"]\nset", "\"Doing it\"]\nset")
+                .contains("Doing it")
+        );
+        assert!(refused("ticket = \"required\"", "").contains("one of"));
+        assert!(refused("set    = \"In Progress\"", "set = \"To Do\"").contains("doesn't allow"));
+        assert!(refused("\"checkout-redesign\"", "\"x\\\" OR 1\"").contains("one word"));
+        assert!(refused("\"backlog\"", "\"../backlog\"").contains("directory"));
+        assert!(refused("\"doc\"\npriority", "\"doc\"\nprio").contains("prio"));
     }
 }

@@ -296,7 +296,10 @@ async fn people(
     let query = q.get("q").cloned().unwrap_or_default();
     let store = st.store.clone();
     let found = blocking(move || {
-        let board = store.lock().expect("store lock").board(&slug)?;
+        let board = {
+            let s = store.lock().expect("store lock");
+            s.filled(s.board(&slug)?)?
+        };
         let Some(JiraSource {
             site,
             project: Some(project),
@@ -459,14 +462,9 @@ pub fn set_priority(s: &mut Store, id: i64, p: Priority) -> store::Result<(Optio
     let d = s.detail(id)?;
     let mut in_doc = false;
     if let Some(doc) = &d.doc {
-        docs::set_front(
-            &doc.root,
-            &doc.path,
-            "priority",
-            &p.name().to_lowercase(),
-            true,
-        )
-        .map_err(store::Error::BadRequest)?;
+        let field = s.rules(&s.board_of(&s.item(id)?)?)?.docs.priority;
+        docs::set_front(&doc.root, &doc.path, &field, &p.name().to_lowercase(), true)
+            .map_err(store::Error::BadRequest)?;
         s.learn_doc(Doc {
             priority: Some(p),
             ..doc.clone()

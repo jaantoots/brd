@@ -277,6 +277,8 @@ fn a_new_ticket_joins_its_item_and_its_doc() {
     std::fs::create_dir(dir.path().join("feature")).unwrap();
     let file = dir.path().join("feature/x.md");
     std::fs::write(&file, "# X\n\nWhy.\n").unwrap();
+    let rules = docs::tests::EXAMPLE;
+    std::fs::write(dir.path().join("tracks.toml"), rules).unwrap();
     let root = dir.path().to_str().unwrap();
     LazyLock::force(&FAKE);
     let mut s = Store::open_in_memory("web").unwrap();

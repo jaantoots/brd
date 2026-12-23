@@ -61,14 +61,15 @@ pub fn asked(o: &Op) -> String {
 }
 
 /// The key that shows more of a fact, or settles it.
-pub fn key(is: Is) -> Option<Act> {
+pub fn key(r: &Row, is: Is) -> Option<Act> {
     Some(match is {
         Is::Question => Act::Reply,
         Is::Refused => Act::Retry,
         Is::Recurred => Act::GoSentry,
         Is::Ruling | Is::DocLeft => Act::GoDoc,
         Is::Due | Is::Waiting => Act::Hold,
-        Is::Differs => Act::Diff,
+        Is::Differs if r.key.is_none() => Act::Ticket,
+        Is::Differs if r.drift.iter().any(|d| d.fix.is_some()) => Act::Diff,
         _ => return None,
     })
 }
@@ -94,13 +95,14 @@ pub fn words(r: &Row, f: &Fact) -> String {
             _ => format!("waiting on {on}"),
         },
         Is::Differs => {
-            let all: Vec<String> = (r.drift.iter().filter(|d| d.fix.is_some()))
-                .map(|d| match d.field.as_str() {
-                    "description" => "description is older than the doc".into(),
-                    f => format!("{f} is {}, not {}", d.have, d.want),
+            let all: Vec<String> = (r.drift.iter())
+                .map(|d| match (&d.rule, d.field.as_str()) {
+                    (Some(rule), f) => format!("“{rule}”, but its {f} is {}", d.have),
+                    (None, "description") => "its description is older than the doc".into(),
+                    (None, f) => format!("its {f} is {}, not {}", d.have, d.want),
                 })
                 .collect();
-            format!("in Jira {}", all.join(", "))
+            all.join(", ")
         }
         Is::DocLeft => "its doc is still there".into(),
         Is::Merged => "all its PRs are merged".into(),
@@ -218,11 +220,12 @@ pub mod tests {
             have: "Medium".into(),
             want: "High".into(),
             fix: Some(Write::Priority(Priority::High)),
+            rule: Some("The doc sets the priority".into()),
         }];
         r.facts = vec![fact(Is::Differs, "priority"), fact(Is::CiFailing, "a#2")];
         assert_eq!(
             summary(&r),
-            "in review · in Jira priority is Medium, not High · a#2 CI failing"
+            "in review · “The doc sets the priority”, but its priority is Medium · a#2 CI failing"
         );
     }
 

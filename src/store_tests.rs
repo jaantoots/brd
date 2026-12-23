@@ -71,7 +71,7 @@ fn doc(name: &str, key: Option<&str>) -> Doc {
         root: "/r".into(),
         path: format!("backlog/{name}.md"),
         name: name.into(),
-        stage: Stage::Backlog,
+        stage: "backlog".into(),
         title: format!("{name} doc"),
         ticket: key.map(Into::into),
         priority: None,
@@ -108,12 +108,18 @@ fn pr(number: u64, title: &str) -> Pr {
     }
 }
 
+fn tracks(docs: Vec<Doc>) -> Tracks {
+    let text = docs::tests::EXAMPLE.to_string();
+    let rules = docs::rules(&text).unwrap();
+    Tracks { text, rules, docs }
+}
+
 fn sync(s: &mut Store, docs: Vec<Doc>, tickets: Vec<Ticket>, prs: Vec<Pr>) {
     let b = s.board("synced").unwrap();
     s.apply(
         &b,
         Fetched {
-            docs: Some(("/r".into(), docs)),
+            docs: Some(("/r".into(), tracks(docs))),
             tickets: Some(tickets),
             referred: prs.into_iter().map(Remote::Pr).collect(),
             me: Me {

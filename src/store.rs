@@ -9,8 +9,10 @@ use rusqlite::{Connection, OptionalExtension, Row as SqlRow, TransactionBehavior
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::sources::docs::{self, Tracks};
 use crate::{adf, links};
 use brd_model::derive::{Local, Me, World, hash, project};
+use brd_model::rules::Rules;
 use brd_model::*;
 
 #[derive(Debug, thiserror::Error)]
@@ -79,7 +81,8 @@ pub fn is_you(actor: &str) -> bool {
 /// changes nothing.
 #[derive(Default)]
 pub struct Fetched {
-    pub docs: Option<(String, Vec<Doc>)>,
+    /// The docs under a root, with the rules beside them.
+    pub docs: Option<(String, Tracks)>,
     /// The tickets that are the board's items.
     pub tickets: Option<Vec<Ticket>>,
     /// Tickets, PRs and Sentry issues that items refer to.
@@ -288,8 +291,19 @@ impl Store {
         item_by_id(&self.conn, id)
     }
 
+    /// The item's board, with what it leaves to its docs repo filled in.
     pub fn board_of(&self, item: &Item) -> Result<Board> {
-        board_by_id(&self.conn, item.board_id)
+        self.filled(board_by_id(&self.conn, item.board_id)?)
+    }
+
+    pub fn filled(&self, mut board: Board) -> Result<Board> {
+        rules(&self.conn, &board)?.fill(&mut board.sources);
+        Ok(board)
+    }
+
+    /// The rules beside a board's docs, as last read.
+    pub fn rules(&self, board: &Board) -> Result<Rules> {
+        rules(&self.conn, board)
     }
 
     pub fn create_item(&mut self, board_slug: &str, new: NewItem) -> Result<Item> {
@@ -932,7 +946,12 @@ impl Store {
                     r => save_remote(c, r, true)?,
                 }
             }
-            if let Some((root, docs)) = &f.docs {
+            if let Some((root, Tracks { text, docs, .. })) = &f.docs {
+                c.execute(
+                    "INSERT INTO rules (root, text) VALUES (?1, ?2)
+                     ON CONFLICT (root) DO UPDATE SET text = excluded.text",
+                    [root, text],
+                )?;
                 let prefix = doc_key(root, "");
                 let keep: HashSet<String> = docs.iter().map(|d| doc_key(root, &d.name)).collect();
                 for key in remotes(c)?.into_keys() {
@@ -973,7 +992,7 @@ impl Store {
     // ---- the derived view ----
 
     pub fn view(&self, slug: &str, all: bool) -> Result<BoardView> {
-        let board = find_board(&self.conn, slug)?;
+        let board = self.filled(find_board(&self.conn, slug)?)?;
         let mut rows = self.rows(&board)?;
         if !all {
             rows.retain(|r| !r.over());
@@ -1051,6 +1070,7 @@ impl Store {
             _ => true,
         });
         let mut world = World::new(&me, synced, ours, &now);
+        world.rules = rules(c, board)?;
         world.news = news(c)?;
         world.jira_read = c.query_row(
             "SELECT EXISTS (SELECT 1 FROM source_state
@@ -1212,6 +1232,22 @@ pub enum OpDone {
 }
 
 /// Bring a synced board's items in line with its docs, tickets and PRs.
+/// None are read yet, or the board has no docs: no checks.
+fn rules(c: &Connection, board: &Board) -> Result<Rules> {
+    let Some(d) = &board.sources.docs else {
+        return Ok(Rules::default());
+    };
+    let text: Option<String> = c
+        .query_row("SELECT text FROM rules WHERE root = ?1", [&d.root], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    // They were valid when they were stored.
+    text.map_or(Ok(Rules::default()), |t| {
+        docs::rules(&t).map_err(Error::BadRequest)
+    })
+}
+
 fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
     let mut items = board_items(&tx.tx, board.id)?;
     // An item from before the board had sources stands for the one ticket it links.
@@ -1229,7 +1265,7 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
     }
     let find = |items: &[Item], f: &dyn Fn(&Item) -> bool| items.iter().position(f);
 
-    let docs = f.docs.iter().flat_map(|(_, docs)| docs);
+    let docs = f.docs.iter().flat_map(|(_, t)| &t.docs);
     // Two docs naming one ticket: the one that has it keeps it, and the other shows the clash.
     let mut owner: HashMap<&str, &str> = HashMap::new();
     for d in docs.clone() {
@@ -1243,7 +1279,7 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
         }
     }
     // Docs that are gone let go of their tickets.
-    if let Some((_, docs)) = &f.docs {
+    if let Some((_, Tracks { docs, .. })) = &f.docs {
         for i in &mut items {
             let gone = |n: &String| !docs.iter().any(|d| d.name == *n);
             if i.ticket.is_some() && i.doc.as_ref().is_some_and(gone) {
@@ -1301,7 +1337,8 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
     let all = remotes(&tx.tx)?;
     let me = me(&tx.tx)?;
     let now = now();
-    let world = World::new(&me, true, all.values(), &now);
+    let mut world = World::new(&me, true, all.values(), &now);
+    world.rules = rules(&tx.tx, board)?;
     let claimed: HashSet<String> = (items.iter())
         .flat_map(|i| i.links.iter().filter_map(derive::link_pr))
         .chain(world.docs.values().flat_map(|d| d.prs.iter().cloned()))
@@ -1316,7 +1353,7 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
             let key = world.ticket_of(p);
             let doc = (world.docs.values()).find(|d| d.prs.contains(&p.id()));
             items.iter().find(|i| {
-                (key.is_some() && i.ticket.as_deref() == key)
+                (key.is_some() && i.ticket == key)
                     || doc.is_some_and(|d| i.doc.as_ref() == Some(&d.name))
             })
         });
@@ -1339,7 +1376,7 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
                 && p.updated_at > recent
                 // Yours, or someone else's that waits on your review.
                 && me.github.as_ref().is_some_and(|m| *m == p.author || p.requested.contains(m))
-                && root.ticket().is_none()
+                && world.ticket_of(p).is_none()
                 && !claimed.contains(&key)
                 && !claimed.contains(&p.id().key())
                 && find(&items, &|i| i.pr.as_deref() == Some(&key)).is_none()

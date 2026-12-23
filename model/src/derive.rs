@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::rules::{Check, Rules, TicketFrom};
 use crate::*;
 
 /// Who "you" are at each source.
@@ -29,6 +30,8 @@ pub struct Local {
 pub struct World<'a> {
     pub me: &'a Me,
     pub synced: bool,
+    /// How docs, tickets and PRs should fit together.
+    pub rules: Rules,
     pub docs: HashMap<&'a str, &'a Doc>,
     pub tickets: HashMap<&'a str, &'a Ticket>,
     pub prs: Vec<&'a Pr>,
@@ -54,6 +57,7 @@ impl<'a> World<'a> {
         let mut w = Self {
             me,
             synced,
+            rules: Rules::default(),
             docs: HashMap::new(),
             tickets: HashMap::new(),
             prs: vec![],
@@ -97,20 +101,38 @@ impl<'a> World<'a> {
         .filter(|p| p.number != pr.number)
     }
 
-    /// The ticket a PR belongs to: its own, else that of the PR it is stacked on.
-    pub fn ticket_of(&self, pr: &'a Pr) -> Option<&'a str> {
-        self.root(pr).ticket()
+    /// The ticket a PR belongs to, from the first place in the rules that gives one.
+    pub fn ticket_of(&self, pr: &'a Pr) -> Option<String> {
+        let mut at = pr;
+        let mut been = HashSet::from([pr.number]);
+        loop {
+            let named = (self.rules.pull_requests.ticket_from.iter()).find_map(|f| match f {
+                // A title can also start with the key of a project that isn't this one.
+                TicketFrom::Title => {
+                    let key = at.ticket().map(String::from);
+                    key.or_else(|| self.rules.key_in(&at.title))
+                }
+                TicketFrom::Branch => self.rules.key_in(&at.head),
+                TicketFrom::Stack => None,
+            });
+            let stack = self
+                .rules
+                .pull_requests
+                .ticket_from
+                .contains(&TicketFrom::Stack);
+            match self.below(at).filter(|_| named.is_none() && stack) {
+                Some(p) if been.insert(p.number) => at = p,
+                _ => return named,
+            }
+        }
     }
 
-    /// The nearest PR down the stack that names a ticket, else the bottom one.
+    /// The bottom of the stack a PR is in.
     pub fn root(&self, pr: &'a Pr) -> &'a Pr {
         let mut at = pr;
         let mut been = HashSet::from([pr.number]);
-        while at.ticket().is_none() {
-            match self.below(at) {
-                Some(p) if been.insert(p.number) => at = p,
-                _ => break,
-            }
+        while let Some(p) = self.below(at).filter(|p| been.insert(p.number)) {
+            at = p;
         }
         at
     }
@@ -129,8 +151,8 @@ impl<'a> World<'a> {
             .copied()
             .filter(|p| {
                 let root = self.root(p);
-                match (&item.ticket, root.ticket()) {
-                    (Some(k), Some(t)) if k == t => true,
+                match (&item.ticket, self.ticket_of(p)) {
+                    (Some(k), Some(t)) if *k == t => true,
                     _ => {
                         named.contains(&p.id().key())
                             || item.pr.as_ref().is_some_and(|k| *k == root.id().key())
@@ -228,7 +250,7 @@ impl<'a> World<'a> {
             .filter(|l| l.kind == "sentry")
             .filter_map(|l| self.sentry.get(str_field(&l.reference, "id")).copied())
             .collect();
-        let drift = self.drift(ticket, doc, &prs, &local, children_started);
+        let drift = self.drift(ticket, doc, &local, children_started);
         let mine = match (ticket.and_then(|t| t.assignee.as_ref()), &self.me.jira) {
             (Some(a), Some(me)) => a.id == me.id,
             (Some(_), None) => false,
@@ -236,12 +258,13 @@ impl<'a> World<'a> {
         };
         let gone = self.gone(item, ticket, doc);
         let over = gone || self.over(item, ticket, &prs);
-        let status = match (ticket.map(|t| t.phase), doc.map(|d| d.stage)) {
+        let optional = |d: &Doc| self.rules.needs_ticket(&d.stage).is_none();
+        let status = match (ticket.map(|t| t.phase), doc) {
             _ if over => Status::Closed,
             (Some(Phase::Todo), _) => Status::Todo,
             (Some(Phase::Review), _) => Status::Review,
             (Some(_), _) => Status::Progress,
-            (None, Some(Stage::Backlog | Stage::Design)) => Status::Idea,
+            (None, Some(d)) if optional(d) => Status::Idea,
             _ => Status::Open,
         };
         let facts = if gone {
@@ -291,7 +314,7 @@ impl<'a> World<'a> {
                 _ => "local".into(),
             },
             status,
-            stage: doc.map(|d| d.stage),
+            stage: doc.map(|d| d.stage.clone()),
             phase: ticket.map(|t| t.phase),
             priority: doc
                 .and_then(|d| d.priority)
@@ -404,7 +427,7 @@ impl<'a> World<'a> {
             let (name, url) = about();
             if over {
                 say(Is::DocLeft, name, url, 1);
-            } else if d.stage == Stage::Feature {
+            } else if self.rules.needs_ticket(&d.stage).is_some() {
                 // Before that an open question is part of the idea.
                 say(Is::Ruling, name, url, d.rulings.len());
             }
@@ -415,10 +438,8 @@ impl<'a> World<'a> {
                 let who = w.on.clone().or_else(|| w.until.clone());
                 say(if due { Is::Due } else { Is::Waiting }, who, None, 1);
             }
-            let fixes: Vec<&str> = (drift.iter().filter(|d| d.fix.is_some()))
-                .map(|d| d.field.as_str())
-                .collect();
-            say(Is::Differs, Some(fixes.join(", ")), None, fixes.len());
+            let fields: Vec<&str> = drift.iter().map(|d| d.field.as_str()).collect();
+            say(Is::Differs, Some(fields.join(", ")), None, fields.len());
             let merged = prs.iter().filter(|p| p.state == PrState::Merged).count();
             if !prs.iter().any(|p| p.state.live()) {
                 say(Is::Merged, None, None, merged);
@@ -441,104 +462,91 @@ impl<'a> World<'a> {
         out
     }
 
-    /// Where the ticket disagrees with what its doc and PRs say it should be.
+    /// The checks that don't hold for the ticket, and a description that is behind its doc.
     fn drift(
         &self,
         ticket: Option<&Ticket>,
         doc: Option<&Doc>,
-        prs: &[&Pr],
         local: &Local,
         children_started: bool,
     ) -> Vec<Drift> {
+        let drift = |field: &str, have: &str, want: String, fix, rule: Option<&Check>| Drift {
+            field: field.into(),
+            have: have.into(),
+            want,
+            fix,
+            rule: rule.map(|c| c.rule.clone()),
+        };
         let mut out = vec![];
-        let Some(t) = ticket.filter(|_| self.synced) else {
-            if let Some(k) = doc
-                .and_then(|d| d.ticket.as_ref())
-                .filter(|_| ticket.is_none())
-            {
-                let known = self.tickets.contains_key(k.as_str());
-                out.push(Drift {
-                    field: "ticket".into(),
-                    have: k.clone(),
-                    want: if known {
-                        "its own: another doc has it"
-                    } else {
-                        "one that exists"
-                    }
-                    .into(),
-                    fix: None,
-                });
-            }
-            if let Some(d) = doc.filter(|d| d.stage == Stage::Feature && d.ticket.is_none()) {
-                out.push(Drift {
-                    field: "ticket".into(),
-                    have: "none".into(),
-                    want: d.title.clone(),
-                    fix: None,
-                });
-            }
-            return out;
-        };
-        let mut field = |field: &str, have: String, want: String, fix| {
-            out.push(Drift {
-                field: field.into(),
-                have,
-                want,
-                fix,
-            });
-        };
-        if t.phase.closed() {
-            if let Some(d) = doc {
-                field("doc", d.path.clone(), "folded".into(), None);
-            }
+        if !self.synced {
             return out;
         }
-        // Only your own PRs are all known, so only they say how far the work is.
-        let live: Vec<&&Pr> = prs
+        let Some(t) = ticket else {
+            let Some(d) = doc else { return out };
+            match &d.ticket {
+                Some(k) => {
+                    let known = self.tickets.contains_key(k.as_str());
+                    let want = match known {
+                        true => "its own: another doc has it",
+                        false => "one that exists",
+                    };
+                    out.push(drift("ticket", k, want.into(), None, None));
+                }
+                None => out.extend(
+                    (self.rules.needs_ticket(&d.stage))
+                        .map(|c| drift("ticket", "none", "required".into(), None, Some(c))),
+                ),
+            }
+            return out;
+        };
+        let started_epic = t.issue_type == "epic" && children_started;
+        let about = |c: &&Check| match c.on.as_str() {
+            "doc" => doc.is_some(),
+            "started-epic" => started_epic,
+            stage => doc.is_some_and(|d| d.stage == stage),
+        };
+        let checks: Vec<&Check> = self.rules.checks.iter().filter(about).collect();
+        let closed = t.phase.closed();
+        // The first that fails says it.
+        let status = checks
             .iter()
-            .filter(|p| p.state.live() && self.mine(p))
-            .collect();
-        let want = if t.issue_type == "epic" {
-            children_started.then_some(Phase::Progress)
-        } else if live.iter().any(|p| p.state == PrState::Open) {
-            Some(Phase::Review)
-        } else if !live.is_empty() {
-            Some(Phase::Progress)
-        } else if doc.is_some_and(|d| d.stage == Stage::Feature) {
-            // Review without a PR in sight may be someone else's PR.
-            Some(t.phase.max(Phase::Progress))
-        } else {
-            None
-        };
-        if let Some(want) =
-            want.filter(|w| *w != t.phase && !(t.issue_type == "epic" && t.phase != Phase::Todo))
-        {
-            field(
-                "status",
-                t.phase.name().into(),
-                want.name().into(),
-                Some(Write::Status(want)),
-            );
+            .find(|c| !c.status.is_empty() && !c.status.contains(&t.phase));
+        if let Some(c) = status {
+            // Opening a closed ticket again is not brd's to offer.
+            let set = c.set.filter(|_| !closed);
+            let want = match set {
+                Some(p) => p.name().into(),
+                None => c
+                    .status
+                    .iter()
+                    .map(|p| p.name())
+                    .collect::<Vec<_>>()
+                    .join(" or "),
+            };
+            let fix = set.map(Write::Status);
+            out.push(drift("status", t.phase.name(), want, fix, Some(c)));
         }
-        if let Some(d) = doc {
-            if let Some(p) = d.priority.filter(|p| Some(*p) != t.priority) {
-                field(
-                    "priority",
-                    t.priority.map_or("none", Priority::name).into(),
-                    p.name().into(),
-                    Some(Write::Priority(p)),
-                );
-            }
-            // Only once you have pushed it: a first push is a choice, not drift.
-            let want = project(d);
-            if local.pushed.as_ref().is_some_and(|h| *h != hash(&want)) {
-                field(
-                    "description",
-                    "last pushed".into(),
-                    "doc changed since".into(),
-                    Some(Write::Description(want)),
-                );
-            }
+        let Some(d) = doc.filter(|_| !closed) else {
+            return out;
+        };
+        if let Some(c) = checks.iter().find(|c| c.priority.is_some())
+            && let Some(p) = d.priority.filter(|p| Some(*p) != t.priority)
+        {
+            let have = t.priority.map_or("none", Priority::name);
+            let fix = Some(Write::Priority(p));
+            out.push(drift("priority", have, p.name().into(), fix, Some(c)));
+        }
+        // Only once you have pushed it: a first push is a choice, not drift.
+        let want = project(d);
+        if local.pushed.as_ref().is_some_and(|h| *h != hash(&want)) {
+            let (have, now) = ("last pushed", "doc changed since".into());
+            out.push(drift(
+                "description",
+                have,
+                now,
+                Some(Write::Description(want)),
+                None,
+            ));
         }
         out
     }

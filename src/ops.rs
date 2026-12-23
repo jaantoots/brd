@@ -205,13 +205,14 @@ fn create(
 /// Write a new ticket's key into the doc it came from.
 fn adopt(item: &Item, board: &Board, t: Ticket) -> OpDone {
     if let (Some(name), Some(d)) = (&item.doc, &board.sources.docs) {
-        let doc = docs::read(&d.root)
-            .ok()
-            .and_then(|all| all.into_iter().find(|x| x.name == *name));
-        let wrote = doc.map(|doc| docs::set_front(&d.root, &doc.path, "jira", &t.key, false));
+        let wrote = docs::read(&d.root).ok().and_then(|all| {
+            let doc = all.docs.iter().find(|x| x.name == *name)?;
+            let field = &all.rules.docs.ticket;
+            Some(docs::set_front(&d.root, &doc.path, field, &t.key, false))
+        });
         if !matches!(wrote, Some(Ok(()))) {
             eprintln!(
-                "brd: {} was created; add `jira: {0}` to {name}'s frontmatter",
+                "brd: {} was created; add {0} to {name}'s frontmatter",
                 t.key
             );
         }

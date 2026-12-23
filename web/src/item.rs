@@ -191,7 +191,7 @@ fn told(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
         .filter(|f| !f.is.of_pr() && f.is != Is::Waiting)
         .map(|f| {
             let words = facts::words(r, f);
-            let act = facts::key(f.is);
+            let act = facts::key(r, f.is);
             let inner = view! {
                 <span class=format!("gutter {}", weight(f.is))>{ic(icons::fact(f.is), f.is.words())}</span>
                 <span class="verb">{f.is.words()}</span>
@@ -212,23 +212,7 @@ fn told(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
             }
         })
         .collect();
-    // Disagreements brd can't settle.
-    let unsettled: Vec<_> = (r.drift.iter())
-        .filter(|d| d.fix.is_none() && d.field == "ticket")
-        .map(|d| {
-            view! {
-                <div class="ln fact">
-                    <span class="gutter warn">{ic(icons::CONFLICT, "docs and Jira disagree")}</span>
-                    <span class="verb">{d.field.clone()}</span>
-                    <span class="on-what">
-                        <span class="text">{format!("{} → {}", d.have, d.want)}</span>
-                    </span>
-                </div>
-            }
-        })
-        .collect();
-    (!all.is_empty() || !unsettled.is_empty())
-        .then(|| view! { <div class="sec told">{all} {unsettled}</div> })
+    (!all.is_empty()).then(|| view! { <div class="sec told">{all}</div> })
 }
 
 fn on_what(r: &Row, f: &Fact) -> AnyView {
@@ -236,11 +220,11 @@ fn on_what(r: &Row, f: &Fact) -> AnyView {
         |t: String| view! { <span class="text" title=t.clone()>{t.clone()}</span> }.into_any();
     match f.is {
         Is::Differs => (r.drift.iter())
-            .filter(|d| d.fix.is_some())
             .map(|d| {
                 view! {
                     <span class="field">{d.field.clone()}</span>
                     {change(&d.field, &d.have, &d.want)}
+                    <span class="text rule-of">{d.rule.clone()}</span>
                 }
             })
             .collect::<Vec<_>>()

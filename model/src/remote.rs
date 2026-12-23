@@ -29,7 +29,7 @@ impl Remote {
     pub fn telling(&self) -> Vec<(&'static str, String)> {
         let s = |v: &dyn std::fmt::Debug| format!("{v:?}").to_lowercase();
         match self {
-            Self::Doc(d) => vec![("stage", s(&d.stage)), ("doc", d.status.clone())],
+            Self::Doc(d) => vec![("stage", d.stage.clone()), ("doc", d.status.clone())],
             Self::Ticket(t) => vec![
                 ("status", t.status.clone()),
                 ("priority", s(&t.priority)),
@@ -67,14 +67,6 @@ pub fn ticket_key(key: &str) -> String {
 }
 pub fn sentry_key(id: &str) -> String {
     format!("sentry:{id}")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Stage {
-    Feature,
-    Design,
-    Backlog,
 }
 
 /// Most urgent first, so the order sorts.
@@ -137,7 +129,8 @@ pub struct Doc {
     pub path: String,
     /// File stem: what identifies the work item as it moves between stages.
     pub name: String,
-    pub stage: Stage,
+    /// The directory it is in.
+    pub stage: String,
     pub title: String,
     pub ticket: Option<String>,
     pub priority: Option<Priority>,

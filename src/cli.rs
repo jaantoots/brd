@@ -691,13 +691,7 @@ impl App {
                     for d in &r.drift {
                         n += 1;
                         let how = if d.fix.is_some() { "  (brd push)" } else { "" };
-                        println!(
-                            "{}: {} is {}, not {}{how}",
-                            r.name(),
-                            d.field,
-                            d.have,
-                            d.want
-                        );
+                        println!("{}: {}{how}", r.name(), against(d));
                     }
                 }
                 if n > 0 {
@@ -1212,7 +1206,7 @@ impl Out {
             println!();
         }
         for x in &r.drift {
-            println!("  {}: {} → {}", x.field, x.have, x.want);
+            println!("  {}", against(x));
         }
         if !r.sentry.is_empty() || !r.seen.is_empty() || !r.links.is_empty() {
             println!();
@@ -1283,6 +1277,13 @@ impl Out {
                 println!("{}", self.style("32", &format!("  + {l}")));
             }
         }
+    }
+}
+
+fn against(d: &Drift) -> String {
+    match &d.rule {
+        Some(rule) => format!("{} is {}. {rule}", d.field, d.have),
+        None => format!("{} is {}, not {}", d.field, d.have, d.want),
     }
 }
 

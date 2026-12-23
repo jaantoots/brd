@@ -264,12 +264,12 @@ fn notes(r: &Row) -> impl IntoView + use<> {
                 ),
                 Is::Recurred => text("fired again".into()),
                 Is::Differs => (r.drift.iter())
-                    .filter(|d| d.fix.is_some())
-                    .map(|d| match d.field.as_str() {
-                        "description" => {
+                    .map(|d| match (&d.fix, d.field.as_str()) {
+                        (_, "description") => {
                             ic(icons::TEXT, "the doc changed since it was pushed").into_any()
                         }
-                        f => change(f, &d.have, &d.want).into_any(),
+                        (Some(_), f) => change(f, &d.have, &d.want).into_any(),
+                        (None, f) => text(f.into()),
                     })
                     .collect::<Vec<_>>()
                     .into_any(),
@@ -398,8 +398,6 @@ pub fn held(s: Status, rows: &[&Arc<Row>]) -> Vec<(Icon, &'static str, String, u
         n(&|r| r.unread),
     )];
     if s == Status::Idea {
-        let designed = |r: &Row| r.stage == Some(Stage::Design);
-        parts.push((icons::HELD, "", "designed".into(), n(&designed)));
         for p in Priority::ALL {
             let count = n(&|r| r.priority == Some(p));
             parts.push((

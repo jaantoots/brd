@@ -18,7 +18,7 @@ pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
         let wanted = s.wanted(&board)?;
         (board, wanted)
     };
-    let src = &board.sources;
+    let mut src = board.sources.clone();
     let since = (chrono::Utc::now() - chrono::Duration::days(RECENT_DAYS))
         .format("%Y-%m-%d")
         .to_string();
@@ -28,11 +28,15 @@ pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
         .docs
         .as_ref()
         .map(|d| (d.root.clone(), docs::read(&d.root)));
+    if let Some((_, Ok(t))) = &read {
+        t.rules.fill(&mut src);
+    }
+    let src = &src;
     let mut tickets = wanted.tickets.clone();
     let mut prs = wanted.prs.clone();
-    if let Some((_, Ok(docs))) = &read {
-        tickets.extend(docs.iter().filter_map(|d| d.ticket.clone()));
-        prs.extend(docs.iter().flat_map(|d| d.prs.iter().cloned()));
+    if let Some((_, Ok(t))) = &read {
+        tickets.extend(t.docs.iter().filter_map(|d| d.ticket.clone()));
+        prs.extend(t.docs.iter().flat_map(|d| d.prs.iter().cloned()));
     }
 
     let mut f = Fetched::default();
@@ -149,7 +153,7 @@ pub fn docs_only(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
         return Ok(()); // the full pass says why
     };
     let mut s = store.lock().expect("store lock");
-    if s.docs(&src.root)? == read {
+    if s.docs(&src.root)? == read.docs && s.rules(&board)? == read.rules {
         return Ok(());
     }
     s.apply(

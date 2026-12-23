@@ -65,6 +65,8 @@ CREATE TABLE source_state (
   error    TEXT,
   PRIMARY KEY (board_id, source)
 );
+-- The `tracks.toml` beside the docs, as last read.
+CREATE TABLE rules (root TEXT PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE me (source TEXT PRIMARY KEY, id TEXT NOT NULL, name TEXT NOT NULL);
 CREATE TABLE claims (
   item_id INTEGER PRIMARY KEY REFERENCES items(id),

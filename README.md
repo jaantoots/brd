@@ -18,13 +18,13 @@ A board whose items are a repo's track docs and their tickets:
 ```json
 {
   "docs": {"root": "~/w/spec"},
-  "jira": {
-    "site": "acme.atlassian.net", "project": "PA", "labels": ["my-area"],
-    "jql": "labels = my-area AND (statusCategory != Done OR resolved >= -14d)"
-  },
+  "jira": {"site": "acme.atlassian.net"},
   "github": {"org": "acme", "repos": ["api", "web"]}
 }
 ```
+
+The docs repo says the rest in `tracks.toml` at its root: which directories hold docs, the frontmatter fields, the Jira project
+and label, how a PR finds its ticket, and what should hold between them. Copy [docs/tracks.toml](docs/tracks.toml) and edit it.
 
 `repos` are those whose open PRs are items even without a ticket. A board of local items needs only
 `{"jira": {"site": …, "project": …}, "github": {"org": …}}`, for the live state of what they link and for creating tickets.

@@ -47,7 +47,6 @@ icons! {
     STACKED r#"<path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3"/>"#
     WAIT r#"<path d="M4 2h8M4 14h8M5 2c0 4 6 4.500 6 6s-6 2-6 6M11 2c0 4-6 4.500-6 6s6 2 6 6"/>"#
     PERSON r#"<circle cx="8" cy="5" r="2.700"/><path d="M2.700 14c0-3.300 2-4.800 5.300-4.800s5.300 1.500 5.300 4.800"/>"#
-    HELD r#"<path d="M3.500 7.200h9v6.300h-9zM5.500 7V4.800a2.500 2.500 0 0 1 5 0V7"/>"#
     DOT r#"<path class="f" d="M5.500 5.500h5v5h-5z"/>"#
     CLOSED r#"<path d="M3 8.500l3.300 3.300L13 4.500"/>"#
     TODO r#"<circle cx="8" cy="8" r="5.300"/>"#

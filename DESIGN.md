@@ -26,20 +26,36 @@ A **board** is `local` (on call) or has **sources** (checkout redesign). An item
 
 | source | read | supplies | brd writes |
 |---|---|---|---|
-| docs | `backlog/`, `design/`, `feature/` of a repo, frontmatter and status block | title, stage, priority, the PRs and open rulings its status block names | `priority:` and `jira:` frontmatter |
+| docs | the stage directories of a repo, frontmatter and status block | title, stage, priority, the PRs and open rulings its status block names | the priority and ticket in the frontmatter |
 | jira | one JQL search, REST v3 | ticket status, type, assignee, epic, comments | status, priority, assignee, comment, description, create |
 | github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking | nothing |
 | sentry | issues an item links | title, last seen, event count | nothing |
 | exec | a configured command printing JSON lines | *signals*: small labelled states on an item | nothing |
 
-Join rules: a doc's `jira:` key and the ticket are one item; a PR whose title starts with a key belongs
-to that ticket; a PR without a key that is stacked on another belongs with it; an open PR of yours
+Join rules: a doc and the ticket its frontmatter names are one item; a PR belongs to the ticket that its title, branch or
+stack gives, in the order the rules say; an open PR of yours
 with no key at all is an item itself, because not everything is a ticket. The doc wins over Jira for
 title and priority, because Jira is its projection. An existing item with a single Jira link on a
 synced board adopts that ticket.
 
 A source implements one trait (`fetch(&Config, &[Ref]) -> Vec<Remote>`), and every remote has a
 normalised shape in `brd-model`. Derivation reads only those shapes, never a source.
+
+## Rules
+
+How docs, tickets and PRs fit together is the team's agreement, not brd's, and other tools need it too. So it is a
+file in the docs repo, `tracks.toml`, which brd reads on every sync: the stage directories, the frontmatter
+fields, the Jira project and label, where a PR's ticket comes from, and the checks. [docs/tracks.toml](docs/tracks.toml) is
+an example that the tests use.
+
+- **A check is flat**: `on` one of a stage, `doc` or `started-epic`, it states one of `ticket`, `status` and
+  `priority`. There is no expression language; a new kind of condition is code in each tool that reads the file.
+- **What goes against a check quotes it**, in its own words, as the fact `differs`. brd offers a write only where the
+  check has a `set` or the doc has the value, and never to open a closed ticket again.
+- **No file, no checks.** A board without docs has none. A docs repo without a readable, valid file is an error of
+  the docs source, and what was last read stands.
+- **The Jira site, the GitHub org and the repos to watch stay in brd's own database.** A token goes to the site that is
+  configured, so a file that others can push to must not name it.
 
 ## Status and facts
 
@@ -49,8 +65,8 @@ status, the last changed first.
 | status | when |
 |---|---|
 | in progress, in review, to do | the ticket's own status |
-| open | no ticket: a local item, a PR without a key, a doc in `feature/` |
-| idea | no ticket: a doc in `backlog/` or `design/`; folded |
+| open | no ticket: a local item, a PR without a key, a doc in a stage whose check says `ticket = "required"` |
+| idea | no ticket: any other doc; folded |
 | closed | the ticket, the local item or the PR has ended; folded |
 
 A fact is `{is, target, count}`. All that hold are shown, none is ranked as the one that matters, and none moves an item
@@ -61,9 +77,9 @@ to another group. `is:` filters by them.
 | `question` | an agent's ask is open |
 | `refused` | Jira refused a write |
 | `recurred` | a linked Sentry issue has fired since the item was closed or that was seen |
-| `ruling` | the doc in `feature/` leaves something to be ruled on |
+| `ruling` | a doc in a stage that needs a ticket leaves something to be ruled on |
 | `waiting`, `due` | it waits on someone; the date it waited until has come |
-| `differs` | the ticket disagrees with its doc or PRs in a way brd can write |
+| `differs` | something goes against a check, or a description brd pushed is behind its doc |
 | `doc_left` | closed, and its track doc still exists |
 | `merged` | every PR is merged and the item is open |
 | `ci_failing`, `conflict`, `changes`, `threads`, `approved`, `review_asked`, `in_review`, `draft`, `stacked` | so for at least one open PR |
@@ -101,10 +117,8 @@ Two limits. Jira offers no conditional update, so an edit in the moment between 
 keeps it. And brd knows five states: where a workflow has several statuses in one, it moves a ticket only to the one
 named so, and a colleague's move between them is not seen as a change.
 
-**Projection.** A ticket's wanted state follows from its doc and PRs: a track in `feature/` with a PR
-in review is In Review, otherwise In Progress; an epic with a started ticket is In Progress; priority is
-the doc's; the description is the doc's opening and status, with links made absolute, and a link to the
-doc. `brd diff` shows the difference and `brd push` (`=` in the UI) writes it. brd remembers the
+**Projection.** What a ticket should say follows from the checks and, for the description, from the doc: its opening and
+status, with links made absolute, and a link to it. `brd diff` shows the difference and `brd push` (`=` in the UI) writes it. brd remembers the
 description it last pushed: one that someone edited in Jira since is never overwritten without
 `--force`, and the first push over a description brd did not write counts as such.
 
@@ -116,7 +130,7 @@ A description is written to a wider audience than the doc, so pushing it is alwa
 Append-only as before: `txns` groups revisions, `item_revs` and `board_revs` are full snapshots,
 `link_revs` and `entries` (occurrences, asks, answers) only grow. Triggers refuse updates. Not versioned,
 because they are caches or leases: `remotes` (last normalised fetch), `claims`, `marks` (seen),
-`ops`, `pushes` (last projected description), `aliases` (items that turned out to be one), `slack_channels`. Each change of a remote's
+`ops`, `rules` (the last read `tracks.toml`), `pushes` (last projected description), `aliases` (items that turned out to be one), `slack_channels`. Each change of a remote's
 normalised state is appended to `remote_revs`, which is the item's activity feed.
 
 DB path: `--db` > `$BRD_DB` > `$XDG_DATA_HOME/brd/brd.db`. A migration first writes

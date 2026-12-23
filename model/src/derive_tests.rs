@@ -55,12 +55,12 @@ fn ticket(key: &str, phase: Phase) -> Ticket {
     }
 }
 
-fn doc(name: &str, stage: Stage, key: Option<&str>) -> Doc {
+fn doc(name: &str, stage: &str, key: Option<&str>) -> Doc {
     Doc {
         root: "/r".into(),
         path: format!("feature/{name}.md"),
         name: name.into(),
-        stage,
+        stage: stage.into(),
         title: format!("{name} doc"),
         ticket: key.map(Into::into),
         priority: Some(Priority::Medium),
@@ -107,7 +107,14 @@ fn on(mut p: Pr, base: u64) -> Pr {
 
 fn row(item: &Item, local: Local, synced: bool, remotes: &[Remote]) -> Row {
     let me = me();
-    World::new(&me, synced, remotes, NOW).row(item, local, false)
+    let mut w = World::new(&me, synced, remotes, NOW);
+    w.rules = rules();
+    w.row(item, local, false)
+}
+
+fn rules() -> Rules {
+    let r: Rules = toml::from_str(include_str!("../../docs/tracks.toml")).unwrap();
+    r.valid().unwrap()
 }
 
 fn facts(r: &Row) -> Vec<Is> {
@@ -217,7 +224,7 @@ fn branches_that_name_each_other_dont_hang() {
 
 #[test]
 fn the_doc_leads_and_the_ticket_follows() {
-    let mut d = doc("x", Stage::Feature, Some("PA-1"));
+    let mut d = doc("x", "feature", Some("PA-1"));
     d.priority = Some(Priority::High);
     let i = Item {
         doc: Some("x".into()),
@@ -251,10 +258,8 @@ fn the_doc_leads_and_the_ticket_follows() {
         Remote::Doc(d.clone()),
         Remote::Pr(pr(1, "PA-1: x")),
     ];
-    assert_eq!(
-        drift(&row(&i, Local::default(), true, &with_pr)),
-        [pair("status", "In review")]
-    );
+    let r = row(&i, Local::default(), true, &with_pr);
+    assert!(r.drift.is_empty(), "in progress and in review say the same");
 
     // In review with no PR of mine in sight: perhaps someone else's. Not moved back.
     let r = row(
@@ -286,7 +291,8 @@ fn an_epic_starts_with_its_first_ticket() {
     t.issue_type = "epic".into();
     let me = me();
     let remotes = [Remote::Ticket(t)];
-    let w = World::new(&me, true, &remotes, NOW);
+    let mut w = World::new(&me, true, &remotes, NOW);
+    w.rules = rules();
     let r = w.row(&with_ticket("PA-1"), Local::default(), true);
     assert_eq!(r.drift[0].fix, Some(Write::Status(Phase::Progress)));
     let r = w.row(&with_ticket("PA-1"), Local::default(), false);
@@ -302,7 +308,7 @@ fn work_ends_when_its_ticket_does() {
     let mut merged = pr(1, "PA-1: x");
     merged.state = PrState::Merged;
     let t = |phase| Remote::Ticket(ticket("PA-1", phase));
-    let d = Remote::Doc(doc("x", Stage::Feature, Some("PA-1")));
+    let d = Remote::Doc(doc("x", "feature", Some("PA-1")));
     let r = row(
         &i,
         Local::default(),
@@ -441,7 +447,7 @@ fn a_write_shows_at_once_and_a_failed_one_says_so() {
 
 #[test]
 fn only_an_open_tracks_ruling_is_told() {
-    let mut d = doc("x", Stage::Feature, Some("PA-1"));
+    let mut d = doc("x", "feature", Some("PA-1"));
     d.rulings = vec!["whether it stays".into()];
     let i = Item {
         doc: Some("x".into()),
@@ -449,13 +455,13 @@ fn only_an_open_tracks_ruling_is_told() {
     };
     let ruling = |stage, phase| {
         let mut d = d.clone();
-        d.stage = stage;
+        d.stage = str::to_string(stage);
         let t = Remote::Ticket(ticket("PA-1", phase));
         row(&i, Local::default(), true, &[t, Remote::Doc(d)]).is(Is::Ruling)
     };
-    assert!(ruling(Stage::Feature, Phase::Progress));
-    assert!(!ruling(Stage::Backlog, Phase::Todo));
-    assert!(!ruling(Stage::Feature, Phase::Done));
+    assert!(ruling("feature", Phase::Progress));
+    assert!(!ruling("backlog", Phase::Todo));
+    assert!(!ruling("feature", Phase::Done));
 }
 
 #[test]
@@ -497,9 +503,9 @@ fn a_doc_without_a_ticket_stands_where_its_folder_says() {
         ..item()
     };
     for (stage, want) in [
-        (Stage::Backlog, Status::Idea),
-        (Stage::Design, Status::Idea),
-        (Stage::Feature, Status::Open),
+        ("backlog", Status::Idea),
+        ("design", Status::Idea),
+        ("feature", Status::Open),
     ] {
         let r = row(
             &i,
@@ -520,4 +526,107 @@ fn a_merged_pr_is_told_once_none_is_open() {
     let all = [t, merged, Remote::Pr(pr(2, "PA-1: y"))];
     let told = |n| row(&with_ticket("PA-1"), Local::default(), true, &all[..n]).is(Is::Merged);
     assert!(told(2) && !told(3));
+}
+
+#[test]
+fn what_goes_against_a_rule_quotes_it_and_offers_only_what_it_sets() {
+    let i = Item {
+        doc: Some("x".into()),
+        ..with_ticket("PA-1")
+    };
+    let first = |stage: &str, phase| {
+        let t = Remote::Ticket(ticket("PA-1", phase));
+        let d = Remote::Doc(doc("x", stage, Some("PA-1")));
+        let r = row(&i, Local::default(), true, &[t, d]);
+        assert!(r.drift.len() < 2, "one rule at a time: {:?}", r.drift);
+        r.drift
+            .first()
+            .map(|d| (d.rule.clone().unwrap(), d.fix.clone()))
+    };
+    let (rule, fix) = first("feature", Phase::Todo).unwrap();
+    assert_eq!(rule, "An open track's ticket is in progress");
+    assert_eq!(fix, Some(Write::Status(Phase::Progress)));
+    // The doc is what should move.
+    let (rule, fix) = first("backlog", Phase::Progress).unwrap();
+    assert_eq!(
+        (rule.as_str(), fix),
+        ("A track that has started moves to feature/", None)
+    );
+    // Nor does brd offer to open a closed ticket again.
+    let (rule, fix) = first("feature", Phase::Done).unwrap();
+    assert!(rule.starts_with("The doc of a closed ticket") && fix.is_none());
+    assert_eq!(first("design", Phase::Review), None);
+}
+
+#[test]
+fn without_rules_nothing_is_wrong() {
+    let mut d = doc("x", "feature", Some("PA-1"));
+    d.priority = Some(Priority::High);
+    let remotes = [Remote::Ticket(ticket("PA-1", Phase::Todo)), Remote::Doc(d)];
+    let i = Item {
+        doc: Some("x".into()),
+        ..with_ticket("PA-1")
+    };
+    let me = me();
+    let r = World::new(&me, true, &remotes, NOW).row(&i, Local::default(), false);
+    assert!(r.drift.is_empty() && r.facts.is_empty());
+}
+
+#[test]
+fn a_prs_ticket_comes_from_where_the_rules_say() {
+    let me = me();
+    let of = |rules: Rules, p: Pr, below: &[Pr]| {
+        let all: Vec<Remote> = below.iter().cloned().chain([p]).map(Remote::Pr).collect();
+        let mut w = World::new(&me, true, &all, NOW);
+        w.rules = rules;
+        let p = *w.prs.last().unwrap();
+        w.ticket_of(p)
+    };
+    let branch = |title: &str, head: &str| Pr {
+        head: head.into(),
+        ..pr(5, title)
+    };
+    let key = |k: &str| Some(k.to_string());
+    assert_eq!(of(rules(), branch("PA-1: x", "pa-2-x"), &[]), key("PA-1"));
+    assert_eq!(of(rules(), branch("Fix x (PA-1)", "x"), &[]), key("PA-1"));
+    assert_eq!(of(rules(), branch("x", "jaan/pa-2-x"), &[]), key("PA-2"));
+    assert_eq!(of(rules(), branch("NEG-3: x", "x"), &[]), key("NEG-3"));
+    assert_eq!(of(rules(), branch("Use SHA-256 in SPA-2", "x"), &[]), None);
+    let below = [pr(1, "PA-1: x")];
+    assert_eq!(of(rules(), on(pr(5, "y"), 1), &below), key("PA-1"));
+    let mut own = rules();
+    own.pull_requests.ticket_from = vec![TicketFrom::Title];
+    assert_eq!(of(own, on(branch("y", "pa-2"), 1), &below), None);
+}
+
+#[test]
+fn a_board_leaves_the_project_and_the_label_to_the_rules() {
+    let of = |v| -> Sources {
+        let mut s = serde_json::from_value(v).unwrap();
+        rules().fill(&mut s);
+        s
+    };
+    let j = of(json!({"docs": {"root": "/r"}, "jira": {"site": "j"}}))
+        .jira
+        .unwrap();
+    assert_eq!(
+        (j.project.as_deref(), j.labels),
+        (Some("PA"), vec!["checkout-redesign".into()])
+    );
+    assert!(
+        j.jql
+            .unwrap()
+            .starts_with("labels = \"checkout-redesign\" AND")
+    );
+    let own = json!({"docs": {"root": "/r"}, "jira": {"site": "j", "project": "X", "jql": "y"}});
+    let j = of(own).jira.unwrap();
+    assert_eq!(
+        (j.project.as_deref(), j.jql.as_deref()),
+        (Some("X"), Some("y"))
+    );
+    // A board without docs has no rules to ask.
+    assert_eq!(
+        of(json!({"jira": {"site": "j"}})).jira.unwrap().project,
+        None
+    );
 }

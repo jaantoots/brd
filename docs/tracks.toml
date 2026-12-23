@@ -1,0 +1,57 @@
+# How docs, Jira tickets and pull requests fit together. brd, lint-docs and timeline/refresh read
+# this file; CONVENTIONS.md says why.
+
+[docs]
+stages   = ["backlog", "design", "feature"]  # directories, in order; a doc is in exactly one
+ticket   = "jira"                            # the frontmatter field with the ticket's key
+priority = "priority"                        # the frontmatter field with the priority, on Jira's scale
+
+[jira]
+project = "PA"
+label   = "checkout-redesign"                # on every ticket and epic
+
+[pull-requests]
+# Where a pull request's ticket comes from; the first that gives one counts. `title` and `branch`
+# name its key, and `stack` takes the ticket of the pull request it is based on.
+ticket-from = ["title", "branch", "stack"]
+
+# What should hold. `on` says of what: a stage, "doc" for a doc in any of them, or "started-epic"
+# for an epic with a ticket past To Do. Then one of:
+#   ticket   = "required"  the doc names its ticket
+#   status   = [...]       what the ticket's status may be; `set` is the one to offer otherwise
+#   priority = "doc"       the ticket has the doc's priority
+# A ticket goes against one status check at a time: the first here.
+
+[[check]]
+rule   = "An open track has a ticket"
+on     = "feature"
+ticket = "required"
+
+[[check]]
+rule   = "The doc of a closed ticket is folded, or the ticket reopened"
+on     = "doc"
+status = ["To Do", "In Progress", "In Review"]
+
+# Jira itself moves a ticket to In Review when a pull request is linked, and to Done when any of its
+# pull requests is merged. So In Progress and In Review say the same: the work has started.
+[[check]]
+rule   = "An open track's ticket is in progress"
+on     = "feature"
+status = ["In Progress", "In Review"]
+set    = "In Progress"
+
+[[check]]
+rule   = "A track that has started moves to feature/"
+on     = "backlog"
+status = ["To Do"]
+
+[[check]]
+rule   = "An epic starts with its first ticket"
+on     = "started-epic"
+status = ["In Progress", "In Review", "Done", "Won't Do"]
+set    = "In Progress"
+
+[[check]]
+rule     = "The doc sets the priority"
+on       = "doc"
+priority = "doc"

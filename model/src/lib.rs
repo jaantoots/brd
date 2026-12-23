@@ -4,6 +4,7 @@
 pub mod derive;
 mod link;
 mod remote;
+pub mod rules;
 
 pub use link::*;
 pub use remote::*;
@@ -55,7 +56,7 @@ impl Sources {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocsSource {
-    /// The checkout holding `backlog/`, `design/` and `feature/`.
+    /// The checkout with the docs and `tracks.toml`, which says how to read them.
     pub root: String,
 }
 
@@ -63,7 +64,7 @@ pub struct DocsSource {
 #[serde(deny_unknown_fields)]
 pub struct JiraSource {
     pub site: String,
-    /// Where new tickets go.
+    /// Where new tickets go. A board with docs can leave this and the next two to `tracks.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// The tickets that are this board's items. Without it, tickets only enrich links.
@@ -383,10 +384,10 @@ pub struct Op {
 pub enum Status {
     Progress,
     Review,
-    /// No ticket says more: a local item, a loose PR, a doc in `feature/`.
+    /// No ticket says more: a local item, a loose PR, a doc that should have a ticket.
     Open,
     Todo,
-    /// A doc in `backlog/` or `design/` without a ticket.
+    /// A doc that needs no ticket yet and has none.
     Idea,
     Closed,
 }
@@ -443,6 +444,9 @@ pub struct Drift {
     pub want: String,
     /// The write that settles it, when brd can.
     pub fix: Option<Write>,
+    /// What it goes against, in the words of `tracks.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
 }
 
 /// A PR as an item shows it.
@@ -468,7 +472,8 @@ pub struct Row {
     /// `epic`, `story`, `task`, `bug`, `idea` (doc only), `pr`, `local`.
     pub kind: String,
     pub status: Status,
-    pub stage: Option<Stage>,
+    /// The directory of its doc.
+    pub stage: Option<String>,
     pub phase: Option<Phase>,
     pub priority: Option<Priority>,
     pub assignee: Option<Person>,
@@ -636,7 +641,7 @@ impl Is {
     }
 }
 
-/// What the filter line and `brd ls` accept: words, and `status:`, `is:`, `who:`, `repo:` terms. All
+/// What the filter line and `brd ls` accept: words, and `status:`, `stage:`, `is:`, `who:`, `repo:` terms. All
 /// must match.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filter(Vec<String>);
@@ -652,6 +657,7 @@ impl Filter {
         let has = |hay: &str, needle: &str| hay.to_lowercase().contains(needle);
         self.0.iter().all(|t| match t.split_once(':') {
             Some(("status", v)) => r.status.words().replace(' ', "-").contains(v),
+            Some(("stage", v)) => r.stage.as_ref().is_some_and(|s| has(s, v)),
             Some(("who", "me")) => r.mine,
             Some(("who", v)) => {
                 r.assignee.as_ref().is_some_and(|p| has(&p.name, v))
