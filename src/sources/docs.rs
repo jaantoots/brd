@@ -49,6 +49,9 @@ pub fn read(root: &str) -> Result<Vec<Doc>> {
             ));
         }
     }
+    // One document per work item: in two stages at once, the further one counts.
+    out.sort_by(|a: &Doc, b| (&a.name, a.stage).cmp(&(&b.name, b.stage)));
+    out.dedup_by(|b, a| a.name == b.name);
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
 }
@@ -360,6 +363,24 @@ mod tests {
         assert_eq!(
             with_front("# T\n", "jira", "PA-1"),
             "---\njira: PA-1\n---\n\n# T\n"
+        );
+    }
+
+    #[test]
+    fn one_doc_per_name_the_further_stage_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            ("backlog/x.md", "# Old"),
+            ("feature/x.md", "# New"),
+            ("backlog/README.md", "# Not one"),
+        ] {
+            std::fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.path().join(path), text).unwrap();
+        }
+        let docs = read(dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(
+            docs.iter().map(|d| d.title.as_str()).collect::<Vec<_>>(),
+            ["New"]
         );
     }
 }

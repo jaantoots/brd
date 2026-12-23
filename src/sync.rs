@@ -91,7 +91,8 @@ pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
                 .join()
                 .unwrap_or_else(|_| Err("the lookup crashed".into()))
             {
-                Ok((login, prs)) => {
+                Ok((login, prs, unsure)) => {
+                    f.unsure = unsure;
                     me.github = Some(login).filter(|l| !l.is_empty());
                     f.referred.extend(prs.into_iter().map(Remote::Pr));
                     said("github", None);

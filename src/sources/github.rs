@@ -74,7 +74,7 @@ impl Github {
         since: &str,
         wanted: &HashSet<PrId>,
         known: &HashMap<String, (String, bool)>,
-    ) -> Result<(String, Vec<Pr>)> {
+    ) -> Result<(String, Vec<Pr>, HashSet<PrId>)> {
         let mut searches = vec![];
         if let Some(org) = org {
             searches = vec![
@@ -100,13 +100,17 @@ impl Github {
         }
         let mut read: Vec<PrId> = read.into_iter().collect();
         read.sort();
-        let prs = in_parallel(&read, 20, |ids| self.read(ids))?;
+        let found = in_parallel(&read, 20, |ids| self.read(ids))?;
+        let unsure = (found.iter().filter(|(_, sure)| !sure))
+            .map(|(p, _)| p.id())
+            .collect();
+        let prs = found.into_iter().map(|(p, _)| p).collect();
         let me = self.query("query{viewer{login}}")?;
         let login = me["viewer"]["login"]
             .as_str()
             .unwrap_or_default()
             .to_string();
-        Ok((login, prs))
+        Ok((login, prs, unsure))
     }
 
     fn search(&self, q: &str) -> Result<Vec<(PrId, String, bool)>> {
@@ -131,7 +135,8 @@ impl Github {
         }
     }
 
-    fn read(&self, ids: &[PrId]) -> Result<Vec<Pr>> {
+    /// PRs, each with whether GitHub knows yet if it conflicts.
+    fn read(&self, ids: &[PrId]) -> Result<Vec<(Pr, bool)>> {
         let parts: String = ids
             .iter()
             .enumerate()
@@ -146,7 +151,10 @@ impl Github {
             .collect();
         let v = self.query(&format!("query{{{parts}}} {PR}"))?;
         Ok((0..ids.len())
-            .filter_map(|i| pr(&v[format!("p{i}")]["pullRequest"]))
+            .filter_map(|i| {
+                let n = &v[format!("p{i}")]["pullRequest"];
+                Some((pr(n)?, n["mergeable"] != "UNKNOWN"))
+            })
             .collect())
     }
 }

@@ -4,6 +4,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::adf;
 use crate::sources::docs;
 use crate::sources::jira::{Failed, Jira};
 use crate::store::{self, OpDone, Store};
@@ -108,6 +109,7 @@ fn attempt(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
     Ok(OpDone::Wrote(api.read(&key).unwrap_or_else(|_| {
         let mut t = before;
         op.write.apply(&mut t);
+        t.updated_at = store::now();
         t
     })))
 }
@@ -191,12 +193,17 @@ fn adopt(item: &Item, board: &Board, t: Ticket) -> OpDone {
     OpDone::Created(t)
 }
 
+/// A text as it compares after a round trip through Jira's format.
+fn settled(text: &str) -> String {
+    hash(&adf::to_markdown(&adf::from_markdown(text)))
+}
+
 fn same(a: &Write, b: &Write) -> bool {
     match (a, b) {
         (Write::Assignee(a), Write::Assignee(b)) => {
             a.as_ref().map(|p| &p.id) == b.as_ref().map(|p| &p.id)
         }
-        (Write::Description(a), Write::Description(b)) => hash(a) == hash(b),
+        (Write::Description(a), Write::Description(b)) => settled(a) == settled(b),
         _ => a == b,
     }
 }
@@ -207,7 +214,7 @@ fn landed(op: &Op, before: Option<&Ticket>, t: &Ticket) -> bool {
     let Write::Comment(text) = &op.write else {
         return op.write.current(t).is_some_and(|now| same(&now, &op.write));
     };
-    let sent = hash(text);
+    let sent = settled(text);
     let since = chrono::DateTime::parse_from_rfc3339(&op.at)
         .map(|d| (d - chrono::Duration::seconds(5)).to_utc())
         .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
@@ -217,7 +224,7 @@ fn landed(op: &Op, before: Option<&Ticket>, t: &Ticket) -> bool {
             Some(b) => !b.comments.iter().any(|x| x.id == c.id),
             None => c.at >= since,
         };
-        new && hash(&c.body) == sent
+        new && settled(&c.body) == sent
     })
 }
 

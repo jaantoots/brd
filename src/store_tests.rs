@@ -463,6 +463,7 @@ fn a_pr_given_a_ticket_and_a_deleted_ticket_leave_no_rows_behind() {
         &b,
         Fetched {
             missing: vec!["PA-1".into()],
+            states: vec![("jira".into(), None)],
             ..Default::default()
         },
     )
@@ -507,8 +508,10 @@ fn changes_at_a_source_are_news_and_brds_own_are_not() {
     s.finish_op(&op, Ok(OpDone::Wrote(ticket("PA-1", Phase::Progress))))
         .unwrap();
     assert!(!s.row(id).unwrap().unread);
-    // Jira's search still says To do: the write we know of wins, and isn't news.
-    sync(&mut s, vec![], vec![ticket("PA-1", Phase::Todo)], vec![]);
+    // Jira's search still has it from before the write, which wins and isn't news.
+    let mut stale = ticket("PA-1", Phase::Todo);
+    stale.updated_at = ago(60);
+    sync(&mut s, vec![], vec![stale], vec![]);
     assert_eq!(s.row(id).unwrap().phase, Some(Phase::Progress));
     assert!(!s.row(id).unwrap().unread);
     let mut t = ticket("PA-1", Phase::Progress);
@@ -694,4 +697,158 @@ fn notes_say_how_an_item_ended() {
     ] {
         assert_eq!(outcome_of_note(note, ticket), want, "{note}");
     }
+}
+
+#[test]
+fn an_expired_wait_and_a_silent_agent_come_back() {
+    let mut s = store();
+    let (a, b) = (add(&mut s, "a", &[]).id, add(&mut s, "b", &[]).id);
+    let waiting = Some(Some(Waiting {
+        on: Some("Ana".into()),
+        until: Some("2020-01-01".into()),
+    }));
+    s.patch_item(
+        a,
+        ItemPatch {
+            waiting,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.claim(b, "s", "wt", false).unwrap();
+    for id in [a, b] {
+        s.mark(id, Some(&now())).unwrap();
+    }
+    let r = s.row(a).unwrap();
+    assert_eq!((r.next[0].verb, r.quiet), (Verb::Chase, false));
+    assert!(s.row(b).unwrap().quiet);
+    // It goes stale after you set the item aside.
+    let (beat, acked) = (ago(CLAIM_MINUTES * 60 + 60), ago(CLAIM_MINUTES * 60));
+    s.conn
+        .execute("UPDATE claims SET beat = ?1", [beat])
+        .unwrap();
+    s.mark(b, Some(&acked)).unwrap();
+    assert!(!s.row(b).unwrap().quiet);
+}
+
+#[test]
+fn joining_carries_holds_and_links() {
+    let mut s = store();
+    sync(
+        &mut s,
+        vec![doc("a", None)],
+        vec![ticket("PA-1", Phase::Todo)],
+        vec![],
+    );
+    let idea = s.find(None, "a").unwrap()[0];
+    s.add_link(idea, "https://x.example/thread", None).unwrap();
+    let waiting = Some(Some(Waiting {
+        on: Some("Ana".into()),
+        until: None,
+    }));
+    s.patch_item(
+        idea,
+        ItemPatch {
+            waiting,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    sync(
+        &mut s,
+        vec![doc("a", Some("PA-1"))],
+        vec![ticket("PA-1", Phase::Todo)],
+        vec![],
+    );
+    let r = s.row(s.find(None, "PA-1").unwrap()[0]).unwrap();
+    assert_eq!(
+        (r.links.len(), r.waiting.unwrap().on.as_deref()),
+        (1, Some("Ana"))
+    );
+}
+
+#[test]
+fn two_docs_that_name_one_ticket_both_show() {
+    let mut s = store();
+    let t = || vec![ticket("PA-1", Phase::Todo)];
+    sync(&mut s, vec![doc("b", Some("PA-1"))], t(), vec![]);
+    let owner = s.find(None, "PA-1").unwrap();
+    for _ in 0..2 {
+        sync(
+            &mut s,
+            vec![doc("a", Some("PA-1")), doc("b", Some("PA-1"))],
+            t(),
+            vec![],
+        );
+        assert_eq!(s.find(None, "PA-1").unwrap(), owner);
+        assert_eq!(s.find(None, "b").unwrap(), owner);
+        let other = s.row(s.find(None, "a").unwrap()[0]).unwrap();
+        assert_eq!(
+            (other.drift[0].field.as_str(), other.drift[0].have.as_str()),
+            ("ticket", "PA-1")
+        );
+    }
+}
+
+#[test]
+fn a_ticket_jira_hasnt_been_asked_about_is_not_gone() {
+    let mut s = store();
+    sync(&mut s, vec![doc("a", Some("PA-7"))], vec![], vec![]);
+    sync(&mut s, vec![], vec![], vec![]);
+    assert_eq!(s.view("synced", false).unwrap().rows.len(), 1);
+    let b = s.board("synced").unwrap();
+    let read = Fetched {
+        states: vec![("jira".into(), None)],
+        ..Default::default()
+    };
+    s.apply(&b, read).unwrap();
+    assert!(s.view("synced", false).unwrap().rows.is_empty());
+}
+
+#[test]
+fn a_conflict_github_is_still_working_out_stands() {
+    let mut s = store();
+    let mut p = pr(1, "loose");
+    p.conflict = true;
+    sync(&mut s, vec![], vec![], vec![p.clone()]);
+    let id = s.find(None, "r#1").unwrap()[0];
+    p.conflict = false;
+    let b = s.board("synced").unwrap();
+    let f = Fetched {
+        unsure: HashSet::from([p.id()]),
+        referred: vec![Remote::Pr(p)],
+        ..Default::default()
+    };
+    s.apply(&b, f).unwrap();
+    let r = s.row(id).unwrap();
+    assert_eq!((r.next[0].verb, r.unread), (Verb::Rebase, false));
+}
+
+#[test]
+fn a_pr_that_waits_on_your_review_is_an_item() {
+    let mut s = store();
+    let mut p = pr(1, "theirs");
+    (p.author, p.requested) = ("ana".into(), vec!["me".into()]);
+    sync(&mut s, vec![], vec![], vec![p]);
+    let rows = s.view("synced", false).unwrap().rows;
+    assert_eq!(rows[0].next[0].verb, Verb::ReviewPr);
+}
+
+#[test]
+fn a_new_ticket_a_sync_saw_first_is_one_item() {
+    let mut s = store();
+    sync(&mut s, vec![doc("a", None)], vec![], vec![]);
+    let idea = s.find(None, "a").unwrap()[0];
+    crate::server::new_ticket(&mut s, idea, None).unwrap();
+    let op = s.next_op().unwrap().unwrap();
+    sync(
+        &mut s,
+        vec![doc("a", None)],
+        vec![ticket("PA-5", Phase::Todo)],
+        vec![],
+    );
+    s.finish_op(&op, Ok(OpDone::Created(ticket("PA-5", Phase::Todo))))
+        .unwrap();
+    assert_eq!(s.find(None, "PA-5").unwrap(), [idea]);
+    assert_eq!(names(&s).len(), 1);
 }

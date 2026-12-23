@@ -27,8 +27,6 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 const SCHEMA_VERSION: i64 = 4;
-/// Jira's search trails its own writes by up to this long.
-const INDEX_LAG_SECS: i64 = 60;
 
 pub struct Store {
     conn: Connection,
@@ -86,6 +84,8 @@ pub struct Fetched {
     pub referred: Vec<Remote>,
     /// Tickets asked for by key that Jira doesn't have.
     pub missing: Vec<String>,
+    /// PRs GitHub hasn't yet decided the mergeability of.
+    pub unsure: HashSet<PrId>,
     pub signals: Vec<(String, Vec<Signal>)>,
     pub me: Me,
     /// `(source, error)` for every source that was asked.
@@ -687,6 +687,12 @@ impl Store {
                     let board = board_by_id(&tx.tx, item.board_id)?;
                     save_remote(&tx.tx, &Remote::Ticket(t.clone()), news)?;
                     if board.sources.synced() {
+                        // A sync may have seen the ticket first and made an item for it.
+                        let twin = (board_items(&tx.tx, board.id)?.into_iter())
+                            .find(|i| i.id != item.id && i.ticket.as_ref() == Some(&t.key));
+                        if let Some(twin) = twin {
+                            retire(tx, twin.id, item.id)?;
+                        }
                         let next = ItemState {
                             ticket: Some(t.key.clone()),
                             ..ItemState::of(&item)
@@ -752,6 +758,11 @@ impl Store {
             }
             _ => match op.from {
                 // Only over the value this op wrote: a later change isn't this one's to undo.
+                // brd reads descriptions as markdown, which can't hold all of what was there.
+                Some(Write::Description(_)) => Err(Error::Conflict(
+                    "a description isn't put back from here: restore it from the ticket's history in Jira"
+                        .into(),
+                )),
                 Some(from) => self.enqueue_over(op.item_id, from, Some(op.write)),
                 None => Err(Error::Conflict(
                     "nothing to undo: it only added, or the ticket already said so".into(),
@@ -795,9 +806,25 @@ impl Store {
             me: self.me()?,
             ..Default::default()
         };
-        let recent = ago(30 * 86400);
+        let (recent, long) = (ago(30 * 86400), ago(90 * 86400));
+        // Each issue is a request of its own, and a few minutes make no difference.
+        let sentry_due: bool = self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM source_state
+                                WHERE board_id = ?1 AND source = 'sentry' AND error IS NULL AND at > ?2)",
+            params![board.id, ago(300)],
+            |r| r.get(0),
+        )?;
         for item in board_items(&self.conn, board.id)? {
-            if item.closed.is_some() && item.updated_at < recent {
+            let over = item.closed.is_some();
+            // Whether it fires again matters for longer than how its PR is doing.
+            for l in (item.links.iter())
+                .filter(|_| sentry_due && !(over && item.updated_at < long))
+                .filter(|l| l.kind == "sentry" && str_field(&l.reference, "resource") == "issue")
+            {
+                w.sentry
+                    .push((str_field(&l.reference, "id").into(), l.url.clone()));
+            }
+            if over && item.updated_at < recent {
                 continue;
             }
             w.tickets.extend(item.ticket.clone());
@@ -805,9 +832,6 @@ impl Store {
                 match l.kind.as_str() {
                     "jira" => _ = w.tickets.insert(str_field(&l.reference, "key").into()),
                     "github_pr" => w.prs.extend(derive::link_pr(l)),
-                    "sentry" if str_field(&l.reference, "resource") == "issue" => w
-                        .sentry
-                        .push((str_field(&l.reference, "id").into(), l.url.clone())),
                     _ => {}
                 }
             }
@@ -843,17 +867,23 @@ impl Store {
             if let Some(l) = &f.me.github {
                 set_me(c, "github", l, l)?;
             }
-            let lag = recent_writes(c)?;
+
             for t in f.tickets.iter().flatten() {
-                save_remote(c, &Remote::Ticket(caught_up(t, &lag)), true)?;
+                save_ticket(c, t)?;
             }
             for k in &f.missing {
                 c.execute("DELETE FROM remotes WHERE key = ?1", [ticket_key(k)])?;
             }
             for r in &f.referred {
                 match r {
-                    Remote::Ticket(t) => {
-                        save_remote(c, &Remote::Ticket(caught_up(t, &lag)), true)?;
+                    Remote::Ticket(t) => save_ticket(c, t)?,
+                    // GitHub is still working out whether it conflicts: what was known stands.
+                    Remote::Pr(p) if f.unsure.contains(&p.id()) => {
+                        let mut p = p.clone();
+                        if let Some(Remote::Pr(old)) = remote(c, &p.id().key())? {
+                            p.conflict = old.conflict;
+                        }
+                        save_remote(c, &Remote::Pr(p), true)?;
                     }
                     r => save_remote(c, r, true)?,
                 }
@@ -871,7 +901,13 @@ impl Store {
                 }
             }
             for (source, signals) in &f.signals {
-                let prefix = format!("signal:{source}/");
+                let prefix = format!("signal:{}/", signal_source(&board.slug, source));
+                let signals: Vec<Signal> = (signals.iter().cloned())
+                    .map(|s| Signal {
+                        source: signal_source(&board.slug, source),
+                        ..s
+                    })
+                    .collect();
                 let keep: HashSet<String> =
                     (signals.iter().map(|s| Remote::Signal(s.clone()).key())).collect();
                 for key in remotes(c)?.into_keys() {
@@ -880,7 +916,7 @@ impl Store {
                     }
                 }
                 for s in signals {
-                    save_remote(c, &Remote::Signal(s.clone()), true)?;
+                    save_remote(c, &Remote::Signal(s), true)?;
                 }
             }
             if board.sources.synced() {
@@ -964,11 +1000,19 @@ impl Store {
         let root = board.sources.docs.as_ref().map(|d| d.root.as_str());
         let ours = remotes.values().filter(|r| match r {
             Remote::Doc(d) => Some(d.root.as_str()) == root,
-            Remote::Signal(s) => board.sources.exec.iter().any(|e| e.name == s.source),
+            Remote::Signal(s) => {
+                (board.sources.exec.iter()).any(|e| s.source == signal_source(&board.slug, &e.name))
+            }
             _ => true,
         });
         let mut world = World::new(&me, synced, ours, &now);
         world.news = news(c)?;
+        world.jira_read = c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM source_state
+                            WHERE board_id = ?1 AND source = 'jira' AND at IS NOT NULL)",
+            [board.id],
+            |r| r.get(0),
+        )?;
         let started: HashSet<&str> = (world.tickets.values())
             .filter(|t| !matches!(t.phase, Phase::Todo | Phase::Wont))
             .filter_map(|t| t.parent.as_ref().map(|p| p.key.as_str()))
@@ -1145,15 +1189,29 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
     }
     let find = |items: &[Item], f: &dyn Fn(&Item) -> bool| items.iter().position(f);
 
-    for d in f.docs.iter().flat_map(|(_, docs)| docs) {
+    let docs = f.docs.iter().flat_map(|(_, docs)| docs);
+    // Two docs naming one ticket: the one that has it keeps it, and the other shows the clash.
+    let mut owner: HashMap<&str, &str> = HashMap::new();
+    for d in docs.clone() {
+        if let Some(k) = d.ticket.as_deref() {
+            let has = items.iter().any(|i| {
+                i.ticket.as_deref() == Some(k) && i.doc.as_deref() == Some(d.name.as_str())
+            });
+            if has || !owner.contains_key(k) {
+                owner.insert(k, &d.name);
+            }
+        }
+    }
+    for d in docs {
+        let names = (d.ticket.as_ref()).filter(|k| owner.get(k.as_str()) == Some(&d.name.as_str()));
         let by_doc = find(&items, &|i| i.doc.as_deref() == Some(&d.name));
-        let by_ticket =
-            (d.ticket.as_deref()).and_then(|k| find(&items, &|i| i.ticket.as_deref() == Some(k)));
+        let by_ticket = names.and_then(|k| find(&items, &|i| i.ticket.as_deref() == Some(k)));
         let at = match (by_doc, by_ticket) {
             // The doc and its ticket were two items until the doc named the ticket.
             (Some(a), Some(b)) if a != b => {
                 retire(tx, items[a].id, items[b].id)?;
                 items[b].doc = Some(d.name.clone());
+                items[b].waiting = items[b].waiting.take().or(items[a].waiting.take());
                 items.remove(a);
                 continue;
             }
@@ -1163,11 +1221,11 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
             Some(n) => {
                 items[n].doc = Some(d.name.clone());
                 // The doc says which ticket is its own, also when it no longer names one.
-                items[n].ticket.clone_from(&d.ticket);
+                items[n].ticket = names.cloned();
             }
             None => items.push(new_item(
                 d.title.clone(),
-                d.ticket.clone(),
+                names.cloned(),
                 Some(d.name.clone()),
                 None,
             )),
@@ -1200,10 +1258,16 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
     // A PR that was an item of its own may have been given its ticket since.
     let mut n = 0;
     while n < items.len() {
-        let of = (world.prs.iter())
-            .find(|p| items[n].ticket.is_none() && items[n].pr.as_ref() == Some(&p.id().key()))
-            .and_then(|p| world.ticket_of(p))
-            .and_then(|k| items.iter().find(|i| i.ticket.as_deref() == Some(k)));
+        let pr = (world.prs.iter())
+            .find(|p| items[n].ticket.is_none() && items[n].pr.as_ref() == Some(&p.id().key()));
+        let of = pr.and_then(|p| {
+            let key = world.ticket_of(p);
+            let doc = (world.docs.values()).find(|d| d.prs.contains(&p.id()));
+            items.iter().find(|i| {
+                (key.is_some() && i.ticket.as_deref() == key)
+                    || doc.is_some_and(|d| i.doc.as_ref() == Some(&d.name))
+            })
+        });
         match of {
             Some(into) if into.id != 0 => {
                 retire(tx, items[n].id, into.id)?;
@@ -1221,7 +1285,8 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
             if p.state.live()
                 && src.repos.contains(&p.repo)
                 && p.updated_at > recent
-                && Some(&p.author) == me.github.as_ref()
+                // Yours, or someone else's that waits on your review.
+                && me.github.as_ref().is_some_and(|m| *m == p.author || p.requested.contains(m))
                 && root.ticket().is_none()
                 && !claimed.contains(&key)
                 && !claimed.contains(&p.id().key())
@@ -1262,6 +1327,12 @@ fn retire(tx: &mut Tx, from: i64, into: i64) -> Result<()> {
         ..ItemState::of(&cur)
     };
     revise_item(tx, &cur, &gone)?;
+    let kept = item_by_id(&tx.tx, into)?;
+    for l in &cur.links {
+        if !kept.links.iter().any(|k| k.url == l.url) {
+            add_link(tx, into, &l.url, l.label.clone())?;
+        }
+    }
     tx.tx.execute(
         "UPDATE aliases SET into_id = ?2 WHERE into_id = ?1",
         [from, into],
@@ -1308,7 +1379,12 @@ fn back_up(path: &Path, version: i64) -> Result<()> {
         let at = chrono::Utc::now().format("%Y%m%dT%H%M%S");
         to = path.with_extension(format!("v{version}-backup-{at}.db"));
     }
-    Connection::open(path)?.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+    // Named as a backup only once it is whole.
+    let part = path.with_extension(format!("backup-{}.part", std::process::id()));
+    let _ = std::fs::remove_file(&part);
+    Connection::open(path)?.execute("VACUUM INTO ?1", [part.to_string_lossy()])?;
+    std::fs::rename(&part, &to)
+        .map_err(|e| Error::BadRequest(format!("cannot back up to {}: {e}", to.display())))?;
     Ok(())
 }
 
@@ -1569,31 +1645,24 @@ fn set_op(c: &Connection, id: i64, state: OpState, error: Option<&str>) -> Resul
     Ok(())
 }
 
-/// Confirmed writes that Jira's search may not show yet, by ticket.
-fn recent_writes(c: &Connection) -> Result<HashMap<String, Vec<Write>>> {
-    let mut stmt = c.prepare(
-        "SELECT target, write FROM ops
-         WHERE state = 'done' AND done_at > ?1 AND target IS NOT NULL ORDER BY id",
-    )?;
-    let mut out: HashMap<String, Vec<Write>> = HashMap::new();
-    for r in stmt.query_map([ago(INDEX_LAG_SECS)], |r| {
-        Ok((r.get::<_, String>(0)?, json_col(r, 1)?))
-    })? {
-        let (key, write) = r?;
-        out.entry(key).or_default().push(write);
-    }
-    Ok(out)
+/// Two boards may each run a source by the same name.
+fn signal_source(slug: &str, name: &str) -> String {
+    format!("{slug}.{name}")
 }
 
-fn caught_up(t: &Ticket, lag: &HashMap<String, Vec<Write>>) -> Ticket {
+/// Cache a fetched ticket, unless it is older than what is known: Jira's search trails its own
+/// writes. It also leaves out comments past the first few, which a direct read brought.
+fn save_ticket(c: &Connection, t: &Ticket) -> Result<()> {
     let mut t = t.clone();
-    for w in lag.get(&t.key).into_iter().flatten() {
-        // A description reads back differently from what was sent; the search will catch up.
-        if !matches!(w, Write::Description(_)) {
-            w.apply(&mut t);
+    if let Some(Remote::Ticket(old)) = remote(c, &ticket_key(&t.key))? {
+        if t.updated_at < old.updated_at {
+            return Ok(());
+        }
+        if t.updated_at == old.updated_at && old.comments.len() > t.comments.len() {
+            t.comments = old.comments;
         }
     }
-    t
+    save_remote(c, &Remote::Ticket(t), true)
 }
 
 fn remote(c: &Connection, key: &str) -> Result<Option<Remote>> {
@@ -1689,6 +1758,12 @@ fn claims(c: &Connection) -> Result<HashMap<i64, Claim>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+fn stale_at(beat: &str) -> Option<String> {
+    let at = chrono::DateTime::parse_from_rfc3339(beat).ok()?.to_utc();
+    let at = at + chrono::Duration::minutes(CLAIM_MINUTES);
+    Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
 fn marks(c: &Connection) -> Result<HashMap<i64, String>> {
     let mut stmt = c.prepare("SELECT item_id, at FROM marks")?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -1713,7 +1788,12 @@ fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
     let mut out: HashMap<i64, Local> = HashMap::new();
     let aliases = aliases(c)?;
     for (id, claim) in claims(c)? {
-        out.entry(id).or_default().claim = Some(claim);
+        let l = out.entry(id).or_default();
+        // An agent that went quiet leaves the work with you, which is news.
+        if claim.stale {
+            l.news_at = stale_at(&claim.beat);
+        }
+        l.claim = Some(claim);
     }
     for (id, at) in marks(c)? {
         out.entry(id).or_default().acked_at = Some(at);
@@ -1743,7 +1823,8 @@ fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
     ))?;
     for r in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
         let (id, at): (i64, String) = r?;
-        out.entry(id).or_default().news_at = Some(at);
+        let l = out.entry(id).or_default();
+        l.news_at = l.news_at.take().max(Some(at));
     }
     // What was said on an item that turned out to be another's shows there.
     for (from, into) in aliases {

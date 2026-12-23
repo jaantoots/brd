@@ -90,7 +90,7 @@ Before writing, the ticket is read; if the field no longer holds the value the o
 is written and the op fails saying so. If the answer is lost, the ticket is read again, and a new ticket is looked
 for by its title; nothing is resent without you. `z` undoes the last field change, unless someone has changed the
 field since. Jira offers no conditional update, so an edit in the moment between that read and the write can still
-be lost; its history keeps it. Undoing a description restores its words, not formatting that markdown can't hold.
+be lost; its history keeps it. A description isn't undone from here, as markdown can't hold all it may have had; Jira's history can.
 
 **Projection.** A ticket's wanted state follows from its doc and PRs: a track in `feature/` with a PR
 in review is In Review, otherwise In Progress; an epic with a started ticket is In Progress; priority is

@@ -542,3 +542,42 @@ fn filters_combine() {
         assert_eq!(Filter::parse(q).matches(&r), want, "{q}");
     }
 }
+
+#[test]
+fn merged_work_on_an_unstarted_ticket_is_closed_out_unless_it_is_shelved() {
+    let mut merged = pr(1, "PA-1: x");
+    merged.state = PrState::Merged;
+    let t = Remote::Ticket(ticket("PA-1", Phase::Todo));
+    let r = row(
+        &with_ticket("PA-1"),
+        Local::default(),
+        true,
+        &[t.clone(), Remote::Pr(merged.clone())],
+    );
+    assert_eq!(moves(&r), [(Turn::You, Verb::CloseOut)]);
+    let i = Item {
+        doc: Some("x".into()),
+        ..with_ticket("PA-1")
+    };
+    let d = Remote::Doc(doc("x", Stage::Backlog, Some("PA-1")));
+    let r = row(&i, Local::default(), true, &[t, d, Remote::Pr(merged)]);
+    assert_eq!(moves(&r), [(Turn::Queue, Verb::Queued)]);
+}
+
+#[test]
+fn your_failing_pr_on_someone_elses_ticket_is_yours() {
+    let mut t = ticket("PA-1", Phase::Review);
+    t.assignee = Some(person("ana"));
+    let mut p = pr(1, "PA-1: x");
+    p.ci = Ci::Fail;
+    let r = row(
+        &with_ticket("PA-1"),
+        Local::default(),
+        true,
+        &[Remote::Ticket(t), Remote::Pr(p)],
+    );
+    assert_eq!(
+        moves(&r),
+        [(Turn::You, Verb::FixCi), (Turn::Others, Verb::Theirs)]
+    );
+}

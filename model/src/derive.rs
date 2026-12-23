@@ -38,6 +38,8 @@ pub struct World<'a> {
     pub signals: Vec<&'a Signal>,
     /// When each remote, by key, last changed in a way worth telling.
     pub news: HashMap<String, String>,
+    /// Jira has answered at least once, so a ticket that isn't here isn't there.
+    pub jira_read: bool,
     /// RFC 3339, UTC.
     pub now: &'a str,
 }
@@ -59,6 +61,7 @@ impl<'a> World<'a> {
             sentry: HashMap::new(),
             signals: vec![],
             news: HashMap::new(),
+            jira_read: false,
             now,
         };
         for r in remotes {
@@ -243,7 +246,7 @@ impl<'a> World<'a> {
         let closed = next.first().is_some_and(|n| n.turn == Turn::Closed);
         // A ruling a doc leaves open can be set aside; an agent's question can't.
         let pressing = local.asks.iter().any(|a| a.answer.is_none())
-            || (next.iter()).any(|n| matches!(n.verb, Verb::Retry | Verb::Recurred));
+            || (next.iter()).any(|n| matches!(n.verb, Verb::Retry | Verb::Recurred | Verb::Chase));
         let updated_at = prs
             .iter()
             .map(|p| p.updated_at.as_str())
@@ -407,7 +410,7 @@ impl<'a> World<'a> {
         let gone = self.synced
             && ticket.is_none()
             && doc.is_none()
-            && (item.doc.is_some() || item.ticket.is_some());
+            && (item.doc.is_some() || (item.ticket.is_some() && self.jira_read));
         let pr_over = item.pr.is_some()
             && ticket.is_none()
             && !prs.is_empty()
@@ -493,7 +496,8 @@ impl<'a> World<'a> {
         let epic = ticket.is_some_and(|t| t.issue_type == "epic");
         let started = ticket.is_some_and(|t| matches!(t.phase, Phase::Progress | Phase::Review));
         let stage = doc.map(|d| d.stage);
-        let landed = !epic && !any && merged && (started || stage == Some(Stage::Feature));
+        let shelved = !started && matches!(stage, Some(Stage::Backlog | Stage::Design));
+        let landed = self.synced && !epic && !any && merged && !shelved;
         if !landed && (any || working.is_some() || item.waiting.is_some()) {
             return out;
         }
@@ -524,6 +528,23 @@ impl<'a> World<'a> {
     ) -> Vec<Drift> {
         let mut out = vec![];
         let Some(t) = ticket.filter(|_| self.synced) else {
+            if let Some(k) = doc
+                .and_then(|d| d.ticket.as_ref())
+                .filter(|_| ticket.is_none())
+            {
+                let known = self.tickets.contains_key(k.as_str());
+                out.push(Drift {
+                    field: "ticket".into(),
+                    have: k.clone(),
+                    want: if known {
+                        "its own: another doc has it"
+                    } else {
+                        "one that exists"
+                    }
+                    .into(),
+                    fix: None,
+                });
+            }
             if let Some(d) = doc.filter(|d| d.stage == Stage::Feature && d.ticket.is_none()) {
                 out.push(Drift {
                     field: "ticket".into(),

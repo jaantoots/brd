@@ -158,17 +158,23 @@ impl Jira {
                             .unwrap_or_default(),
                     )
                 };
-                let t = list.iter().find(|t| phase(t) == *to).ok_or_else(|| {
-                    let names: Vec<&str> = list
-                        .iter()
-                        .filter_map(|t| t["to"]["name"].as_str())
-                        .collect();
-                    Failed::Refused(format!(
-                        "{key} can't move to {}; it can to {}",
-                        to.name(),
-                        names.join(", ")
-                    ))
-                })?;
+                let name = |t: &Value| t["to"]["name"].as_str().unwrap_or_default().to_string();
+                let fits: Vec<&Value> = list.iter().filter(|t| phase(t) == *to).collect();
+                // Several statuses can mean the same to brd (In Progress, Blocked): only the one
+                // named so is meant.
+                let t = match fits.as_slice() {
+                    [one] => one,
+                    many => (many.iter())
+                        .find(|t| Phase::parse(&name(t)) == Some(*to))
+                        .ok_or_else(|| {
+                            let names: Vec<String> = list.iter().map(name).collect();
+                            Failed::Refused(format!(
+                                "{key} can't move to {} from here; it can to {}",
+                                to.name(),
+                                names.join(", ")
+                            ))
+                        })?,
+                };
                 let body = json!({"transition": {"id": t["id"]}});
                 self.call("POST", &format!("{path}/transitions"), Some(&body))?;
             }

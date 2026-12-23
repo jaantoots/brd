@@ -40,7 +40,10 @@ impl Remote {
                         .map(|p| p.name.clone())
                         .unwrap_or_default(),
                 ),
-                ("comments", t.comments.len().to_string()),
+                (
+                    "comment",
+                    t.comments.last().map(|c| c.id.clone()).unwrap_or_default(),
+                ),
             ],
             Self::Pr(p) => vec![
                 ("state", s(&p.state)),

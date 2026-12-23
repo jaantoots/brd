@@ -909,7 +909,8 @@ impl App {
             }
             let slug = self.slug()?;
             (self.s().view(&slug, true)?.rows.iter())
-                .filter(|r| r.drift.iter().any(|d| d.fix.is_some()))
+                // Other people's tickets are theirs to move, unless you name one.
+                .filter(|r| r.mine && r.drift.iter().any(|d| d.fix.is_some()))
                 .map(|r| r.id)
                 .collect()
         } else {

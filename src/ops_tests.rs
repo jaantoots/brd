@@ -106,7 +106,11 @@ fn answer(method: &str, path: &str, body: &Value) -> (u16, Value) {
             Some("transitions") => (
                 200,
                 json!({"transitions": [
-                {"id": "5", "to": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}}}]}),
+                {"id": "4", "to": {"name": "Blocked", "statusCategory": {"key": "indeterminate"}}},
+                {"id": "5", "to": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}}},
+                {"id": "6", "to": {"name": "Duplicate", "statusCategory": {"key": "done"}}},
+                {"id": "7", "to": {"name": "Cancelled as moot", "statusCategory": {"key": "done"}}},
+                {"id": "8", "to": {"name": "Obsolete", "statusCategory": {"key": "done"}}}]}),
             ),
             _ => (200, t.clone()),
         };
@@ -114,6 +118,7 @@ fn answer(method: &str, path: &str, body: &Value) -> (u16, Value) {
     if !key.starts_with("DEAD") {
         match sub {
             Some("transitions") => {
+                assert_eq!(body["transition"]["id"], "5", "not Blocked");
                 t["fields"]["status"] =
                     json!({"name": "In Progress", "statusCategory": {"key": "indeterminate"}});
             }
@@ -209,7 +214,7 @@ fn fields_land_and_the_cache_follows() {
         (r.phase, r.priority),
         (Some(Phase::Progress), Some(Priority::High))
     );
-    // A status the workflow doesn't offer from here is refused, naming what it does.
+    // Neither Duplicate nor Obsolete is what Done means, so it is refused, naming what there is.
     let op = send(&s, id, Write::Status(Phase::Done));
     assert!(op.error.unwrap().contains("In Progress"));
 }
@@ -234,7 +239,11 @@ fn someone_elses_change_is_not_overwritten() {
 #[test]
 fn a_lost_answer_is_checked_not_resent() {
     let (s, id) = setup("LOST-1");
-    let op = send(&s, id, Write::Comment("**done** in `x`".into()));
+    let op = send(
+        &s,
+        id,
+        Write::Comment("**done** in `x`, see [notes](../x.md)\n\n3. third".into()),
+    );
     assert_eq!((op.state, writes("LOST-1")), (OpState::Done, 1));
 
     // The same words again, never received: the first comment doesn't stand in for this one.
@@ -359,4 +368,12 @@ fn an_attempt_that_was_given_up_on_changes_nothing() {
     let second = s.next_op().unwrap().unwrap();
     s.finish_op(&first, Err("late".into())).unwrap();
     assert_eq!(s.op(second.id).unwrap().state, OpState::Sending);
+}
+
+#[test]
+fn a_replaced_description_is_not_undone_from_markdown() {
+    let (s, id) = setup("DESC-1");
+    let op = send(&s, id, Write::Description("new".into()));
+    assert_eq!(op.state, OpState::Done);
+    assert!(s.lock().unwrap().undo_op(op.id).is_err());
 }

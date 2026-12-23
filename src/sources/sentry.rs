@@ -30,7 +30,7 @@ pub fn read(wanted: &[(String, String)]) -> Result<Vec<Remote>> {
     if Credentials::load().is_none() {
         return Err("no Sentry token: run `sentry-cli login`".into());
     }
-    super::in_parallel(wanted, 1, |one| {
+    let found = super::in_parallel(wanted, 1, |one| {
         let (id, url) = &one[0];
         let Some(req) = Credentials::load().and_then(|c| issue_request(url, c)) else {
             return Ok(vec![]);
@@ -56,7 +56,12 @@ pub fn read(wanted: &[(String, String)]) -> Result<Vec<Remote>> {
             first_seen: ms(s("firstSeen")),
             last_seen: ms(s("lastSeen")),
         })])
-    })
+    })?;
+    // One may be gone or in another org; all of them means the token or the network.
+    if found.is_empty() {
+        return Err("Sentry: none of the linked issues could be read".into());
+    }
+    Ok(found)
 }
 
 struct Credentials {
