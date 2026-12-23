@@ -982,6 +982,12 @@ fn a_board_has_its_own_items_or_its_sources_and_only_its_own_are_numbered() {
     assert_eq!(left.iter().map(|r| r.id).collect::<Vec<_>>(), [ticketed.id]);
     assert_eq!(left[0].closed, None, "its ticket says whether it is over");
     assert_eq!(s.numbered(2).unwrap(), second.id, "kept in history");
+    let restore = ItemPatch {
+        deleted: Some(false),
+        ..Default::default()
+    };
+    assert!(s.patch_item(second.id, restore).is_err());
+    assert!(close(&mut s, ticketed.id, Outcome::Fixed, None).is_err());
 }
 
 #[test]
@@ -1025,6 +1031,34 @@ fn naming_another_outcome_keeps_when_it_closed() {
         ..Default::default()
     };
     s.patch_item(id, patch).unwrap();
+    let seen = |s: &Store| -> Option<String> {
+        let sql = "SELECT at FROM marks WHERE item_id = ?1";
+        s.conn
+            .query_row(sql, [id], |r| r.get(0))
+            .optional()
+            .unwrap()
+    };
+    let before = seen(&s);
     let c = close(&mut s, id, Outcome::HandedOff, Some("Ana")).unwrap();
     assert_eq!(c.closed.unwrap().at, at);
+    assert_eq!(seen(&s), before, "what happened since is still to be seen");
+}
+
+#[test]
+fn a_stack_goes_with_its_bottom_to_the_item_that_links_it() {
+    let mut s = store();
+    let mut upper = pr(2, "more of it");
+    (upper.base, upper.on_default) = ("b1".into(), false);
+    let prs = vec![pr(1, "loose"), upper];
+    sync(&mut s, vec![], vec![], prs.clone());
+    let loose = s.rows(&s.board("synced").unwrap()).unwrap();
+    assert_eq!((loose.len(), loose[0].prs.len()), (1, 2));
+    // Both link one Jira issue, written differently.
+    s.add_link(loose[0].id, "http://j.example/browse/PA-9", None)
+        .unwrap();
+    let links = [prs[0].url.as_str(), "https://j.example/browse/PA-9"];
+    let on_call = add(&mut s, "on call", &links);
+    sync(&mut s, vec![], vec![], prs);
+    assert!(s.rows(&s.board("synced").unwrap()).unwrap().is_empty());
+    assert_eq!(s.row(on_call.id).unwrap().prs.len(), 2);
 }

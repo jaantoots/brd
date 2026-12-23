@@ -358,6 +358,19 @@ impl Store {
             let cur = item_by_id(&tx.tx, id)?;
             check_rev("item", &called(&cur), cur.rev, patch.base_rev)?;
             let mut next = ItemState::of(&cur);
+            let sourced = board_by_id(&tx.tx, cur.board_id)?.sources.synced();
+            if sourced && matches!(patch.closed, Some(Some(_))) {
+                return Err(Error::BadRequest(format!(
+                    "{} closes with its ticket, doc or PR",
+                    called(&cur)
+                )));
+            }
+            let own = cur.ticket.is_none() && cur.doc.is_none() && cur.pr.is_none();
+            if sourced && own && cur.deleted && patch.deleted == Some(false) {
+                return Err(Error::BadRequest(
+                    "its board takes its items from its sources now".into(),
+                ));
+            }
             if let Some(t) = patch.title {
                 next.title = one_line("title", &t)?;
             }
@@ -369,7 +382,8 @@ impl Store {
             }
             if let Some(c) = patch.closed {
                 next.closed = c.map(|c| check_closed(c, &cur)).transpose()?;
-                if is_you(tx.actor) {
+                // Naming another outcome is neither.
+                if is_you(tx.actor) && next.closed.is_some() != cur.closed.is_some() {
                     // Your own close needs no look from you; opening it again puts it back in play.
                     look(&tx.tx, id, next.closed.is_some())?;
                 }
@@ -695,9 +709,9 @@ impl Store {
     pub fn enqueue_label(&mut self, item_id: i64, pr: &str, l: Labelling) -> Result<Option<Op>> {
         let item_id = canonical(&self.conn, item_id)?;
         self.write(|tx| {
-            let Some(Remote::Pr(p)) = remote(&tx.tx, pr)? else {
+            if !matches!(remote(&tx.tx, pr)?, Some(Remote::Pr(_))) {
                 return Err(Error::NotFound(format!("no PR {pr} here")));
-            };
+            }
             let same = |o: &Op| matches!(&o.write, Write::Label(x) if x.name == l.name);
             let live: Vec<Op> = ops_on(&tx.tx, pr)?.into_iter().filter(same).collect();
             for o in &live {
@@ -705,18 +719,11 @@ impl Store {
                     set_op(&tx.tx, o.id, OpState::Dropped, None)?;
                 }
             }
-            let sending = (live.iter().rev()).find(|o| o.state == OpState::Sending);
-            let now = match sending.map(|o| &o.write) {
-                Some(Write::Label(s)) => s.on,
-                _ => p.label(&l.name).is_some(),
-            };
-            // One on its way may yet fail, or have been abandoned.
-            if sending.is_none() && now == l.on {
-                return Ok(None);
-            }
+            // Asked of GitHub even when the PR as last read already says so. Only a write that
+            // changed something can be undone, and what it changed was the opposite.
             let prior = Write::Label(Labelling {
                 name: l.name.clone(),
-                on: now,
+                on: !l.on,
             });
             insert_op(tx, item_id, Some(pr), &Write::Label(l), Some(&prior)).map(Some)
         })
@@ -1535,7 +1542,11 @@ fn retire(tx: &mut Tx, from: i64, into: i64) -> Result<()> {
     revise_item(tx, &cur, &gone)?;
     let kept = item_by_id(&tx.tx, into)?;
     for l in &cur.links {
-        if !kept.links.iter().any(|k| k.url == l.url) {
+        let same = |k: &Link| match k.kind.as_str() {
+            "url" => k.url == l.url,
+            _ => (&k.kind, &k.reference) == (&l.kind, &l.reference),
+        };
+        if !kept.links.iter().any(same) {
             add_link(tx, into, &l.url, l.label.clone())?;
         }
     }

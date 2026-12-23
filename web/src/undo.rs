@@ -72,9 +72,12 @@ impl Back {
 pub async fn undo(d: &Done) -> Result<()> {
     match &d.back {
         Back::Ops(ids) => {
+            // One that can't be doesn't keep the rest from it.
+            let mut refused = None;
             for id in ids.iter().rev() {
-                api::op(*id, "undo").await?;
+                refused = api::op(*id, "undo").await.err().or(refused);
             }
+            return refused.map_or(Ok(()), Err);
         }
         Back::Priority(p) => _ = api::priority(d.item, *p).await?,
         Back::Mark(at) => _ = api::unack(d.item, at.clone()).await?,

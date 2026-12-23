@@ -58,6 +58,11 @@ pub fn markable(r: &Row) -> (Vec<&RowPr>, Vec<&RowPr>) {
         .partition(|p| !p.is.contains(&Is::Ready))
 }
 
+/// A ticket that the doc names and can't have: another doc has it, or it doesn't exist.
+pub fn misnamed(r: &Row) -> Option<&Drift> {
+    (r.drift.iter()).find(|d| r.key.is_none() && d.field == "ticket" && d.have != "none")
+}
+
 /// The key that shows more of a fact, or settles it.
 pub fn key(r: &Row, is: Is) -> Option<Act> {
     Some(match is {
@@ -65,6 +70,7 @@ pub fn key(r: &Row, is: Is) -> Option<Act> {
         Is::Refused => Act::Retry,
         Is::Recurred => Act::GoSentry,
         Is::Due | Is::Waiting => Act::Hold,
+        Is::Differs if misnamed(r).is_some() => Act::GoDoc,
         Is::Differs if r.key.is_none() => Act::Ticket,
         Is::Differs if r.drift.iter().any(|d| d.fix.is_some()) => Act::Diff,
         _ => return None,

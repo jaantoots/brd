@@ -125,10 +125,10 @@ pub const KEYS: &[Key] = keys! {
         |c| row(c, |r| r.key.is_some() || r.stage.is_some());
     ["c"] Comment "comment" "comment on the ticket" ticket;
     ["t"] Ticket "ticket" "create its ticket in Jira; shown first"
-        |c| row(c, |r| r.key.is_none() && r.kind != "pr") && c.jira.is_some_and(|j| j.project.is_some());
+        |c| row(c, |r| r.key.is_none() && r.kind != "pr" && facts::misnamed(r).is_none()) && c.jira.is_some_and(|j| j.project.is_some());
     ["m"] Mark "mark ready" "label its PRs ready for approval; shown first"
         |c| row(c, |r| facts::markable(r) != (vec![], vec![]));
-    ["w"] Hold "wait" "wait on someone, or until a date" |c| row(c, |r| !over(r));
+    ["w"] Hold "wait" "wait on someone, or until a date" |c| row(c, |r| r.status != Status::Closed);
     ["x"] Close "close" "close with an outcome, or reopen"
         |c| row(c, |_| c.local);
     ["e"] Ack "seen" "mark seen, until something changes" |c| row(c, |r| r.unread || r.is(Is::Recurred));
@@ -169,10 +169,6 @@ pub const KEYS: &[Key] = keys! {
     [":"] Command "command" "run a command by name" always;
     ["?"] Keys "keys" "this map" always;
 };
-
-fn over(r: &Row) -> bool {
-    r.closed.is_some() || r.phase.is_some_and(Phase::closed)
-}
 
 pub fn url_of(r: &Row) -> Option<&str> {
     (r.url.as_deref())

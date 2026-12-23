@@ -148,10 +148,12 @@ impl<'a> World<'a> {
             .copied()
             .filter(|p| {
                 let root = self.root(p);
-                match (&item.ticket, self.ticket_of(p)) {
-                    (Some(k), Some(t)) if *k == t => true,
+                let of = self.ticket_of(p);
+                match (&item.ticket, &of) {
+                    (Some(k), Some(t)) if k == t => true,
                     _ => {
                         named.contains(&p.id().key())
+                            || (of.is_none() && named.contains(&root.id().key()))
                             || item.pr.as_ref().is_some_and(|k| *k == root.id().key())
                     }
                 }

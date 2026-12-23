@@ -263,7 +263,11 @@ pub fn against(d: &Drift) -> AnyView {
                 let class = Phase::parse(&d.have).map_or("", class_of_phase);
                 view! { <span class=format!("value {class}")>{ic(i, &d.have)}</span> }.into_any()
             }
-            None => ic(icons::JIRA, "ticket"),
+            None => {
+                let key = (d.have != "none").then(|| d.have.clone());
+                view! { <span class="change" title=d.want.clone()>{ic(icons::JIRA, "ticket")} {key}</span> }
+                    .into_any()
+            }
         },
     }
 }

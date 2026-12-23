@@ -16,6 +16,8 @@ struct Fake {
     writes: Vec<String>,
     /// By PR number.
     labels: HashMap<u64, Vec<String>>,
+    /// PR 503 doesn't show its label the first time it is read after being given one.
+    lagging: bool,
 }
 
 static FAKE: LazyLock<Mutex<Fake>> = LazyLock::new(|| {
@@ -163,7 +165,7 @@ fn raw(key: &str, status: &str, category: &str) -> Value {
         "updated": "2026-12-20T00:00:00.000+0000"}})
 }
 
-/// PR 403 may not be labelled, and labelling 502 works without saying so.
+/// PR 403 may not be labelled, and labelling 502 or 503 works without saying so.
 fn github(method: &str, path: &str, body: &Value) -> (u16, Value) {
     let mut f = FAKE.lock().unwrap();
     if path == "/gh/graphql" {
@@ -177,7 +179,9 @@ fn github(method: &str, path: &str, body: &Value) -> (u16, Value) {
             .unwrap())
         .parse()
         .unwrap();
+        let hidden = n == 503 && std::mem::take(&mut f.lagging);
         let labels: Vec<Value> = (f.labels.get(&n).into_iter().flatten())
+            .filter(|_| !hidden)
             .map(|l| json!({"name": l}))
             .collect();
         let pr = json!({"number": n, "title": "x", "url": "u", "state": "OPEN", "isDraft": n == 77,
@@ -200,7 +204,8 @@ fn github(method: &str, path: &str, body: &Value) -> (u16, Value) {
     } else {
         of.retain(|l| Some(l.as_str()) != segs.clone().nth(1));
     }
-    (if n == 502 { 502 } else { 200 }, json!([]))
+    f.lagging |= n == 503;
+    (if n > 500 { 502 } else { 200 }, json!([]))
 }
 
 #[test]
@@ -245,8 +250,8 @@ fn a_label_goes_to_github_and_comes_off_again() {
         let p = s.lock().unwrap().pr(key).unwrap().unwrap();
         p.label("ready-for-approval").is_some()
     };
-    // 502: GitHub took it and the answer was lost.
-    for n in [1, 502] {
+    // GitHub took it and the answer was lost; 503 is also slow to show it.
+    for n in [1, 502, 503] {
         let (s, id, key) = setup(n);
         let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
         let op = run(&s, op);
@@ -255,13 +260,6 @@ fn a_label_goes_to_github_and_comes_off_again() {
             (OpState::Done, true),
             "{:?}",
             op.error
-        );
-        assert!(
-            s.lock()
-                .unwrap()
-                .enqueue_label(id, &key, on(true))
-                .unwrap()
-                .is_none()
         );
         let back = s.lock().unwrap().undo_op(op.id).unwrap();
         assert_eq!(run(&s, back).state, OpState::Done);
@@ -286,7 +284,18 @@ fn a_label_goes_to_github_and_comes_off_again() {
     s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
     s.lock().unwrap().next_op().unwrap();
     let again = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
-    assert_eq!((run(&s, again).state, has(&s, &key)), (OpState::Done, true));
+    let again = run(&s, again);
+    assert_eq!((again.state, has(&s, &key)), (OpState::Done, true));
+    let back = s.lock().unwrap().undo_op(again.id).unwrap();
+    assert_eq!((run(&s, back).state, has(&s, &key)), (OpState::Done, false));
+    // Taken off on GitHub since it was last read: put on again, not taken for done.
+    let (s, id, key) = setup(9);
+    let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+    run(&s, op);
+    FAKE.lock().unwrap().labels.remove(&9);
+    let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+    assert_eq!(run(&s, op).state, OpState::Done);
+    assert!(FAKE.lock().unwrap().labels.contains_key(&9));
     // Already there: not this op's to take off.
     let (s, id, key) = setup(5);
     let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();

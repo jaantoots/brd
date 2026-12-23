@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 
+use super::jira::Failed;
 use super::{Result, agent, in_parallel};
 use crate::creds;
 use brd_model::*;
@@ -20,7 +21,7 @@ const FOUND: &str = "...on PullRequest{number updatedAt state repository{name ow
 const PR: &str = "fragment P on PullRequest{number title url state isDraft updatedAt mergeable \
     reviewDecision baseRefName headRefName additions deletions author{login} \
     repository{name owner{login} defaultBranchRef{name}} \
-    commits(last:1){nodes{commit{authoredDate statusCheckRollup{state}}}} labels(first:50){nodes{name}} \
+    commits(last:1){nodes{commit{authoredDate statusCheckRollup{state}}}} labels(first:100){nodes{name}} \
     labelled:timelineItems(last:50,itemTypes:[LABELED_EVENT]){nodes{...on LabeledEvent{ \
     createdAt actor{login} label{name}}}} \
     reviewThreads(first:100){nodes{isResolved}} \
@@ -156,7 +157,7 @@ impl Github {
     }
 
     /// Put a label on a PR or take it off.
-    pub fn label(&self, id: &PrId, l: &Labelling) -> Result<()> {
+    pub fn label(&self, id: &PrId, l: &Labelling) -> std::result::Result<(), Failed> {
         let at = format!(
             "{}/repos/{}/{}/issues/{}/labels",
             self.api, id.owner, id.repo, id.number
@@ -176,16 +177,20 @@ impl Github {
             .header("User-Agent", "brd")
             .call()
         };
-        let mut res = sent.map_err(|e| format!("GitHub: {e}"))?;
+        let mut res = sent.map_err(|e| Failed::Lost(format!("GitHub: {e}")))?;
         if res.status().is_success() {
             return Ok(());
         }
         let status = res.status().as_u16();
         let why: Value = res.body_mut().read_json().unwrap_or_default();
-        Err(format!(
+        let why = format!(
             "GitHub: {status} {}",
             why["message"].as_str().unwrap_or_default()
-        ))
+        );
+        Err(match status {
+            500.. => Failed::Lost(why),
+            _ => Failed::Refused(why),
+        })
     }
 
     /// PRs, each with whether GitHub knows yet if it conflicts.

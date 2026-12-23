@@ -452,6 +452,11 @@ pub fn mark(s: &mut Store, id: i64, m: &MarkRequest) -> store::Result<Vec<Op>> {
 /// Create the ticket an item lacks, from its doc or its brief.
 pub fn new_ticket(s: &mut Store, id: i64, parent: Option<String>) -> store::Result<Option<Op>> {
     let d = s.detail(id)?;
+    if let (None, Some(k)) = (&d.row.key, d.doc.as_ref().and_then(|x| x.ticket.as_ref())) {
+        return Err(store::Error::Conflict(format!(
+            "the doc already names {k}, which isn't its own; correct that first"
+        )));
+    }
     let mut description = match &d.doc {
         Some(doc) => derive::project(doc),
         None => d.row.brief.clone(),

@@ -394,7 +394,7 @@ impl App {
                 OpState::Failed => {
                     failed += 1;
                     let why = op.error.unwrap_or_default();
-                    eprintln!("{name}: {} not written. {why}", op.write.field());
+                    eprintln!("{name}: {} failed. {why}", op.write.field());
                 }
                 OpState::Dropped => {
                     println!("{name}: a later {} replaced this one", op.write.field())
@@ -699,8 +699,10 @@ impl App {
                 let id = self.item(&reference)?;
                 let row = self.s().row(id)?;
                 // A PR's name means that PR, never the rest of its item.
-                let prs = match reference.trim().split_once('#') {
-                    Some((repo, n)) if !repo.is_empty() && n.parse::<u64>().is_ok() => {
+                let reference = reference.trim();
+                let branch = |p: &&RowPr| p.pr.state.live() && p.pr.head == reference;
+                let prs = match reference.split_once('#') {
+                    Some((repo, n)) if !repo.is_empty() => {
                         let named = |p: &&RowPr| {
                             let id = p.pr.id();
                             let full = format!("{}/{}", id.owner, id.repo);
@@ -715,13 +717,13 @@ impl App {
                         };
                         vec![p.pr.id().key()]
                     }
-                    _ => vec![],
+                    // So does its branch's.
+                    _ => (row.prs.iter().filter(branch))
+                        .map(|p| p.pr.id().key())
+                        .collect(),
                 };
                 let m = MarkRequest { prs, on: !off };
                 let ops = server::mark(&mut self.s(), id, &m)?;
-                if ops.is_empty() {
-                    println!("{}: already so", row.name());
-                }
                 self.send(ops)?;
             }
             Cmd::Ticket { reference, epic } => {

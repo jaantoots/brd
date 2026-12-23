@@ -112,7 +112,17 @@ fn label(store: &Mutex<Store>, op: &Op, l: &Labelling) -> Result<OpDone, String>
         return Err(format!("{} isn't open for review", id.short()));
     }
     let sent = api.label(&id, l);
-    match api.one(&id) {
+    let mut now = api.one(&id);
+    if matches!(sent, Err(Failed::Lost(_))) {
+        for pause in [1, 4, 10] {
+            if now.as_ref().is_ok_and(done) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(pause));
+            now = api.one(&id);
+        }
+    }
+    match now {
         Ok(p) if done(&p) => Ok(OpDone::Labelled(p, true)),
         Ok(p) => {
             sent?;
