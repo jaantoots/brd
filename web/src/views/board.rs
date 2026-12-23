@@ -27,6 +27,9 @@ pub struct BoardCtx {
     pub columns: Memo<Vec<Column>>,
     /// Column whose quick-add input is open.
     adding_in: RwSignal<Option<String>>,
+    /// The one quick-add draft: it survives closing the input and follows it between lanes.
+    new_title: RwSignal<String>,
+    adding: RwSignal<bool>,
 }
 
 impl BoardCtx {
@@ -276,6 +279,8 @@ pub fn BoardView() -> impl IntoView {
         board,
         columns,
         adding_in: RwSignal::new(None),
+        new_title: RwSignal::new(String::new()),
+        adding: RwSignal::new(false),
     };
     provide_context(ctx);
 
@@ -419,7 +424,6 @@ fn LaneView(
     let nav = use_navigate();
     let slug = drag.ctx.slug;
     let body = NodeRef::new();
-    let new_title = RwSignal::new(String::new()); // outlives closing the quick-add input
     let is_target = Memo::new(move |_| {
         let lane = lane.read();
         drag.target
@@ -500,7 +504,7 @@ fn LaneView(
             </div>
             <div class="lane-body" node_ref=body>
                 <Show when=move || drag.ctx.adding_in.get().is_some_and(|k| k == key.get())>
-                    <QuickAdd ctx=drag.ctx status=key title=new_title />
+                    <QuickAdd ctx=drag.ctx status=key />
                 </Show>
                 <For each=move || lane.get().items key=|it| it.id let:it>
                     {
@@ -578,8 +582,8 @@ fn Card(
 
 /// Inline input at the top of a lane, toggled by the lane's "+".
 #[component]
-fn QuickAdd(ctx: BoardCtx, status: Memo<String>, title: RwSignal<String>) -> impl IntoView {
-    let busy = RwSignal::new(false);
+fn QuickAdd(ctx: BoardCtx, status: Memo<String>) -> impl IntoView {
+    let (title, busy) = (ctx.new_title, ctx.adding);
     let input = NodeRef::new();
     focus_on_mount::<Input>(input);
     let submit = move || {
