@@ -956,6 +956,13 @@ fn a_label_isnt_undone_by_a_read_from_before_it() {
     op.write.apply_to_pr(&mut new, &op);
     new.updated_at = "2999-01-01T00:00:00.000Z".into();
     s.finish_op(&op, Ok(OpDone::Labelled(new, true))).unwrap();
+    let b = s.board("synced").unwrap();
+    let unsure = Fetched {
+        unsure: HashSet::from([old.id()]),
+        referred: vec![Remote::Pr(old.clone())],
+        ..Default::default()
+    };
+    s.apply(&b, unsure).unwrap();
     sync(&mut s, vec![], vec![], vec![old]);
     assert!(s.pr(&key).unwrap().unwrap().label("ready").is_some());
 }

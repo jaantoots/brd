@@ -681,7 +681,8 @@ impl Store {
                 Some(Write::Label(s)) => s.on,
                 _ => p.label(&l.name).is_some(),
             };
-            if now == l.on {
+            // One on its way may yet fail, or have been abandoned.
+            if sending.is_none() && now == l.on {
                 return Ok(None);
             }
             let prior = Write::Label(Labelling {
@@ -988,6 +989,10 @@ impl Store {
             for r in &f.referred {
                 match r {
                     Remote::Ticket(t) => save_ticket(c, t, true)?,
+                    // Fetched before a label that brd has put on it since.
+                    Remote::Pr(p)
+                        if matches!(remote(c, &p.id().key())?,
+                            Some(Remote::Pr(old)) if old.updated_at > p.updated_at) => {}
                     // GitHub is still working out whether it conflicts: what was known stands.
                     Remote::Pr(p) if f.unsure.contains(&p.id()) => {
                         let mut p = p.clone();
@@ -996,10 +1001,6 @@ impl Store {
                         }
                         save_remote(c, &Remote::Pr(p), true)?;
                     }
-                    // Fetched before a label that brd has put on it since.
-                    Remote::Pr(p)
-                        if matches!(remote(c, &p.id().key())?,
-                            Some(Remote::Pr(old)) if old.updated_at > p.updated_at) => {}
                     r => save_remote(c, r, true)?,
                 }
             }

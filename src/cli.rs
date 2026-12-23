@@ -689,7 +689,7 @@ impl App {
                 let row = self.s().row(id)?;
                 // A PR's name means that PR, never the rest of its item.
                 let prs = match reference.trim().split_once('#') {
-                    Some((repo, n)) if !repo.is_empty() => {
+                    Some((repo, n)) if !repo.is_empty() && n.parse::<u64>().is_ok() => {
                         let named = |p: &&RowPr| {
                             let id = p.pr.id();
                             let full = format!("{}/{}", id.owner, id.repo);
@@ -698,9 +698,10 @@ impl App {
                                     .iter()
                                     .any(|r| r.eq_ignore_ascii_case(repo))
                         };
-                        let p = row.prs.iter().find(named);
-                        let p =
-                            p.with_context(|| format!("{} has no PR {reference}", row.name()))?;
+                        let found: Vec<&RowPr> = row.prs.iter().filter(named).collect();
+                        let [p] = found[..] else {
+                            bail!("{} has {} PRs named {reference}", row.name(), found.len());
+                        };
                         vec![p.pr.id().key()]
                     }
                     _ => vec![],

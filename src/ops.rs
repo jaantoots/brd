@@ -47,11 +47,12 @@ pub fn run_queued(store: &Mutex<Store>) -> store::Result<usize> {
 fn settle(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
     let why = "brd stopped before this was confirmed";
     if let Write::Label(l) = &op.write {
-        // Not done again: it may have landed, and been taken back since.
+        // Not done again: it may have landed, and been taken back since. Nor ours to undo: who
+        // did it can't be told.
         let p = Github::new()?.one(&target(store, op)?)?;
         let landed = p.label(&l.name).is_some() == l.on;
         return landed
-            .then_some(OpDone::Labelled(p, true))
+            .then_some(OpDone::Labelled(p, false))
             .ok_or(why.into());
     }
     let (api, item, board) = context(store, op)?;
@@ -118,12 +119,16 @@ fn label(store: &Mutex<Store>, op: &Op, l: &Labelling) -> Result<OpDone, String>
             // GitHub took it and doesn't show it yet.
             let mut p = p;
             op.write.apply_to_pr(&mut p, op);
+            // Newer than any read from before it.
+            p.updated_at = p.updated_at.max(op.at.clone());
             Ok(OpDone::Labelled(p, true))
         }
         Err(e) => {
             sent?;
             let mut p = before;
             op.write.apply_to_pr(&mut p, op);
+            // Newer than any read from before it.
+            p.updated_at = p.updated_at.max(op.at.clone());
             eprintln!("brd: {} was labelled, but not read again: {e}", id.short());
             Ok(OpDone::Labelled(p, true))
         }
