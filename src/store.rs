@@ -669,7 +669,8 @@ impl Store {
             let Some(Remote::Pr(p)) = remote(&tx.tx, pr)? else {
                 return Err(Error::NotFound(format!("no PR {pr} here")));
             };
-            let live = ops_on(&tx.tx, pr)?;
+            let same = |o: &Op| matches!(&o.write, Write::Label(x) if x.name == l.name);
+            let live: Vec<Op> = ops_on(&tx.tx, pr)?.into_iter().filter(same).collect();
             for o in &live {
                 if matches!(o.state, OpState::Queued | OpState::Failed) {
                     set_op(&tx.tx, o.id, OpState::Dropped, None)?;
@@ -995,6 +996,10 @@ impl Store {
                         }
                         save_remote(c, &Remote::Pr(p), true)?;
                     }
+                    // Fetched before a label that brd has put on it since.
+                    Remote::Pr(p)
+                        if matches!(remote(c, &p.id().key())?,
+                            Some(Remote::Pr(old)) if old.updated_at > p.updated_at) => {}
                     r => save_remote(c, r, true)?,
                 }
             }

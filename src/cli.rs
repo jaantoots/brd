@@ -687,11 +687,25 @@ impl App {
             Cmd::Ready { reference, off } => {
                 let id = self.item(&reference)?;
                 let row = self.s().row(id)?;
-                let one = (row.prs.iter()).find(|p| p.pr.id().short() == reference);
-                let m = MarkRequest {
-                    prs: one.map(|p| p.pr.id().key()).into_iter().collect(),
-                    on: !off,
+                // A PR's name means that PR, never the rest of its item.
+                let prs = match reference.trim().split_once('#') {
+                    Some((repo, n)) if !repo.is_empty() => {
+                        let named = |p: &&RowPr| {
+                            let id = p.pr.id();
+                            let full = format!("{}/{}", id.owner, id.repo);
+                            n == id.number.to_string()
+                                && [&id.repo, &full]
+                                    .iter()
+                                    .any(|r| r.eq_ignore_ascii_case(repo))
+                        };
+                        let p = row.prs.iter().find(named);
+                        let p =
+                            p.with_context(|| format!("{} has no PR {reference}", row.name()))?;
+                        vec![p.pr.id().key()]
+                    }
+                    _ => vec![],
                 };
+                let m = MarkRequest { prs, on: !off };
                 let ops = server::mark(&mut self.s(), id, &m)?;
                 if ops.is_empty() {
                     println!("{}: already so", row.name());

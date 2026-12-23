@@ -66,14 +66,6 @@ pub fn asked(o: &Op) -> String {
     }
 }
 
-/// Where a write that failed was going.
-pub fn refuser(r: &Row) -> &'static str {
-    match failed(r).next().map(|o| &o.write) {
-        Some(Write::Label(_)) => "GitHub",
-        _ => "Jira",
-    }
-}
-
 /// PRs that can be said to be ready for approval, and those said to be.
 pub fn markable(r: &Row) -> (Vec<&RowPr>, Vec<&RowPr>) {
     (r.prs.iter())
@@ -105,7 +97,7 @@ pub fn words(r: &Row, f: &Fact) -> String {
         Is::Question => format!("{on} asks: {}", open_ask(r).map_or("", |a| &a.question)),
         Is::Refused => {
             let all: Vec<String> = failed(r).map(asked).collect();
-            format!("{} refused {}", refuser(r), all.join(", "))
+            format!("refused: {}", all.join(", "))
         }
         Is::Recurred => format!("{on} fired again after the close{more}"),
         Is::Ruling if f.count > 1 => format!("{} rulings open in the doc", f.count),

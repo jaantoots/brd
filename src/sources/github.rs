@@ -155,7 +155,7 @@ impl Github {
         (found.map(|(p, _)| p)).ok_or_else(|| format!("GitHub has no {}", id.short()))
     }
 
-    /// Put a label on a PR or take it off. Either is the same done twice.
+    /// Put a label on a PR or take it off.
     pub fn label(&self, id: &PrId, l: &Labelling) -> Result<()> {
         let at = format!(
             "{}/repos/{}/{}/issues/{}/labels",
@@ -177,8 +177,7 @@ impl Github {
             .call()
         };
         let mut res = sent.map_err(|e| format!("GitHub: {e}"))?;
-        // Taking off one that isn't there.
-        if res.status().is_success() || !l.on && res.status().as_u16() == 404 {
+        if res.status().is_success() {
             return Ok(());
         }
         let status = res.status().as_u16();

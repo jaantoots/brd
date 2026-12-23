@@ -935,3 +935,27 @@ fn rules_this_version_refuses_dont_shut_the_board() {
     s.conn.execute("UPDATE rules SET text = 'old'", []).unwrap();
     assert_eq!(s.view("synced", false).unwrap().rows.len(), 1);
 }
+
+#[test]
+fn a_label_isnt_undone_by_a_read_from_before_it() {
+    let mut s = store();
+    let old = pr(1, "loose");
+    sync(&mut s, vec![], vec![], vec![old.clone()]);
+    let id = s.find(None, "r#1").unwrap()[0];
+    let key = old.id().key();
+    let l = |name: &str| Labelling {
+        name: name.into(),
+        on: true,
+    };
+    let op = s.enqueue_label(id, &key, l("ready")).unwrap().unwrap();
+    // Another label's write is its own.
+    let other = s.enqueue_label(id, &key, l("other")).unwrap().unwrap();
+    assert_eq!(s.op(op.id).unwrap().state, OpState::Queued);
+    s.drop_op(other.id).unwrap();
+    let mut new = old.clone();
+    op.write.apply_to_pr(&mut new, &op);
+    new.updated_at = "2999-01-01T00:00:00.000Z".into();
+    s.finish_op(&op, Ok(OpDone::Labelled(new, true))).unwrap();
+    sync(&mut s, vec![], vec![], vec![old]);
+    assert!(s.pr(&key).unwrap().unwrap().label("ready").is_some());
+}

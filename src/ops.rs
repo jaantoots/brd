@@ -45,10 +45,15 @@ pub fn run_queued(store: &Mutex<Store>) -> store::Result<usize> {
 
 /// What Jira says became of a write whose sender died.
 fn settle(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
+    let why = "brd stopped before this was confirmed";
     if let Write::Label(l) = &op.write {
-        return label(store, op, l);
+        // Not done again: it may have landed, and been taken back since.
+        let p = Github::new()?.one(&target(store, op)?)?;
+        let landed = p.label(&l.name).is_some() == l.on;
+        return landed
+            .then_some(OpDone::Labelled(p, true))
+            .ok_or(why.into());
     }
-    let why = "brd stopped before Jira confirmed this";
     let (api, item, board) = context(store, op)?;
     if matches!(op.write, Write::Create(_)) {
         let t = api.created_by(&marker(op))?;
@@ -85,13 +90,17 @@ fn context(store: &Mutex<Store>, op: &Op) -> Result<(Jira, Item, Board), String>
     Ok((Jira::new(site)?, item, board))
 }
 
-/// A label is either there or not, so an answer that was lost is settled by looking, and an
-/// abandoned one by doing it again.
-fn label(store: &Mutex<Store>, op: &Op, l: &Labelling) -> Result<OpDone, String> {
-    let id = (op.target.as_deref())
+/// The PR a label goes on.
+fn target(store: &Mutex<Store>, op: &Op) -> Result<PrId, String> {
+    let known = (op.target.as_deref())
         .and_then(|k| store.lock().expect("store lock").pr(k).ok()?)
-        .ok_or("the PR isn't known here any more")?
-        .id();
+        .ok_or("the PR isn't known here any more")?;
+    Ok(known.id())
+}
+
+/// A label is either there or not, so an answer that was lost is settled by looking.
+fn label(store: &Mutex<Store>, op: &Op, l: &Labelling) -> Result<OpDone, String> {
+    let id = target(store, op)?;
     let api = Github::new()?;
     let done = |p: &Pr| p.label(&l.name).is_some() == l.on;
     let before = api.one(&id)?;

@@ -275,6 +275,12 @@ fn a_label_goes_to_github_and_comes_off_again() {
         assert!(op.error.unwrap().contains(why));
         assert!(s.lock().unwrap().row(id).unwrap().is(Is::Refused));
     }
+    // Abandoned before it was sent: told, and not done again unasked.
+    let (s, id, key) = setup(6);
+    let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+    s.lock().unwrap().next_op().unwrap();
+    assert_eq!(run(&s, op).state, OpState::Failed);
+    assert!(!has(&s, &key) && !FAKE.lock().unwrap().labels.contains_key(&6));
     // Already there: not this op's to take off.
     let (s, id, key) = setup(5);
     let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
