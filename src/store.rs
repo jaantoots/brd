@@ -324,6 +324,10 @@ impl Store {
             }
             if let Some(c) = patch.closed {
                 next.closed = c.map(|c| check_closed(c, &cur)).transpose()?;
+                if is_you(tx.actor) {
+                    // Your own close needs no look from you; opening it again puts it back in play.
+                    look(&tx.tx, id, next.closed.is_some())?;
+                }
                 if next.closed.is_some() {
                     next.waiting = None;
                     tx.tx
@@ -711,6 +715,14 @@ impl Store {
                 }
                 OpDone::Wrote(t) => {
                     note_push(&tx.tx, op)?;
+                    if let Write::Status(to) = &op.write
+                        && is_you(&op.actor)
+                    {
+                        let was = matches!(op.from, Some(Write::Status(p)) if p.closed());
+                        if to.closed() || was {
+                            look(&tx.tx, op.item_id, to.closed())?;
+                        }
+                    }
                     save_remote(&tx.tx, &Remote::Ticket(t), news)?;
                 }
             }
@@ -969,7 +981,10 @@ impl Store {
             .map(|board| {
                 let rows = self.rows(&board)?;
                 let n = |t| rows.iter().filter(|r| r.turn() == t && !r.quiet).count() as u32;
+                let pressing =
+                    |r: &&Row| r.turn() == Turn::You && !r.quiet && !r.next[0].verb.housekeeping();
                 Ok(BoardSummary {
+                    pressing: rows.iter().filter(pressing).count() as u32,
                     you: n(Turn::You),
                     agents: n(Turn::Agents),
                     others: n(Turn::Others),
@@ -1768,6 +1783,20 @@ fn marks(c: &Connection) -> Result<HashMap<i64, String>> {
     let mut stmt = c.prepare("SELECT item_id, at FROM marks")?;
     let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Mark an item as seen now, or as not looked at.
+fn look(c: &Connection, id: i64, seen: bool) -> Result<()> {
+    if seen {
+        c.execute(
+            "INSERT INTO marks (item_id, at) VALUES (?1, ?2)
+             ON CONFLICT (item_id) DO UPDATE SET at = excluded.at",
+            params![id, now()],
+        )?;
+    } else {
+        c.execute("DELETE FROM marks WHERE item_id = ?1", [id])?;
+    }
+    Ok(())
 }
 
 /// When each remote last changed.

@@ -4,13 +4,31 @@ use comrak::nodes::{AstNode, ListType, NodeValue};
 use comrak::{Arena, Options, parse_document};
 use serde_json::{Value, json};
 
+/// A document's text, where a single line break is only where the source was wrapped.
 pub fn from_markdown(src: &str) -> Value {
+    convert(src, false)
+}
+
+/// Text typed as a message, where a line break is meant.
+pub fn from_message(src: &str) -> Value {
+    convert(src, true)
+}
+
+fn convert(src: &str, hardbreaks: bool) -> Value {
     let arena = Arena::new();
     let mut o = Options::default();
     o.extension.table = true;
     o.extension.strikethrough = true;
     o.extension.autolink = true;
     let root = parse_document(&arena, src, &o);
+    if hardbreaks {
+        for n in root.descendants() {
+            let mut data = n.data.borrow_mut();
+            if matches!(data.value, NodeValue::SoftBreak) {
+                data.value = NodeValue::LineBreak;
+            }
+        }
+    }
     json!({"type": "doc", "version": 1, "content": blocks(root)})
 }
 
@@ -334,6 +352,14 @@ mod tests {
         assert_eq!(
             to_markdown(&from_markdown("one\ntwo [x](../docs/x.md)")),
             "one two x"
+        );
+    }
+
+    #[test]
+    fn a_message_keeps_its_lines() {
+        assert_eq!(
+            to_markdown(&from_message("one\ntwo\n\nthree")),
+            "one\ntwo\n\nthree"
         );
     }
 

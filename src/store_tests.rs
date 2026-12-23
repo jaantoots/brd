@@ -853,3 +853,21 @@ fn a_new_ticket_a_sync_saw_first_is_one_item() {
     assert_eq!(s.find(None, "PA-5").unwrap(), [idea]);
     assert_eq!(names(&s).len(), 1);
 }
+
+#[test]
+fn your_close_settles_older_news_and_opening_it_again_undoes_that() {
+    let mut s = store();
+    let id = add(&mut s, "x", &[]).id;
+    s.actor = "claude".into();
+    s.add_occurrence(id, Occurrence::default()).unwrap();
+    s.actor = "web".into();
+    close(&mut s, id, Outcome::NoAction, None).unwrap();
+    assert_eq!(s.row(id).unwrap().next[0].verb, Verb::Closed);
+    let open = ItemPatch {
+        closed: Some(None),
+        ..Default::default()
+    };
+    s.patch_item(id, open).unwrap();
+    let r = s.row(id).unwrap();
+    assert_eq!((r.next[0].verb, r.quiet), (Verb::PickUp, false));
+}

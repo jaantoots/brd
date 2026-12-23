@@ -187,7 +187,7 @@ impl Jira {
                 fields(json!({"description": adf::from_markdown(d)}))?;
             }
             Write::Comment(c) => {
-                let body = json!({"body": adf::from_markdown(c)});
+                let body = json!({"body": adf::from_message(c)});
                 self.call("POST", &format!("{path}/comment"), Some(&body))?;
             }
             Write::Create(_) => return Err(Failed::Refused("a create has no key yet".into())),

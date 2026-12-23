@@ -524,6 +524,8 @@ pub struct BoardView {
 pub struct BoardSummary {
     #[serde(flatten)]
     pub board: Board,
+    /// Of `you`, those that hold someone or something up.
+    pub pressing: u32,
     pub you: u32,
     pub agents: u32,
     pub others: u32,
@@ -588,6 +590,10 @@ impl Turn {
 }
 
 impl Verb {
+    /// Tidying up: nobody waits for it.
+    pub fn housekeeping(self) -> bool {
+        matches!(self, Self::Check | Self::Fold | Self::Sync)
+    }
     pub fn words(self) -> &'static str {
         match self {
             Self::Answer => "answer",
