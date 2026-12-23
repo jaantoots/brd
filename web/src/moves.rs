@@ -1,0 +1,300 @@
+//! What Space does to a row, and how to say it.
+
+use brd_model::*;
+
+/// The action behind a move.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Do {
+    /// Let an agent's default stand.
+    Answer(i64, String),
+    /// An ask without a default: type or choose.
+    Reply,
+    Retry(Vec<i64>),
+    Url(String),
+    /// The track doc, on its host.
+    Doc,
+    /// Ask whether the ticket is done.
+    Done,
+    /// Without a ticket: ask how it ended.
+    Close,
+    Ack,
+    Chase,
+    /// Push the fields that disagree, never the description.
+    Push,
+    /// Open the diff: only the description is left to push, and that is its own choice.
+    Diff,
+    Show,
+    Nothing,
+}
+
+pub struct Move {
+    pub act: Do,
+    pub words: String,
+    /// Why the last try failed.
+    pub error: Option<String>,
+}
+
+pub fn open_ask(r: &Row) -> Option<&Ask> {
+    r.asks.iter().find(|a| a.answer.is_none())
+}
+
+pub fn failed(r: &Row) -> impl Iterator<Item = &Op> {
+    r.ops.iter().filter(|o| o.state == OpState::Failed)
+}
+
+pub fn sending(r: &Row) -> impl Iterator<Item = &Op> {
+    (r.ops.iter()).filter(|o| matches!(o.state, OpState::Queued | OpState::Sending))
+}
+
+/// Fields brd can bring in line, the description apart.
+pub fn fields(r: &Row) -> impl Iterator<Item = &Drift> {
+    r.drift
+        .iter()
+        .filter(|d| d.fix.is_some() && d.field != "description")
+}
+
+pub fn mine(r: &Row) -> bool {
+    !r.quiet && r.next.iter().any(|n| n.turn == Turn::You)
+}
+
+/// Yours, but nobody is held up by it.
+pub fn housekeeping(v: Verb) -> bool {
+    matches!(v, Verb::Sync | Verb::Fold | Verb::Check)
+}
+
+pub fn first_name(name: &str) -> &str {
+    name.split_whitespace().next().unwrap_or(name)
+}
+
+pub fn of(r: &Row, n: &Next) -> Move {
+    let on = n.target.as_deref().unwrap_or_default();
+    let more = match n.count {
+        0 | 1 => String::new(),
+        c => format!(", {} more", c - 1),
+    };
+    let link = || n.url.clone().map_or(Do::Show, Do::Url);
+    let mut error = None;
+    let (act, words) = match n.verb {
+        _ if n.turn != Turn::You => (Do::Nothing, waits(r, n)),
+        Verb::Answer => match open_ask(r) {
+            Some(Ask {
+                id,
+                default: Some(d),
+                ..
+            }) => (Do::Answer(*id, d.clone()), format!("answer “{d}”")),
+            Some(_) => (Do::Reply, format!("answer {on}")),
+            None => (
+                n.url.clone().map_or(Do::Doc, Do::Url),
+                match n.count {
+                    0 | 1 => format!("open {on} to rule on it"),
+                    c => format!("open {on} to rule on {c} questions"),
+                },
+            ),
+        },
+        Verb::Retry => {
+            let ops: Vec<&Op> = failed(r).collect();
+            error = ops.first().and_then(|o| o.error.clone());
+            let what: Vec<String> = ops
+                .iter()
+                .map(|o| match &o.write {
+                    Write::Comment(_) => "the comment".into(),
+                    Write::Description(_) => "the description".into(),
+                    Write::Create(_) => "creating the ticket".into(),
+                    w => format!("{} {}", w.field(), w.text()),
+                })
+                .collect();
+            (
+                Do::Retry(ops.iter().map(|o| o.id).collect()),
+                format!("retry {}", what.join(", ")),
+            )
+        }
+        Verb::Recurred => (link(), format!("open {on} in Sentry{more}: it fired again")),
+        Verb::Merge => (link(), format!("open {on} to merge it{more}")),
+        Verb::FixCi => (link(), format!("open {on}: CI fails{more}")),
+        Verb::Rebase => (link(), format!("open {on}: it conflicts{more}")),
+        Verb::Address => (link(), format!("open {on}: review to address{more}")),
+        Verb::ReviewPr => (link(), format!("open {on} to review it{more}")),
+        Verb::Finish => (link(), format!("open draft {on}{more}")),
+        Verb::CloseOut if r.key.is_some() => (Do::Done, "close out: its PRs landed".into()),
+        Verb::CloseOut => (Do::Close, "close: its PRs landed".into()),
+        Verb::Fold => (
+            Do::Doc,
+            format!("open {on} to fold it: the ticket is closed"),
+        ),
+        Verb::Chase => (Do::Chase, format!("chase {on}, or wait longer")),
+        Verb::Check => (
+            Do::Ack,
+            match Outcome::parse(on) {
+                Some(o) => format!("mark seen: {}", o.name().to_lowercase()),
+                None => "mark seen: closed".into(),
+            },
+        ),
+        Verb::Start if r.stage.is_some() => (Do::Doc, "open the doc and start".into()),
+        Verb::Start => (
+            r.url.clone().map_or(Do::Show, Do::Url),
+            "open the ticket and start".into(),
+        ),
+        Verb::PickUp => (Do::Show, "look into it".into()),
+        Verb::Sync => {
+            let set: Vec<String> = (fields(r))
+                .map(|d| format!("{} {} → {}", d.field, d.have.to_lowercase(), d.want))
+                .collect();
+            if set.is_empty() {
+                (Do::Diff, "see what the doc changes in Jira".into())
+            } else {
+                (Do::Push, format!("set {} in Jira", set.join(", ")))
+            }
+        }
+        _ => (Do::Show, n.verb.words().into()),
+    };
+    Move { act, words, error }
+}
+
+/// Where it is, when there is nothing for you to do.
+fn waits(r: &Row, n: &Next) -> String {
+    let on = n.target.as_deref().unwrap_or_default();
+    let more = match n.count {
+        0 | 1 => String::new(),
+        c => format!(" and {} more", c - 1),
+    };
+    let agent = || {
+        r.claim
+            .as_ref()
+            .map_or("an agent".into(), |c| c.actor.clone())
+    };
+    match n.verb {
+        Verb::Working => format!("{} is on it", agent()),
+        Verb::FixCi => format!("{} has {on}{more}: CI fails", agent()),
+        Verb::Rebase => format!("{} has {on}{more}: conflict", agent()),
+        Verb::Address => format!("{} has {on}{more}: review to address", agent()),
+        Verb::Finish => format!("{} has draft {on}{more}", agent()),
+        Verb::Fold | Verb::CloseOut | Verb::Start | Verb::PickUp => {
+            format!("{} has it: {}", agent(), n.verb.words())
+        }
+        Verb::Review => format!("{on}{more} in review"),
+        Verb::Stacked => format!("{on}{more} behind another PR"),
+        Verb::Wait => match r.waiting.as_ref().and_then(|w| w.until.as_ref()) {
+            Some(u) if u != on => format!("waiting on {on} until {u}"),
+            _ => format!("waiting on {on}"),
+        },
+        Verb::Theirs => format!("with {on}"),
+        Verb::Held => "designed, held behind its trigger".into(),
+        Verb::Closed => match &r.closed {
+            Some(c) => c.outcome.name().to_lowercase(),
+            None => "closed".into(),
+        },
+        v => v.words().into(),
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A row with nothing on it.
+    pub fn row(id: i64) -> Row {
+        Row {
+            id,
+            rev: 1,
+            key: Some(format!("PA-{id}")),
+            url: None,
+            title: "t".into(),
+            kind: "task".into(),
+            stage: None,
+            phase: Some(Phase::Todo),
+            priority: None,
+            assignee: None,
+            mine: true,
+            parent: None,
+            next: vec![],
+            prs: vec![],
+            drift: vec![],
+            claim: None,
+            asks: vec![],
+            ops: vec![],
+            sentry: vec![],
+            signals: vec![],
+            links: vec![],
+            brief: String::new(),
+            seen: vec![],
+            waiting: None,
+            closed: None,
+            unread: false,
+            quiet: false,
+            updated_at: "2026-12-23T00:00:00Z".into(),
+        }
+    }
+
+    pub fn next(turn: Turn, verb: Verb, target: &str) -> Next {
+        Next {
+            turn,
+            verb,
+            target: Some(target.into()),
+            url: None,
+            count: 1,
+            since: None,
+        }
+    }
+
+    #[test]
+    fn a_rulings_doc_is_opened_not_answered() {
+        let mut n = next(Turn::You, Verb::Answer, "drafts");
+        n.url = Some("https://x/drafts.md".into());
+        assert_eq!(of(&row(1), &n).act, Do::Url("https://x/drafts.md".into()));
+    }
+
+    #[test]
+    fn a_default_stands_and_its_absence_asks() {
+        let mut r = row(1);
+        let mut ask = Ask {
+            id: 7,
+            item_id: 1,
+            at: String::new(),
+            by: "claude".into(),
+            question: "?".into(),
+            options: vec!["A".into()],
+            default: Some("A".into()),
+            answer: None,
+            answered_at: None,
+        };
+        let n = next(Turn::You, Verb::Answer, "claude");
+        r.asks = vec![ask.clone()];
+        assert_eq!(of(&r, &n).act, Do::Answer(7, "A".into()));
+        ask.default = None;
+        r.asks = vec![ask];
+        assert_eq!(of(&r, &n).act, Do::Reply);
+    }
+
+    #[test]
+    fn space_never_pushes_a_description() {
+        let mut r = row(1);
+        let n = next(Turn::You, Verb::Sync, "description");
+        r.drift = vec![Drift {
+            field: "description".into(),
+            have: "last pushed".into(),
+            want: "doc changed since".into(),
+            fix: Some(Write::Description("x".into())),
+        }];
+        assert_eq!(of(&r, &n).act, Do::Diff);
+        r.drift.push(Drift {
+            field: "status".into(),
+            have: "To do".into(),
+            want: "In progress".into(),
+            fix: Some(Write::Status(Phase::Progress)),
+        });
+        let m = of(&r, &n);
+        assert_eq!(m.act, Do::Push);
+        assert_eq!(m.words, "set status to do → In progress in Jira");
+    }
+
+    #[test]
+    fn what_agents_and_others_do_is_nothing_for_space() {
+        for (turn, verb) in [
+            (Turn::Agents, Verb::FixCi),
+            (Turn::Others, Verb::Theirs),
+            (Turn::Queue, Verb::Held),
+        ] {
+            assert_eq!(of(&row(1), &next(turn, verb, "x")).act, Do::Nothing);
+        }
+    }
+}

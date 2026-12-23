@@ -1,35 +1,21 @@
-//! Typed client for the brd HTTP API, live updates, and refetching queries.
+//! Typed client for the brd HTTP API and its live event stream.
 
 use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, LazyLock};
 
 use brd_model::*;
 use gloo_net::http::{Method, RequestBuilder};
-use leptos::prelude::*;
-use leptos::task::spawn_local;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 use web_sys::{EventSource, MessageEvent};
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ApiError {
-    pub status: u16,
-    pub message: String,
-}
-
-impl ApiError {
-    pub fn conflict(&self) -> bool {
-        self.status == 409
-    }
-}
+pub struct ApiError(pub String);
 
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(&self.0)
     }
 }
 
@@ -40,120 +26,135 @@ async fn send<T: DeserializeOwned>(
     path: String,
     body: Option<&impl Serialize>,
 ) -> Result<T> {
-    let failed = |status, message: String| ApiError { status, message };
     let req = RequestBuilder::new(&format!("/api{path}")).method(method);
     let req = match body {
         Some(b) => req.json(b),
         None => req.build(),
     }
-    .map_err(|e| failed(0, e.to_string()))?;
-    let unreachable = |_| failed(0, "Cannot reach brd server".into());
+    .map_err(|e| ApiError(e.to_string()))?;
+    let unreachable = |_| ApiError("brd isn't answering".into());
     let res = req.send().await.map_err(unreachable)?;
-    let status = res.status();
     let text = res.text().await.map_err(unreachable)?;
     if !res.ok() {
-        let error = serde_json::from_str::<Value>(&text)
+        let said = serde_json::from_str::<Value>(&text)
             .ok()
             .and_then(|v| Some(v.get("error")?.as_str()?.to_string()));
-        return Err(failed(
-            status,
-            error.unwrap_or_else(|| format!("{status} {}", res.status_text())),
-        ));
+        return Err(ApiError(said.unwrap_or_else(|| {
+            format!("{} {}", res.status(), res.status_text())
+        })));
     }
-    serde_json::from_str(&text).map_err(|e| failed(status, format!("Unexpected response: {e}")))
+    serde_json::from_str(&text).map_err(|e| ApiError(format!("unexpected response: {e}")))
 }
 
 async fn get<T: DeserializeOwned>(path: String) -> Result<T> {
     send(Method::GET, path, None::<&()>).await
 }
 
+async fn post<T: DeserializeOwned>(path: String, body: &impl Serialize) -> Result<T> {
+    send(Method::POST, path, Some(body)).await
+}
+
+/// The part of an action's reply that `name` holds.
+fn part<T: DeserializeOwned>(mut v: Value, name: &str) -> Result<T> {
+    serde_json::from_value(v[name].take())
+        .map_err(|e| ApiError(format!("unexpected response: {e}")))
+}
+
 fn enc(s: &str) -> String {
     js_sys::encode_uri_component(s).into()
 }
 
-pub async fn boards(all: bool) -> Result<Vec<Board>> {
-    get(format!("/boards{}", if all { "?all=1" } else { "" })).await
+pub async fn boards() -> Result<Vec<BoardSummary>> {
+    get("/boards".into()).await
 }
 
-pub async fn create_board(b: &NewBoard) -> Result<Board> {
-    send(Method::POST, "/boards".into(), Some(b)).await
+/// The board with everything on it, closed and set aside included.
+pub async fn view(slug: &str) -> Result<BoardView> {
+    get(format!("/boards/{}?all=1", enc(slug))).await
 }
 
-pub async fn board(slug: String, deleted: bool) -> Result<BoardWithItems> {
-    let query = if deleted { "?deleted=1" } else { "" };
-    get(format!("/boards/{}{query}", enc(&slug))).await
+pub async fn people(slug: &str, q: &str) -> Result<Vec<Person>> {
+    get(format!("/boards/{}/people?q={}", enc(slug), enc(q))).await
 }
 
-pub async fn patch_board(slug: &str, p: &BoardPatch) -> Result<Board> {
-    send(Method::PATCH, format!("/boards/{}", enc(slug)), Some(p)).await
+pub async fn sync(slug: &str) -> Result<Value> {
+    post(format!("/boards/{}/sync", enc(slug)), &json!({})).await
 }
 
-pub async fn board_history(slug: String) -> Result<Vec<HistoryEntry>> {
-    get(format!("/boards/{}/history", enc(&slug))).await
+pub async fn detail(id: i64) -> Result<Detail> {
+    get(format!("/items/{id}")).await
 }
 
-pub async fn board_activity(slug: String) -> Result<Vec<ActivityEntry>> {
-    get(format!("/boards/{}/activity", enc(&slug))).await
+pub async fn create(slug: &str, new: &NewItem) -> Result<Row> {
+    post(format!("/boards/{}/items", enc(slug)), new).await
 }
 
-pub async fn create_item(slug: &str, it: &NewItem) -> Result<Item> {
-    send(
-        Method::POST,
-        format!("/boards/{}/items", enc(slug)),
-        Some(it),
-    )
-    .await
-}
-
-/// `id` is the raw route segment; the server rejects anything that isn't an item id.
-pub async fn item(id: String) -> Result<Item> {
-    get(format!("/items/{}", enc(&id))).await
-}
-
-pub async fn patch_item(id: i64, p: &ItemPatch) -> Result<Item> {
+pub async fn patch(id: i64, p: &ItemPatch) -> Result<Row> {
     send(Method::PATCH, format!("/items/{id}"), Some(p)).await
 }
 
-pub async fn item_history(id: String) -> Result<Vec<HistoryEntry>> {
-    get(format!("/items/{}/history", enc(&id))).await
+/// Acknowledge; returns the mark it replaced.
+pub async fn ack(id: i64) -> Result<Option<String>> {
+    part(post(format!("/items/{id}/ack"), &json!({})).await?, "prior")
 }
 
-pub async fn add_link(item_id: i64, l: &NewLink) -> Result<Link> {
-    send(Method::POST, format!("/items/{item_id}/links"), Some(l)).await
+pub async fn unack(id: i64, prior: Option<String>) -> Result<Value> {
+    post(format!("/items/{id}/unack"), &json!({ "at": prior })).await
 }
 
-pub async fn patch_link(id: i64, p: &LinkPatch) -> Result<Link> {
-    send(Method::PATCH, format!("/links/{id}"), Some(p)).await
+pub async fn release(id: i64) -> Result<Value> {
+    post(format!("/items/{id}/release"), &json!({})).await
 }
 
-pub async fn remove_link(id: i64) -> Result<Link> {
-    send(Method::DELETE, format!("/links/{id}"), None::<&()>).await
+pub async fn link(id: i64, url: &str) -> Result<Value> {
+    let link = NewLink {
+        url: url.into(),
+        label: None,
+    };
+    post(format!("/items/{id}/links"), &link).await
 }
 
-pub async fn parse_link(url: &str) -> Result<ParsedLink> {
-    get(format!("/parse-link?url={}", enc(url))).await
+pub async fn write(id: i64, w: &Write) -> Result<Option<Op>> {
+    part(post(format!("/items/{id}/write"), w).await?, "op")
 }
 
-// --- live updates -----------------------------------------------------------
-
-/// Notifies on every new transaction, and on every (re)connect since changes made while
-/// disconnected emit no event. All queries refetch on it.
-static CHANGED: LazyLock<ArcTrigger> = LazyLock::new(ArcTrigger::new);
-static CONNECTED: LazyLock<ArcRwSignal<bool>> = LazyLock::new(|| ArcRwSignal::new(false));
-
-pub fn connected() -> bool {
-    CONNECTED.get()
+/// Set where it is stated: the doc when there is one, and the ticket.
+pub async fn priority(id: i64, p: Priority) -> Result<Option<Op>> {
+    part(post(format!("/items/{id}/priority"), &p).await?, "op")
 }
 
-/// Open the shared event stream; it lives as long as the page and retries on its own.
-pub fn start_events() {
+pub async fn push(id: i64, p: &PushRequest) -> Result<Vec<Op>> {
+    part(post(format!("/items/{id}/push"), p).await?, "ops")
+}
+
+pub async fn ticket(id: i64) -> Result<Option<Op>> {
+    part(post(format!("/items/{id}/ticket"), &json!({})).await?, "op")
+}
+
+pub async fn answer(ask: i64, text: &str) -> Result<Ask> {
+    post(format!("/asks/{ask}/answer"), &json!({ "answer": text })).await
+}
+
+/// `retry`, `drop` or `undo`.
+pub async fn op(id: i64, act: &str) -> Result<Option<Op>> {
+    post(format!("/ops/{id}/{act}"), &json!({})).await
+}
+
+/// Open the event stream; it lives as long as the page and reconnects on its own. `changed` also
+/// runs on every (re)connect, since changes made while disconnected emit no event.
+pub fn listen(changed: impl Fn() + 'static, connected: impl Fn(bool) + 'static) {
     let es = EventSource::new("/api/events").expect("valid event stream URL");
-    let on_open = Closure::<dyn Fn()>::new(|| {
-        CONNECTED.set(true);
-        CHANGED.notify();
+    let connected = std::rc::Rc::new(connected);
+    let changed = std::rc::Rc::new(changed);
+    let on_open = Closure::<dyn Fn()>::new({
+        let (connected, changed) = (connected.clone(), changed.clone());
+        move || {
+            connected(true);
+            changed();
+        }
     });
-    let on_error = Closure::<dyn Fn()>::new(|| CONNECTED.set(false));
-    let on_change = Closure::<dyn Fn(MessageEvent)>::new(|_| CHANGED.notify());
+    let on_error = Closure::<dyn Fn()>::new(move || connected(false));
+    let on_change = Closure::<dyn Fn(MessageEvent)>::new(move |_| changed());
     es.set_onopen(Some(on_open.as_ref().unchecked_ref()));
     es.set_onerror(Some(on_error.as_ref().unchecked_ref()));
     es.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref())
@@ -162,86 +163,4 @@ pub fn start_events() {
     on_error.forget();
     on_change.forget();
     std::mem::forget(es);
-}
-
-// --- queries ----------------------------------------------------------------
-
-type Fetch<T> = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<T>>>> + Send + Sync>;
-
-/// A GET that refetches on live updates and when a signal read by `fetch` changes.
-/// `data` keeps the last good value while refetching and after an error.
-pub struct Query<T: Send + Sync + 'static> {
-    pub data: RwSignal<Option<T>>,
-    pub error: RwSignal<Option<ApiError>>,
-    fetch: StoredValue<Fetch<T>>,
-    seq: StoredValue<u64>,
-}
-
-impl<T: Send + Sync + 'static> Clone for Query<T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-impl<T: Send + Sync + 'static> Copy for Query<T> {}
-
-impl<T: Send + Sync + 'static> Query<T> {
-    pub fn new<F>(fetch: impl Fn() -> F + Send + Sync + 'static) -> Self
-    where
-        F: Future<Output = Result<T>> + 'static,
-    {
-        let fetch: Fetch<T> = Arc::new(move || Box::pin(fetch()));
-        let q = Self {
-            data: RwSignal::new(None),
-            error: RwSignal::new(None),
-            fetch: StoredValue::new(fetch),
-            seq: StoredValue::new(0),
-        };
-        Effect::new(move || {
-            CHANGED.track();
-            spawn_local(q.run());
-        });
-        q
-    }
-
-    /// Start a fetch now; the newest one wins. A no-op once the owning view is gone.
-    fn run(self) -> impl Future<Output = ()> {
-        let started = self.fetch.try_get_value().map(|fetch| {
-            self.seq.update_value(|n| *n += 1);
-            (fetch(), self.seq.get_value())
-        });
-        async move {
-            let Some((response, seq)) = started else {
-                return;
-            };
-            let result = response.await;
-            if self.seq.try_get_value() != Some(seq) {
-                return;
-            }
-            match result {
-                Ok(v) => {
-                    self.data.set(Some(v));
-                    self.error.set(None);
-                }
-                Err(e) => self.error.set(Some(e)),
-            }
-        }
-    }
-
-    pub async fn refetched(self) {
-        untrack(move || self.run()).await;
-    }
-
-    pub fn refetch(self) {
-        spawn_local(self.refetched());
-    }
-}
-
-impl<T: Send + Sync + 'static> Query<T> {
-    /// The error to show in place of data: only when nothing has loaded yet.
-    pub fn load_error(self) -> Option<String> {
-        self.data
-            .with(Option::is_none)
-            .then(|| self.error.get().map(|e| e.to_string()))
-            .flatten()
-    }
 }

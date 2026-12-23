@@ -1,56 +1,67 @@
 //! brd web UI: a client-side Leptos app over the HTTP API (see DESIGN.md "Web UI").
 
+mod act;
 mod api;
-mod components;
-mod format;
-mod lane_layout;
-mod toast;
-mod util;
-mod views;
+mod app;
+mod dom;
+mod groups;
+mod icons;
+mod input;
+mod item;
+mod keys;
+mod line;
+mod list;
+mod marks;
+mod md;
+mod mode;
+mod moves;
+mod side;
+mod time;
+mod undo;
+mod words;
 
 use leptos::prelude::*;
-use leptos_router::components::{ParentRoute, Route, Router, Routes};
-use leptos_router::path;
+use leptos_router::components::Router;
 use wasm_bindgen::JsCast;
 
-use toast::Toasts;
-use views::board::BoardView;
-use views::boards::Boards;
-use views::item::ItemPanel;
-use views::settings::BoardSettings;
-
 fn main() {
-    api::start_events();
     let root = document()
         .get_element_by_id("root")
         .expect("#root in index.html")
         .unchecked_into();
-    leptos::mount::mount_to(root, App).forget();
+    leptos::mount::mount_to(root, || {
+        view! {
+            <Router>
+                <Page />
+            </Router>
+        }
+    })
+    .forget();
 }
 
 #[component]
-fn App() -> impl IntoView {
+fn Page() -> impl IntoView {
+    let app = app::App::provide();
+    input::listen(app);
+    let item = Memo::new(move |_| app.place.with(|p| p.item.is_some()));
+    let side = Memo::new(move |_| item.get() && app.beside.with(Option::is_some));
+    Effect::new(move || {
+        let here = app.place.with(|p| p.slug.clone());
+        let title = app.boards.with(|all| {
+            let b = all.iter().find(|b| b.board.slug == here)?;
+            Some(match b.you {
+                0 => b.board.name.clone(),
+                n => format!("{n} · {}", b.board.name),
+            })
+        });
+        document().set_title(&title.unwrap_or_else(|| "brd".into()));
+    });
     view! {
-        <Router>
-            <Routes fallback=NotFound>
-                <Route path=path!("/") view=Boards />
-                <ParentRoute path=path!("/b/:slug") view=BoardView>
-                    <Route path=path!("") view=|| () />
-                    <Route path=path!("i/:id") view=ItemPanel />
-                    <Route path=path!("settings") view=BoardSettings />
-                </ParentRoute>
-            </Routes>
-        </Router>
-        <Toasts />
-    }
-}
-
-#[component]
-fn NotFound() -> impl IntoView {
-    view! {
-        <div class="empty">
-            <p>"Not found."</p>
-            <a href="/">"Boards"</a>
+        <div id="panes" class:item=item class:side=side>
+            <list::List />
+            {move || item.get().then(|| view! { <item::Item /> })}
+            {move || side.get().then(|| view! { <side::Side /> })}
         </div>
+        <line::Foot />
     }
 }
