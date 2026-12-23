@@ -131,3 +131,26 @@ pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
     }
     store.lock().expect("store lock").apply(&board, f)
 }
+
+/// Read only the docs, and store them only if they changed: cheap enough to do every few seconds,
+/// so an edited doc shows almost at once.
+pub fn docs_only(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
+    let board = store.lock().expect("store lock").board(slug)?;
+    let Some(src) = &board.sources.docs else {
+        return Ok(());
+    };
+    let Ok(read) = docs::read(&src.root) else {
+        return Ok(()); // the full pass says why
+    };
+    let mut s = store.lock().expect("store lock");
+    if s.docs(&src.root)? == read {
+        return Ok(());
+    }
+    s.apply(
+        &board,
+        Fetched {
+            docs: Some((src.root.clone(), read)),
+            ..Default::default()
+        },
+    )
+}

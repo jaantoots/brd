@@ -185,6 +185,10 @@ fn write_block(b: &Value, indent: &str, out: &mut String) {
             out.push('\n');
         }
         kind @ ("bulletList" | "orderedList") => {
+            // A list inside an item follows its paragraph without a gap.
+            if !indent.is_empty() && out.ends_with("\n\n") {
+                out.pop();
+            }
             for (i, item) in content(b).enumerate() {
                 let mark = if kind == "bulletList" {
                     "- ".to_string()

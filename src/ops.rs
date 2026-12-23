@@ -174,3 +174,7 @@ fn landed(op: &Op, t: &Ticket) -> bool {
         w => w.current(t).is_some_and(|now| same(&now, w)),
     }
 }
+
+#[cfg(test)]
+#[path = "ops_tests.rs"]
+mod tests;

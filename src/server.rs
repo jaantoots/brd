@@ -230,6 +230,13 @@ async fn reader(st: AppState) {
             if let Ok(Err(e)) = done {
                 eprintln!("brd: sync: {e}");
             }
+        } else if st.pages.load(Ordering::Relaxed) > 0 {
+            let store = st.store.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let boards = store.lock().expect("store lock").list_boards(false)?;
+                (boards.iter()).try_for_each(|b| sync::docs_only(&store, &b.slug))
+            })
+            .await;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }

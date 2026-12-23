@@ -1,1 +1,580 @@
+use super::*;
 
+fn store() -> Store {
+    let mut s = Store::open_in_memory("web").unwrap();
+    for slug in ["local", "synced"] {
+        s.create_board(NewBoard {
+            slug: slug.into(),
+            name: None,
+        })
+        .unwrap();
+    }
+    s.set_sources("synced", sources()).unwrap();
+    s
+}
+
+fn sources() -> Sources {
+    serde_json::from_value(json!({
+        "docs": {"root": "/r"},
+        "jira": {"site": "j.example", "project": "PA", "jql": "x"},
+        "github": {"org": "o", "repos": ["r"]},
+    }))
+    .unwrap()
+}
+
+fn add(s: &mut Store, title: &str, links: &[&str]) -> Item {
+    s.create_item(
+        "local",
+        NewItem {
+            title: title.into(),
+            brief: None,
+            links: links.iter().map(|l| l.to_string()).collect(),
+        },
+    )
+    .unwrap()
+}
+
+fn close(s: &mut Store, id: i64, outcome: Outcome, to: Option<&str>) -> Result<Item> {
+    s.patch_item(
+        id,
+        ItemPatch {
+            closed: Some(Some(Closed {
+                outcome,
+                to: to.map(Into::into),
+                at: None,
+            })),
+            ..Default::default()
+        },
+    )
+}
+
+fn ticket(key: &str, phase: Phase) -> Ticket {
+    Ticket {
+        key: key.into(),
+        url: format!("https://j.example/browse/{key}"),
+        title: format!("{key} title"),
+        phase,
+        status: phase.name().into(),
+        issue_type: "task".into(),
+        priority: Some(Priority::Medium),
+        assignee: None,
+        parent: None,
+        labels: vec![],
+        description: "old words".into(),
+        comments: vec![],
+        updated_at: now(),
+    }
+}
+
+fn doc(name: &str, key: Option<&str>) -> Doc {
+    Doc {
+        root: "/r".into(),
+        path: format!("backlog/{name}.md"),
+        name: name.into(),
+        stage: Stage::Backlog,
+        title: format!("{name} doc"),
+        ticket: key.map(Into::into),
+        priority: None,
+        lede: "Lede.".into(),
+        status: String::new(),
+        next: String::new(),
+        rulings: vec![],
+        prs: vec![],
+        url: None,
+    }
+}
+
+fn pr(number: u64, title: &str) -> Pr {
+    Pr {
+        owner: "o".into(),
+        repo: "r".into(),
+        number,
+        url: format!("https://github.com/o/r/pull/{number}"),
+        title: title.into(),
+        author: "me".into(),
+        state: PrState::Open,
+        ci: Ci::Pass,
+        review: Review::Required,
+        threads: 0,
+        conflict: false,
+        base: "main".into(),
+        head: format!("b{number}"),
+        on_default: true,
+        reviewers: vec![],
+        requested: vec![],
+        additions: 0,
+        deletions: 0,
+        updated_at: now(),
+    }
+}
+
+fn sync(s: &mut Store, docs: Vec<Doc>, tickets: Vec<Ticket>, prs: Vec<Pr>) {
+    let b = s.board("synced").unwrap();
+    s.apply(
+        &b,
+        Fetched {
+            docs: Some(("/r".into(), docs)),
+            tickets: Some(tickets),
+            referred: prs.into_iter().map(Remote::Pr).collect(),
+            me: Me {
+                jira: None,
+                github: Some("me".into()),
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+fn names(s: &Store) -> Vec<String> {
+    let mut v: Vec<String> = (s.view("synced", true).unwrap().rows.iter())
+        .map(|r| format!("{} {}", r.name(), r.title))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn append_only_enforced() {
+    let mut s = store();
+    let i = add(&mut s, "x", &[]);
+    s.add_occurrence(i.id, Occurrence::default()).unwrap();
+    for sql in [
+        "UPDATE item_revs SET title = 'y'",
+        "DELETE FROM item_revs",
+        "UPDATE txns SET actor = 'z'",
+        "UPDATE board_revs SET name = 'n'",
+        "DELETE FROM items",
+        "UPDATE entries SET body = '{}'",
+        "DELETE FROM entries",
+    ] {
+        let err = s.conn.execute(sql, []).unwrap_err().to_string();
+        assert!(err.contains("append-only"), "{sql}: {err}");
+    }
+}
+
+#[test]
+fn edits_make_revisions_and_no_op_edits_make_nothing() {
+    let mut s = store();
+    let i = add(&mut s, " first\n one ", &[]);
+    assert_eq!(i.title, "first one");
+    let rename = |base_rev| ItemPatch {
+        base_rev,
+        title: Some("second".into()),
+        ..Default::default()
+    };
+    let i = s.patch_item(i.id, rename(Some(1))).unwrap();
+    assert_eq!(i.rev, 2);
+    let before = s.pulse().unwrap();
+    assert_eq!(s.patch_item(i.id, rename(None)).unwrap().rev, 2);
+    assert_eq!(s.pulse().unwrap(), before);
+    let stale = s.patch_item(
+        i.id,
+        ItemPatch {
+            title: Some("third".into()),
+            ..rename(Some(1))
+        },
+    );
+    assert!(matches!(stale, Err(Error::Conflict(_))));
+    let h = s.detail(i.id).unwrap().activity;
+    assert_eq!(
+        (&h[0].changes[0].from, &h[0].changes[0].to),
+        (&json!("first one"), &json!("second"))
+    );
+}
+
+#[test]
+fn a_brief_stays_brief() {
+    let mut s = store();
+    let i = add(&mut s, "x", &[]);
+    let set = |s: &mut Store, n: usize| {
+        s.patch_item(
+            i.id,
+            ItemPatch {
+                brief: Some("a".repeat(n)),
+                ..Default::default()
+            },
+        )
+    };
+    assert!(set(&mut s, BRIEF_MAX).is_ok());
+    assert!(matches!(
+        set(&mut s, BRIEF_MAX + 1),
+        Err(Error::BadRequest(_))
+    ));
+    // One from before the limit can be cut down in steps, not grown.
+    assert!(check_brief(&"a".repeat(500), &"a".repeat(600)).is_ok());
+    assert!(check_brief(&"a".repeat(601), &"a".repeat(600)).is_err());
+}
+
+#[test]
+fn a_close_says_where_the_work_went() {
+    let mut s = store();
+    let i = add(&mut s, "x", &[]);
+    assert!(close(&mut s, i.id, Outcome::Recorded, None).is_err());
+    assert!(close(&mut s, i.id, Outcome::HandedOff, None).is_err());
+    s.add_link(i.id, "https://j.example/browse/PA-1", None)
+        .unwrap();
+    s.claim(i.id, "s", "wt", false).unwrap();
+    let i = close(&mut s, i.id, Outcome::Recorded, None).unwrap();
+    assert!(i.closed.unwrap().at.is_some());
+    assert!(s.row(i.id).unwrap().claim.is_none());
+}
+
+#[test]
+fn your_own_close_is_not_news_but_an_agents_is() {
+    let mut s = store();
+    let (a, b) = (add(&mut s, "a", &[]).id, add(&mut s, "b", &[]).id);
+    close(&mut s, a, Outcome::NoAction, None).unwrap();
+    s.actor = "claude".into();
+    close(&mut s, b, Outcome::NoAction, None).unwrap();
+    s.actor = "web".into();
+    let open: Vec<i64> = s
+        .view("local", false)
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(open, [b]);
+    assert_eq!(s.row(b).unwrap().next[0].verb, Verb::Check);
+    let prior = s.mark(b, Some(&now())).unwrap();
+    assert!(s.view("local", false).unwrap().rows.is_empty());
+    s.mark(b, prior.as_deref()).unwrap();
+    assert_eq!(s.view("local", false).unwrap().rows.len(), 1);
+}
+
+#[test]
+fn one_live_claim_per_item() {
+    let mut s = store();
+    let id = add(&mut s, "x", &[]).id;
+    s.claim(id, "one", "a", false).unwrap();
+    assert!(s.claim(id, "one", "a", false).is_ok());
+    assert!(matches!(
+        s.claim(id, "two", "b", false),
+        Err(Error::Conflict(_))
+    ));
+    s.conn
+        .execute("UPDATE claims SET beat = ?1", [ago(CLAIM_MINUTES * 60 + 1)])
+        .unwrap();
+    assert!(s.row(id).unwrap().claim.unwrap().stale);
+    s.claim(id, "two", "b", false).unwrap();
+    assert_eq!(s.claim(id, "one", "a", true).unwrap().session, "one");
+    s.beat("one").unwrap();
+    assert_eq!(s.session_claims("one").unwrap(), [id]);
+}
+
+#[test]
+fn an_ask_is_answered_once_by_number_or_words() {
+    let mut s = store();
+    let id = add(&mut s, "x", &[]).id;
+    let new = |default: &str| NewAsk {
+        question: "Which?".into(),
+        options: vec!["Keep".into(), "Drop".into()],
+        default: Some(default.into()),
+    };
+    let a = s.ask(id, new("2")).unwrap();
+    assert_eq!(a.default.as_deref(), Some("Drop"));
+    assert_eq!(s.row(id).unwrap().next[0].verb, Verb::Answer);
+    assert_eq!(s.answer(a.id, "1").unwrap().answer.as_deref(), Some("Keep"));
+    assert!(matches!(s.answer(a.id, "2"), Err(Error::Conflict(_))));
+    let b = s.ask(id, new("keep")).unwrap();
+    assert_eq!(
+        s.answer(b.id, "Neither: 3").unwrap().answer.as_deref(),
+        Some("Neither: 3")
+    );
+    assert_ne!(s.row(id).unwrap().next[0].verb, Verb::Answer);
+}
+
+#[test]
+fn docs_tickets_and_prs_join_into_items() {
+    let mut s = store();
+    let mut stacked = pr(2, "more of it");
+    (stacked.base, stacked.on_default) = ("b1".into(), false);
+    let mut other = pr(5, "elsewhere");
+    other.repo = "unlisted".into();
+    let mut theirs = pr(6, "not mine");
+    theirs.author = "ana".into();
+    sync(
+        &mut s,
+        vec![doc("a", Some("PA-1")), doc("idea", None)],
+        vec![ticket("PA-1", Phase::Todo), ticket("PA-2", Phase::Todo)],
+        vec![
+            pr(1, "PA-1: do it"),
+            pr(3, "no ticket"),
+            pr(4, "PA-99: off board"),
+            stacked,
+            other,
+            theirs,
+        ],
+    );
+    let id = |s: &Store| {
+        s.rows(&s.board("synced").unwrap())
+            .unwrap()
+            .iter()
+            .find(|r| r.title == "idea doc")
+            .unwrap()
+            .id
+    };
+    let idea = id(&s);
+    assert_eq!(
+        names(&s),
+        [
+            &format!("#{idea} idea doc"),
+            "PA-1 a doc",
+            "PA-2 PA-2 title",
+            "r#3 no ticket"
+        ]
+    );
+    let first = s.find(None, "PA-1").unwrap();
+    let row = s.row(first[0]).unwrap();
+    assert_eq!(
+        row.prs.iter().map(|p| p.pr.number).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(s.find(None, "b2").unwrap(), first);
+    assert_eq!(s.find(None, "r#2").unwrap(), first);
+    assert_eq!(s.find(None, "backlog/a.md").unwrap(), first);
+
+    // The same again changes nothing.
+    let txns = |s: &Store| {
+        s.conn
+            .query_row("SELECT MAX(id) FROM txns", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = txns(&s);
+    let docs = || vec![doc("a", Some("PA-1")), doc("idea", None)];
+    let tickets = || vec![ticket("PA-1", Phase::Todo), ticket("PA-2", Phase::Todo)];
+    sync(&mut s, docs(), tickets(), vec![]);
+    assert_eq!((txns(&s), names(&s).len()), (before, 4));
+
+    // A doc that gets a key becomes one item with that ticket; one that goes takes its item with it.
+    sync(&mut s, vec![doc("idea", Some("PA-2"))], tickets(), vec![]);
+    assert_eq!(
+        names(&s),
+        ["PA-1 PA-1 title", "PA-2 idea doc", "r#3 no ticket"]
+    );
+    sync(&mut s, vec![doc("other", None)], tickets(), vec![]);
+    sync(&mut s, vec![], tickets(), vec![]);
+    let open = s.view("synced", false).unwrap().rows;
+    assert!(open.iter().all(|r| r.title != "other"), "{open:?}");
+}
+
+#[test]
+fn joining_keeps_the_item_that_was_talked_on() {
+    let mut s = store();
+    sync(
+        &mut s,
+        vec![doc("a", None)],
+        vec![ticket("PA-1", Phase::Todo)],
+        vec![],
+    );
+    let idea = s.find(None, "a").unwrap()[0];
+    s.ask(
+        idea,
+        NewAsk {
+            question: "?".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    sync(
+        &mut s,
+        vec![doc("a", Some("PA-1"))],
+        vec![ticket("PA-1", Phase::Todo)],
+        vec![],
+    );
+    assert_eq!(s.find(None, "PA-1").unwrap(), [idea]);
+    assert_eq!(names(&s).len(), 1);
+}
+
+#[test]
+fn a_source_that_failed_changes_nothing() {
+    let mut s = store();
+    sync(
+        &mut s,
+        vec![doc("a", None)],
+        vec![ticket("PA-1", Phase::Todo)],
+        vec![],
+    );
+    let b = s.board("synced").unwrap();
+    let f = Fetched {
+        states: vec![
+            ("jira".into(), Some("down".into())),
+            ("docs".into(), Some("gone".into())),
+        ],
+        ..Default::default()
+    };
+    s.apply(&b, f).unwrap();
+    assert_eq!(names(&s).len(), 2);
+    let v = s.view("synced", false).unwrap();
+    assert_eq!(v.sync[1].error.as_deref(), Some("down"));
+}
+
+#[test]
+fn changes_at_a_source_are_news_and_brds_own_are_not() {
+    let mut s = store();
+    sync(&mut s, vec![], vec![ticket("PA-1", Phase::Todo)], vec![]);
+    let id = s.find(None, "PA-1").unwrap()[0];
+    assert!(!s.row(id).unwrap().unread);
+    s.enqueue(id, Write::Status(Phase::Progress))
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.row(id).unwrap().phase, Some(Phase::Progress));
+    let op = s.next_op().unwrap().unwrap();
+    s.finish_op(&op, Ok(OpDone::Wrote(ticket("PA-1", Phase::Progress))))
+        .unwrap();
+    assert!(!s.row(id).unwrap().unread);
+    // Jira's search still says To do: the write we know of wins, and isn't news.
+    sync(&mut s, vec![], vec![ticket("PA-1", Phase::Todo)], vec![]);
+    assert_eq!(s.row(id).unwrap().phase, Some(Phase::Progress));
+    assert!(!s.row(id).unwrap().unread);
+    let mut t = ticket("PA-1", Phase::Progress);
+    t.priority = Some(Priority::High);
+    sync(&mut s, vec![], vec![t], vec![]);
+    let d = s.detail(id).unwrap();
+    assert!(d.row.unread);
+    assert_eq!(
+        (
+            d.activity[0].on.as_str(),
+            d.activity[0].changes[0].field.as_str()
+        ),
+        ("PA-1", "priority")
+    );
+}
+
+#[test]
+fn writes_queue_replace_and_undo() {
+    let mut s = store();
+    sync(&mut s, vec![], vec![ticket("PA-1", Phase::Todo)], vec![]);
+    let id = s.find(None, "PA-1").unwrap()[0];
+    assert!(s.enqueue(id, Write::Status(Phase::Todo)).unwrap().is_none());
+    s.enqueue(id, Write::Status(Phase::Progress)).unwrap();
+    let op = s
+        .enqueue(id, Write::Status(Phase::Review))
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.row(id).unwrap().ops, std::slice::from_ref(&op));
+    assert_eq!(op.from, Some(Write::Status(Phase::Todo)));
+    let sent = s.next_op().unwrap().unwrap();
+    assert_eq!(sent.id, op.id);
+    // One at a time per ticket; what is on its way is what the next one starts from.
+    let next = s.enqueue(id, Write::Status(Phase::Done)).unwrap().unwrap();
+    assert_eq!(next.from, Some(Write::Status(Phase::Review)));
+    assert!(s.next_op().unwrap().is_none());
+    s.finish_op(&sent, Ok(OpDone::Wrote(ticket("PA-1", Phase::Review))))
+        .unwrap();
+    assert!(s.undo_op(next.id).unwrap().is_none());
+    let back = s.undo_op(sent.id).unwrap().unwrap();
+    assert_eq!(back.write, Write::Status(Phase::Todo));
+
+    let b = s.next_op().unwrap().unwrap();
+    s.finish_op(&b, Err("no".into())).unwrap();
+    assert_eq!(s.row(id).unwrap().next[0].verb, Verb::Retry);
+    assert_eq!(s.retry_op(b.id).unwrap().state, OpState::Queued);
+    s.drop_op(b.id).unwrap();
+    assert!(s.row(id).unwrap().ops.is_empty());
+}
+
+#[test]
+fn a_created_ticket_joins_or_is_linked() {
+    let mut s = store();
+    sync(&mut s, vec![doc("a", None)], vec![], vec![]);
+    let new = || {
+        Write::Create(NewTicket {
+            title: "t".into(),
+            issue_type: "Task".into(),
+            priority: None,
+            parent: None,
+            description: String::new(),
+        })
+    };
+    let idea = s.find(None, "a").unwrap()[0];
+    let local = add(&mut s, "x", &[]).id;
+    for id in [idea, local] {
+        s.enqueue(id, new()).unwrap();
+        assert!(s.enqueue(id, new()).is_err());
+        let op = s.next_op().unwrap().unwrap();
+        s.finish_op(
+            &op,
+            Ok(OpDone::Created(ticket(&format!("PA-{id}"), Phase::Todo))),
+        )
+        .unwrap();
+    }
+    assert_eq!(s.item(idea).unwrap().ticket, Some(format!("PA-{idea}")));
+    assert_eq!(
+        s.item(local).unwrap().links[0].short_text(),
+        format!("PA-{local}")
+    );
+}
+
+#[test]
+fn links_add_dedupe_remove() {
+    let mut s = store();
+    let id = add(&mut s, "x", &["https://github.com/o/r/pull/1"]).id;
+    assert!(matches!(
+        s.add_link(id, "o/r#1", None),
+        Err(Error::Conflict(_))
+    ));
+    let l = s.item(id).unwrap().links[0].id;
+    s.remove_link(l).unwrap();
+    assert!(s.item(id).unwrap().links.is_empty());
+    s.add_link(id, "o/r#1", None).unwrap();
+}
+
+/// A v3 database as the last kanban version left it.
+#[test]
+fn columns_become_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("brd.db");
+    let c = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("schema.sql"),
+        include_str!("schema_v2.sql"),
+        include_str!("schema_v3.sql"),
+    ] {
+        c.execute_batch(sql).unwrap();
+    }
+    c.execute_batch(
+        r#"PRAGMA user_version = 3;
+        INSERT INTO txns (at, actor) VALUES ('2026-12-01T00:00:00.000Z', 'claude');
+        INSERT INTO boards DEFAULT VALUES;
+        INSERT INTO board_revs VALUES (1, 1, 1, 'b', 'B',
+          '[{"key":"open","name":"Open"},{"key":"waiting","name":"W"},{"key":"done","name":"D"},{"key":"old","name":"O","hidden":true}]', 0);
+        INSERT INTO items (board_id) VALUES (1), (1), (1), (1);
+        INSERT INTO item_revs (item_id, rev, txn_id, title, description, status, note, rank) VALUES
+          (1, 1, 1, 'a', 'long', 'open', 'working on it', 1),
+          (2, 1, 1, 'b', '', 'waiting', 'Ana to confirm; then close', 1),
+          (3, 1, 1, 'c', '', 'done', 'Fixed by #12', 1),
+          (4, 1, 1, 'd', '', 'old', 'No action: self-healed', 1);"#,
+    )
+    .unwrap();
+    drop(c);
+    let s = Store::open(&path, "web").unwrap();
+    assert!(dir.path().join("brd.v3-backup.db").exists());
+    let rows = s.view("b", true).unwrap().rows;
+    let verb = |id: i64| rows.iter().find(|r| r.id == id).unwrap().next[0].verb;
+    assert_eq!(
+        [1, 2, 3, 4].map(verb),
+        [Verb::PickUp, Verb::Wait, Verb::Check, Verb::Closed]
+    );
+    assert_eq!(s.item(1).unwrap().brief, "long");
+    assert_eq!(
+        s.item(2).unwrap().waiting.unwrap().on.as_deref(),
+        Some("Ana to confirm")
+    );
+    let c = s.item(3).unwrap().closed.unwrap();
+    assert_eq!(
+        (c.outcome, c.at.as_deref()),
+        (Outcome::Fixed, Some("2026-12-01T00:00:00.000Z"))
+    );
+    // The note is still in the history.
+    let notes: Vec<_> = (s.detail(1).unwrap().activity.into_iter())
+        .flat_map(|a| a.changes)
+        .filter(|c| c.field == "note")
+        .collect();
+    assert_eq!((notes.len(), &notes[0].to), (1, &json!("working on it")));
+    // Opening again migrates nothing.
+    let rev = s.item(1).unwrap().rev;
+    drop(s);
+    assert_eq!(Store::open(&path, "web").unwrap().item(1).unwrap().rev, rev);
+}

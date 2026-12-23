@@ -313,7 +313,7 @@ impl<'a> World<'a> {
             seen: local.seen,
             waiting: item.waiting.clone(),
             closed: item.closed.clone(),
-            unread: news > looked.unwrap_or(&item.created_at),
+            unread: looked.map_or(!news.is_empty(), |at| news > at),
             quiet: !closed && !pressing && looked.is_some_and(|at| news <= at),
             updated_at,
         }
@@ -432,10 +432,10 @@ impl<'a> World<'a> {
             // A closed ticket's open PRs still want something; its waits don't matter.
             out.extend(moves.into_iter().filter(|n| n.turn != Turn::Others));
             if out.is_empty() {
-                let looked = local.acked_at.as_deref().unwrap_or(&item.created_at);
+                // Never looked at: any news is new.
                 let news = self
                     .news_of(item, prs, local)
-                    .is_some_and(|n| n.as_str() > looked);
+                    .is_some_and(|n| local.acked_at.as_ref().is_none_or(|at| n > *at));
                 out.push(if news && !gone {
                     let how = item.closed.as_ref().map(|c| c.outcome.key().to_string());
                     one(Turn::You, Verb::Check, how)
@@ -633,3 +633,7 @@ pub fn link_pr(l: &Link) -> Option<PrId> {
         number: pr_number(&l.reference),
     })
 }
+
+#[cfg(test)]
+#[path = "derive_tests.rs"]
+mod tests;

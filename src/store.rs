@@ -774,6 +774,19 @@ impl Store {
         me(&self.conn)
     }
 
+    /// The docs as last read, by path.
+    pub fn docs(&self, root: &str) -> Result<Vec<Doc>> {
+        let mut out: Vec<Doc> = remotes(&self.conn)?
+            .into_values()
+            .filter_map(|r| match r {
+                Remote::Doc(d) if d.root == root => Some(d),
+                _ => None,
+            })
+            .collect();
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
     /// What the board's items refer to, for the next pass to look up.
     pub fn wanted(&self, board: &Board) -> Result<Wanted> {
         let mut w = Wanted {
