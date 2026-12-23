@@ -31,7 +31,11 @@ impl Panel {
         };
         match api::patch_item(id, &patch).await {
             Ok(it) => {
-                self.item.data.set(Some(it.clone()));
+                // The panel may show another item by now; leave that one alone.
+                let shown = self.item.data.try_get_untracked().flatten();
+                if shown.is_some_and(|i| i.id == id) {
+                    self.item.data.set(Some(it.clone()));
+                }
                 self.board.upsert(it);
                 self.history.refetch();
                 true

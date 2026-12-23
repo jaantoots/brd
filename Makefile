@@ -24,7 +24,7 @@ dev:
 # Its own dist, so a debug build never ends up embedded in the binary.
 dev-web:
 	mkdir -p target/web-dev
-	cd web && trunk serve --dist ../target/web-dev
+	cd web && trunk serve --dist ../target/web-dev --proxy-backend "$${BRD_API:-http://127.0.0.1:7777}/api"
 
 test:
 	cargo test --workspace

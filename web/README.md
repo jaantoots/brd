@@ -7,6 +7,6 @@ Needs `brew install rustup trunk`; `rust-toolchain.toml` adds the wasm target on
 
 ```sh
 cargo run -- serve   # API on http://127.0.0.1:7777
-make dev-web         # trunk on :5173, proxies /api to :7777
+make dev-web         # trunk on :5173, proxies /api to :7777 (or $BRD_API)
 make check           # tests, clippy, rustfmt
 ```

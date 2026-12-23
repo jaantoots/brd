@@ -42,7 +42,8 @@ impl BoardCtx {
     }
 }
 
-const ORPHAN: &str = "__orphan";
+/// Key of the lane for items whose column is gone; real columns always have a key.
+const ORPHAN: &str = "";
 
 #[derive(Clone, Default, PartialEq)]
 struct Lane {
@@ -418,6 +419,7 @@ fn LaneView(
     let nav = use_navigate();
     let slug = drag.ctx.slug;
     let body = NodeRef::new();
+    let new_title = RwSignal::new(String::new()); // outlives closing the quick-add input
     let is_target = Memo::new(move |_| {
         let lane = lane.read();
         drag.target
@@ -498,7 +500,7 @@ fn LaneView(
             </div>
             <div class="lane-body" node_ref=body>
                 <Show when=move || drag.ctx.adding_in.get().is_some_and(|k| k == key.get())>
-                    <QuickAdd ctx=drag.ctx status=key />
+                    <QuickAdd ctx=drag.ctx status=key title=new_title />
                 </Show>
                 <For each=move || lane.get().items key=|it| it.id let:it>
                     {
@@ -576,8 +578,7 @@ fn Card(
 
 /// Inline input at the top of a lane, toggled by the lane's "+".
 #[component]
-fn QuickAdd(ctx: BoardCtx, status: Memo<String>) -> impl IntoView {
-    let title = RwSignal::new(String::new());
+fn QuickAdd(ctx: BoardCtx, status: Memo<String>, title: RwSignal<String>) -> impl IntoView {
     let busy = RwSignal::new(false);
     let input = NodeRef::new();
     focus_on_mount::<Input>(input);
