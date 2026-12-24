@@ -363,7 +363,7 @@ impl App {
 
     /// The same for what the open prompt holds. It stays until that has worked, so a refusal
     /// loses nothing typed.
-    fn send(self, id: i64, note: Note, f: impl Future<Output = api::Result<Back>> + 'static) {
+    pub fn send(self, id: i64, note: Note, f: impl Future<Output = api::Result<Back>> + 'static) {
         if !self.sending.get_value() {
             self.sending.set_value(true);
             let from = (self.mode.get_untracked()).map(|m| (m, self.text.get_untracked()));
@@ -670,7 +670,15 @@ impl App {
             None => {}
         }
         self.mode.set(None);
-        dom::focus_pane(self.pane.get_untracked());
+        self.focus_back();
+    }
+
+    /// The keys go to the page again.
+    fn focus_back(self) {
+        match untrack(|| self.pr()) {
+            Some(_) => crate::review::focus(),
+            None => dom::focus_pane(self.pane.get_untracked()),
+        }
     }
 
     /// Close the prompt with its text used.
@@ -682,7 +690,10 @@ impl App {
     pub fn typed(self, text: String) {
         self.said.set(None);
         // Which agent doesn't depend on what it is told.
-        if !matches!(self.mode.get_untracked(), Some(Mode::Prompt(_))) {
+        if !matches!(
+            self.mode.get_untracked(),
+            Some(Mode::Prompt(_) | Mode::Say(..))
+        ) {
             self.hot.set(None);
         }
         match self.mode.get_untracked() {
@@ -787,6 +798,7 @@ impl App {
                 });
             }
             Pick::Agent(_) => {}
+            Pick::InReview(_) | Pick::Verdict(_) | Pick::Resolve => self.point(pick),
             Pick::Again => {
                 if let Some(r) = row {
                     self.retry(&r);
@@ -892,6 +904,10 @@ impl App {
                 self.mode.set(None);
                 self.focus(Pane::List);
             }
+            Mode::Files => {
+                self.mode.set(None);
+                self.focus_back();
+            }
             Mode::Comment(_) | Mode::Prompt(_) | Mode::Reply(..) | Mode::Link(_)
                 if typed.is_empty() => {}
             Mode::Prompt(id) => {
@@ -902,6 +918,15 @@ impl App {
                     }
                     None => self.look_for_agents(id),
                     _ => {}
+                }
+            }
+            Mode::Say(id, pr, to) => {
+                let all = untrack(|| self.choices());
+                let pick = all
+                    .get(untrack(|| self.hot_of(&all)))
+                    .map(|c| c.pick.clone());
+                if pick.is_none() || self.ready_to_choose() {
+                    self.say_there(id, pr, to, pick, typed);
                 }
             }
             Mode::Comment(id) => {

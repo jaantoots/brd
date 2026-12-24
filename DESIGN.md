@@ -31,7 +31,7 @@ the rest. An item joins, by key:
 |---|---|---|---|
 | docs | the stage directories of a repo, frontmatter and status block | title, stage, priority, the PRs its status block names | the priority and ticket in the frontmatter |
 | jira | one JQL search, REST v3 | ticket status, type, assignee, epic, comments | status, priority, assignee, title, comment, description, create |
-| github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking, labels | the label that says a PR is ready for approval |
+| github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking, labels | the label that says a PR is ready for approval; what you say in a review |
 | sentry | issues an item links | title, last seen, event count | nothing |
 | exec | a configured command printing JSON lines | *signals*: small labelled states on an item | nothing |
 
@@ -90,7 +90,7 @@ to another group. `is:` filters by them.
 | `waiting`, `due` | it waits on someone; the date it waited until has come |
 | `differs` | something goes against a check |
 | `merged` | every PR is merged and the item is open |
-| `ci_failing`, `conflict`, `changes`, `threads`, `approved`, `ready`, `moved`, `review_asked`, `out`, `draft`, `stacked` | so for at least one open PR |
+| `ci_failing`, `conflict`, `changes`, `threads`, `approved`, `ready`, `moved`, `pushed`, `review_asked`, `out`, `draft`, `stacked` | so for at least one open PR |
 
 ## Ready for approval
 
@@ -101,6 +101,25 @@ keeps a repo's PRs from holding up the rest of the item.
 
 `m` in the UI and `brd ready <ref>` put the label on your PRs that are out of draft. A commit written after the label shows as
 `moved`; the label stays, as an approver's comments lead to commits too, and a rebase doesn't count.
+
+## Reviewing code
+
+An item's PRs are reviewed together, on one page: its PRs and the open one's files on the left, the code beside them. What you
+have reviewed is yours and stays here; it says nothing to anyone, unlike ready for approval.
+
+- **A mark is on a line, not a place.** A changed line's id is a hash of its path, side, text and the lines next to it. After a
+  rebase or a force push only what is new is left, an edited line comes back with its two neighbours, and a change that is
+  reverted and made again is still reviewed. Another option to `git diff`, or another way to hash, would unmark
+  everything, so neither changes.
+- **The code changes when you say so.** A push shows as `new code` on the page, and `g` reads it.
+- **What is left is counted on the server**, also for PRs that aren't open, once you have begun them. `Pushed` is
+  true when one has moved since you last had it open and has lines you haven't reviewed.
+- **Code comes over git.** GitHub says which commit a PR is compared with, and both are fetched without history into a bare
+  repo for each on GitHub, in `$XDG_CACHE_HOME/brd`. Your checkouts are only read, to open a line in an editor.
+- **Threads and comments go to GitHub at once**, not as ops: they can't be recognised after a lost answer, so nothing is sent
+  again without you, and the text stays in the prompt until it is there. A comment on lines and a verdict carry the head
+  you looked at, and are refused once the PR has moved on.
+- **Threads are read again when the sync sees the PR change**, so an open page asks GitHub nothing by itself.
 
 ## Local state
 
@@ -183,6 +202,8 @@ its note where the note says one; `waiting` items wait. Notes leave the current 
 
 **v4 → v5.** Items can be hidden.
 
+**v5 → v6.** `reviews` holds what you have reviewed of each PR. Not versioned, and never pruned.
+
 ## Credentials
 
 Jira: the site's `~/.netrc` entry (`creds::jira` is where a keychain lookup goes). GitHub: `$GH_TOKEN`, else `gh auth token`. Sentry: as sentry-cli. A token is sent only to
@@ -206,6 +227,11 @@ Sources are set only from the CLI, since an exec source is a command.
 | GET, POST | `/api/items/:id/prompt` | the agents that can start on it and where; `{agent, workspace, text}` starts one |
 | POST | `/api/asks/:id/answer` | `{answer}` |
 | POST | `/api/ops/:id/{retry,drop,undo}` | |
+| GET | `/api/prs/:owner/:repo/:n` | a PR's diff and what you have reviewed of it; `?ahead=1` doesn't count as looking |
+| POST | `/api/prs/:owner/:repo/:n/marks` | `{ids, on}`: lines reviewed, or no longer |
+| GET, POST | `/api/prs/:owner/:repo/:n/talk` | description, conversation and threads; say something there |
+| POST | `/api/prs/:owner/:repo/:n/edit` | `{path, line}`: open it in your editor |
+| GET | `/api/blobs/:owner/:repo/:sha?path=` | a file's text in colour |
 | GET | `/api/events` | SSE `change` |
 
 ## CLI
@@ -229,6 +255,7 @@ brd comment <ref> <text>                 brd ticket <ref>      create the ticket
 brd ready <ref|repo#n> [--off]          label its PRs ready for approval
 brd push [<ref>…] [--description] [--dry-run]
 brd drift                                exit 1 when docs, tickets and PRs disagree
+brd import-phunk [dir]                   take over what was reviewed in phunk
 brd sync                                 brd brief             context for an agent session
 brd board new|ls|show|sources|rename     brd serve
 ```

@@ -1,5 +1,6 @@
 //! What the command line is asking, and the answers it offers.
 
+use brd_model::review::{Lines, Verdict};
 use brd_model::*;
 
 use crate::icons::{self, Icon};
@@ -75,6 +76,24 @@ pub fn new_item(s: &Steps) -> NewItem {
     }
 }
 
+/// What is said on GitHub, about an item's PR.
+#[derive(Debug, Clone, PartialEq)]
+pub enum To {
+    Pr,
+    /// On lines; with how many comments a review of yours is begun.
+    Lines(Lines, Option<u32>),
+    /// To a thread.
+    Thread(String),
+    /// Resolve a thread, or open it again.
+    Resolve(String, bool),
+    /// A verdict at this head. Your own PR takes only a comment.
+    Verdict {
+        head: String,
+        mine: bool,
+        pending: Option<u32>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
     Filter,
@@ -104,6 +123,8 @@ pub enum Mode {
     /// Which of its open PRs.
     Prs(i64),
     Link(i64),
+    /// On an item, about one of its PRs.
+    Say(i64, PrId, To),
     New(Steps),
     /// Title, then brief, with what they were.
     Edit(i64, [String; 2], Steps),
@@ -122,6 +143,7 @@ impl Mode {
                 | Self::Retry(_)
                 | Self::Mark(_)
                 | Self::Prs(_)
+                | Self::Say(_, _, To::Resolve(..))
         )
     }
 
@@ -135,7 +157,7 @@ impl Mode {
 
     /// Its text can have line breaks.
     pub fn lines(&self) -> bool {
-        matches!(self, Self::Comment(_) | Self::Prompt(_))
+        matches!(self, Self::Comment(_) | Self::Prompt(_) | Self::Say(..))
             || matches!(self, Self::Edit(_, _, s) if s.at == 1)
     }
 
@@ -157,6 +179,7 @@ impl Mode {
             | Self::Mark(id)
             | Self::Prs(id)
             | Self::Link(id)
+            | Self::Say(id, ..)
             | Self::Edit(id, ..) => Some(*id),
             Self::Filter | Self::Files | Self::Command | Self::Board | Self::New(_) => None,
         }
@@ -168,6 +191,14 @@ impl Mode {
             Self::Comment(id) => Some(format!("comment {id}")),
             Self::Prompt(id) => Some(format!("prompt {id}")),
             Self::Reply(_, ask) => Some(format!("reply {ask}")),
+            Self::Say(_, pr, to) => Some(match to {
+                To::Thread(id) => format!("thread {id}"),
+                // The lines chosen can move; the words are for the same thing.
+                To::Lines(..) => format!("lines {}", pr.key()),
+                To::Verdict { .. } => format!("verdict {}", pr.key()),
+                To::Pr => format!("say {}", pr.key()),
+                To::Resolve(..) => return None,
+            }),
             _ => None,
         }
     }
@@ -228,6 +259,9 @@ impl Mode {
             Self::Mark(_) => icons::REVIEW,
             Self::Prs(_) => icons::PR,
             Self::Link(_) => icons::OUT,
+            Self::Say(_, _, To::Resolve(..)) => icons::PASS,
+            Self::Say(_, _, To::Verdict { .. }) => icons::REVIEW_PR,
+            Self::Say(..) => icons::THREAD,
             Self::New(_) => icons::PLUS,
             Self::Edit(..) => icons::FINISH,
         }
@@ -256,6 +290,17 @@ impl Mode {
             Self::Mark(_) => "ready for approval".into(),
             Self::Prs(_) => "open which".into(),
             Self::Link(_) => "link: a URL, or a ticket key".into(),
+            Self::Say(_, pr, to) => match to {
+                To::Pr => format!("comment on {}; shift ⏎ for a new line", pr.short()),
+                To::Lines(l, _) if l.from == l.to => format!("comment on line {}", l.to),
+                To::Lines(l, _) => format!("comment on lines {} to {}", l.from, l.to),
+                To::Thread(_) => "answer; shift ⏎ for a new line".into(),
+                To::Resolve(..) => String::new(),
+                To::Verdict { pending, .. } => match pending {
+                    Some(n) => format!("review of {}, with {n} comments; tab chooses", pr.short()),
+                    None => format!("review of {}; tab chooses", pr.short()),
+                },
+            },
             Self::New(s) | Self::Edit(_, _, s) if s.at == 0 => "title".into(),
             Self::New(_) => "a link, or what happens in a line or two; ⏎ to add it".into(),
             Self::Edit(..) => "what happens, in a line or two".into(),
@@ -288,6 +333,10 @@ pub enum Pick {
     /// PRs by key, and whether they are ready.
     Mark(Vec<String>, bool),
     Agent(Agent),
+    /// Whether a comment waits for the rest of your review.
+    InReview(bool),
+    Verdict(Verdict),
+    Resolve,
     Run(Act),
 }
 
@@ -441,6 +490,41 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
                 ..Choice::new("", None, &a.kind, Pick::Agent(a.clone()))
             })
             .collect(),
+        Mode::Say(_, _, to) => match to {
+            To::Pr | To::Thread(_) => vec![],
+            // With a review begun, GitHub takes them only as part of it.
+            To::Lines(_, Some(_)) => vec![Choice::new(
+                "",
+                Some(icons::REVIEW_PR),
+                "Add to your review",
+                Pick::InReview(true),
+            )],
+            To::Lines(_, None) => vec![
+                Choice::new("", Some(icons::UP), "Comment now", Pick::InReview(false)),
+                Choice::new(
+                    "",
+                    Some(icons::REVIEW_PR),
+                    "Begin a review",
+                    Pick::InReview(true),
+                ),
+            ],
+            To::Resolve(_, on) => {
+                let (icon, says) = match on {
+                    true => (icons::PASS, "Resolve"),
+                    false => (icons::UNDO, "Open again"),
+                };
+                vec![Choice::new("x", Some(icon), says, Pick::Resolve)]
+            }
+            To::Verdict { mine, .. } => [
+                (icons::THREAD, "Comment", Verdict::Comment),
+                (icons::APPROVED, "Approve", Verdict::Approve),
+                (icons::CHANGES, "Request changes", Verdict::Changes),
+            ]
+            .into_iter()
+            .filter(|(_, _, v)| !mine || *v == Verdict::Comment)
+            .map(|(i, says, v)| Choice::new("", Some(i), says, Pick::Verdict(v)))
+            .collect(),
+        },
         Mode::Retry(_) => vec![
             Choice::new("r", Some(icons::RETRY), "Try again", Pick::Again),
             Choice::new("d", Some(icons::FAIL), "Drop it", Pick::Drop),

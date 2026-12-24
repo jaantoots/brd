@@ -21,6 +21,14 @@ pub enum Do {
     CopyRef,
     CopyLink,
     CopyCode,
+    About,
+    NextThread,
+    PrevThread,
+    Answer,
+    Resolve,
+    Comment,
+    CommentPr,
+    Verdict,
     Refresh,
     Keys,
     Back,
@@ -69,6 +77,14 @@ pub const KEYS: &[Key] = keys! {
     ["y"] CopyRef "copy" "copy the path and lines";
     ["Y"] CopyLink "copy url" "copy a link to the lines";
     ["c"] CopyCode "code" "copy the lines";
+    ["i"] About "about" "show the description and the conversation, or put them away";
+    ["t"] NextThread "thread ↓" "next open thread";
+    ["T"] PrevThread "thread ↑" "previous open thread";
+    ["a"] Answer "answer" "answer the thread";
+    ["x"] Resolve "resolve" "resolve the thread, or open it again; shown first";
+    ["m"] Comment "comment" "comment on the chosen lines";
+    ["M"] CommentPr "comment PR" "comment on the PR";
+    ["v"] Verdict "verdict" "submit your review: comment, approve or request changes";
     ["g"] Refresh "refresh" "read the PR again";
     ["?"] Keys "keys" "this map";
     ["Escape" "q"] Back "back" "back out one step";
@@ -96,10 +112,10 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("", ""),
         ("e", ""),
         ("r", "R"),
-        ("", ""),
+        ("t", "T"),
         ("y", "Y"),
         ("u", ""),
-        ("", ""),
+        ("i", ""),
         ("o", ""),
         ("", ""),
         ("[", ""),
@@ -107,7 +123,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
     ],
     &[
         ("", ""),
-        ("", ""),
+        ("a", ""),
         ("", ""),
         ("", ""),
         ("", ""),
@@ -121,12 +137,12 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
     &[
         ("", ""),
         ("z", ""),
-        ("", ""),
+        ("x", ""),
         ("c", ""),
-        ("", ""),
+        ("v", ""),
         ("b", ""),
         ("n", "N"),
-        ("", ""),
+        ("m", "M"),
         ("", ""),
         ("", ""),
         ("/", "?"),

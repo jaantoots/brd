@@ -31,6 +31,13 @@ and label, how a PR finds its ticket, and what should hold between them. Copy [d
 
 Tokens come from where they already are: `~/.netrc` for Jira, `gh auth token`, `~/.sentryclirc`.
 
+## Reviewing PRs
+
+`C` on an item, or Enter on one of its PRs, opens the code. `r` marks a hunk as reviewed and goes to the next, `]` and `[` go to
+the item's next and previous PR, and `?` has the rest. It needs git 2.44 and `gh`, signed in.
+
+`brd import-phunk` takes over what you have reviewed in phunk. It only adds, so it can be run again.
+
 ## Signals from anything else
 
 An `exec` source is a command that prints JSON lines, each a small state on an item:

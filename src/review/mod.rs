@@ -4,6 +4,7 @@ pub mod colour;
 pub mod diff;
 pub mod editor;
 pub mod repo;
+pub mod talk;
 
 use std::path::Path;
 use std::sync::Mutex;

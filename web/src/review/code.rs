@@ -8,12 +8,6 @@ use brd_model::review::*;
 
 use crate::marks::esc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Side {
-    Old,
-    New,
-}
-
 /// Lines you chose, by their numbers on one side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chosen {
@@ -67,6 +61,14 @@ impl Chosen {
                 }
             })
             .collect()
+    }
+}
+
+/// Whether a line has this number on that side.
+pub fn is_at(l: &DiffLine, side: Side, n: u32) -> bool {
+    match side {
+        Side::Old => l.old == Some(n),
+        Side::New => l.new == Some(n),
     }
 }
 

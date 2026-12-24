@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use brd_model::review::{EditAt, Marking, Opened, Text};
+use brd_model::review::{EditAt, Marking, Opened, Say, Talk, Text};
 use brd_model::*;
 use gloo_net::http::{Method, RequestBuilder};
 use serde::Serialize;
@@ -166,6 +166,14 @@ pub async fn open_pr(id: &PrId, looking: bool) -> Result<Opened> {
 
 pub async fn mark_lines(id: &PrId, m: &Marking) -> Result<()> {
     post(format!("{}/marks", pr_path(id)), m).await
+}
+
+pub async fn talk(id: &PrId) -> Result<Talk> {
+    get(format!("{}/talk", pr_path(id))).await
+}
+
+pub async fn say(id: &PrId, what: &Say) -> Result<Talk> {
+    post(format!("{}/talk", pr_path(id)), what).await
 }
 
 /// Open a line in your editor; tells in which checkout.

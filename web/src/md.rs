@@ -19,9 +19,35 @@ pub fn html(src: &str, breaks: bool) -> String {
     )
 }
 
+/// Comments on GitHub: they have tags for layout, and notes to machines, which only go.
+pub fn github(src: &str) -> String {
+    let mut o = Options::default();
+    o.extension.table = true;
+    o.extension.strikethrough = true;
+    o.extension.autolink = true;
+    o.extension.tasklist = true;
+    o.render.hardbreaks = true;
+    markdown_to_html(src, &o)
+        .replace("<!-- raw HTML omitted -->", "")
+        .replace(
+            "<a href=",
+            r#"<a tabindex="-1" target="_blank" rel="noopener noreferrer" href="#,
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn githubs_tags_go_and_their_text_stays() {
+        let h = github("<!-- bot -->\n\n<sub>small</sub> <script>x</script>\n\n[a](javascript:x)");
+        assert!(
+            h.contains("small") && !h.contains("<s") && !h.contains("bot"),
+            "{h}"
+        );
+        assert!(!h.contains("javascript"), "{h}");
+    }
 
     #[test]
     fn is_safe_and_github_flavoured() {

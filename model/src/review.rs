@@ -216,3 +216,119 @@ impl Token {
 /// A file's text by line, each cut where the colour changes: the token's place in `Token::ALL`,
 /// and the text.
 pub type Text = Vec<Vec<(u8, String)>>;
+
+// ---- what is said about it ----
+
+/// What is said on a PR: its description, the conversation, and threads on its lines.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Talk {
+    /// The head that the threads' lines are of.
+    pub head_sha: String,
+    /// It is yours, so its verdict isn't.
+    pub mine: bool,
+    pub body: String,
+    pub said: Vec<Said>,
+    pub threads: Vec<Thread>,
+    /// How many comments your review holds that you haven't submitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<u32>,
+}
+
+/// A comment on the PR, or a review of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Said {
+    pub by: String,
+    pub at: String,
+    pub url: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Comment,
+    Approve,
+    Changes,
+}
+
+impl Verdict {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Comment => "comment",
+            Self::Approve => "approve",
+            Self::Changes => "request changes",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Old,
+    New,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Thread {
+    pub id: String,
+    pub path: String,
+    pub side: Side,
+    /// The last line it is on; none once GitHub can't place it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    pub resolved: bool,
+    pub comments: Vec<Remark>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Remark {
+    pub by: String,
+    pub at: String,
+    pub url: String,
+    pub body: String,
+    /// In your review, which isn't submitted yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
+}
+
+/// Something to say or do on GitHub.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Say {
+    /// On the PR.
+    Comment {
+        body: String,
+    },
+    /// On lines of its code, at once or with your review.
+    Lines {
+        at: Lines,
+        body: String,
+        in_review: bool,
+    },
+    Reply {
+        thread: String,
+        body: String,
+    },
+    Resolve {
+        thread: String,
+        on: bool,
+    },
+    /// `head` is what you looked at: a verdict doesn't cover what was pushed since.
+    Submit {
+        verdict: Verdict,
+        body: String,
+        head: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lines {
+    pub path: String,
+    pub side: Side,
+    pub from: u32,
+    pub to: u32,
+    /// The head whose lines they are.
+    pub head: String,
+}

@@ -15,12 +15,12 @@ use web_sys::{
     Element, HtmlElement, IntersectionObserver, IntersectionObserverEntry, IntersectionObserverInit,
 };
 
-use super::code::{self, Chosen, Drawing, Gap, Side, Texts};
+use super::code::{self, Chosen, Drawing, Gap, Texts};
 use super::keys::{Do, tip};
 use super::{At, Sheet};
 use crate::app::{App, Place, use_app};
 use crate::icons::{self, ic};
-use crate::{api, dom, item};
+use crate::{api, dom, item, md, time};
 
 /// Lines that one press shows of a gap.
 const MORE: u32 = 20;
@@ -66,7 +66,8 @@ pub fn Page() -> impl IntoView {
 
 type Shown = Memo<Option<Arc<Sheet>>>;
 
-fn focus() {
+/// The code has the keys that scroll.
+pub fn focus() {
     if let Some(el) = by_id("code") {
         let _ = el.focus();
     }
@@ -148,7 +149,7 @@ fn files(app: App, sheet: Shown, o: &Arc<Opened>) -> impl IntoView + use<> {
                     let s = s.as_ref()?;
                     let f = s.opened.files.get(i)?;
                     let left = s.left(f);
-                    Some((left, code::matches(&s.filter, f, left)))
+                    Some((left, code::matches(&s.filter, f, left), s.talked(f)))
                 })
             });
             let here = move || app.review.at.with(|a| a.file == i);
@@ -157,7 +158,7 @@ fn files(app: App, sheet: Shown, o: &Arc<Opened>) -> impl IntoView + use<> {
                 <button
                     class="ln file"
                     class:here=here
-                    class:read=move || left() == 0
+                    class:through=move || left() == 0
                     hidden=move || state.get().is_none_or(|s| !s.1)
                     tabindex="-1"
                     title=f.path.clone()
@@ -169,6 +170,7 @@ fn files(app: App, sheet: Shown, o: &Arc<Opened>) -> impl IntoView + use<> {
                     <span class=format!("gutter {class}")>{sign}</span>
                     <span class="name">{name}</span>
                     <span class="dir">{dir}</span>
+                    {move || state.get().is_some_and(|s| s.2).then(|| view! { <span class="threads">{ic(icons::THREAD, "open threads")}</span> })}
                     <span class="state">{move || left_of(left(), total)}</span>
                 </button>
             }
@@ -239,6 +241,40 @@ fn Code(o: Arc<Opened>) -> impl IntoView {
         }
     });
     let hide = move || app.review.hide.get();
+    let shows = Memo::new(move |_| app.about_shown());
+    let about = move || {
+        // The description comes with what is said.
+        let body = sheet.with(|s| Some(s.as_ref()?.talk.as_ref()?.body.clone()));
+        body.filter(|_| shows.get())
+            .map(|body| view! { <About body=body /> })
+    };
+    let open = move || {
+        let n = sheet.with(|s| {
+            let talk = s.as_ref()?.talk.as_ref()?;
+            Some((
+                talk.threads.iter().filter(|t| !t.resolved).count(),
+                talk.said.len(),
+                talk.pending,
+            ))
+        });
+        n.map(|(open, said, pending)| {
+            view! {
+                {(open > 0).then(|| view! {
+                    <button class="warn" tabindex="-1" title=tip(Do::NextThread) on:click=move |_| app.review_do(Do::NextThread)>
+                        {ic(icons::THREAD, "open threads")} {open}
+                    </button>
+                })}
+                <button tabindex="-1" title=tip(Do::About) on:click=move |_| app.review_do(Do::About)>
+                    {ic(icons::TEXT, "description and conversation")} {(said > 0).then_some(said)}
+                </button>
+                {pending.map(|n| view! {
+                    <button class="warn" tabindex="-1" title=tip(Do::Verdict) on:click=move |_| app.review_do(Do::Verdict)>
+                        {ic(icons::REVIEW_PR, "your review, not submitted")} {n} " not submitted"
+                    </button>
+                })}
+            }
+        })
+    };
     let files = {
         let o = o.clone();
         let head = o.pr.head_sha.clone();
@@ -275,10 +311,11 @@ fn Code(o: Arc<Opened>) -> impl IntoView {
                     <button tabindex="-1" class:off=move || !hide() title=tip(Do::Hide) on:click=move |_| app.review_do(Do::Hide)>
                         {move || if hide() { "reviewed hidden" } else { "reviewed shown" }}
                     </button>
-                    {since} {pushed} {reading}
+                    {open} {since} {pushed} {reading}
                 </div>
             </div>
         </header>
+        {about}
         {files}
         {none}
     }
@@ -328,7 +365,7 @@ fn File(o: Arc<Opened>, i: usize) -> impl IntoView {
     let toggle = move |_| _ = app.toggle(ids.clone());
     let path = f.path.clone();
     let head = view! {
-        <header class="file-head" class:read=move || left() == 0>
+        <header class="file-head" class:through=move || left() == 0>
             <button class="gutter" tabindex="-1" title=tip(Do::Fold) on:click=move |_| app.fold_file(i)>
                 {move || if folded.get() { ic(icons::RIGHT, "folded") } else { ic(icons::DOWN, "open") }}
             </button>
@@ -366,7 +403,15 @@ fn File(o: Arc<Opened>, i: usize) -> impl IntoView {
             let hunks: Vec<_> = (0..o.files[i].hunks.len())
                 .map(|h| view! { <Lines o=o.clone() i=i h=h /> })
                 .collect();
-            view! { {note(&o.files[i])} {hunks} <Tail o=o.clone() i=i /> }.into_any()
+            let loose = {
+                let o = o.clone();
+                move || {
+                    let all = sheet.with(|s| s.as_ref().map(|s| s.loose(&o.files[i])));
+                    let all = all.unwrap_or_default();
+                    all.iter().map(|t| thread(app, t)).collect::<Vec<_>>()
+                }
+            };
+            view! { {note(&o.files[i])} {loose} {hunks} <Tail o=o.clone() i=i /> }.into_any()
         }
     };
     view! {
@@ -381,6 +426,104 @@ fn File(o: Arc<Opened>, i: usize) -> impl IntoView {
             {body}
         </section>
     }
+}
+
+fn remark(
+    app: App,
+    by: &str,
+    at: &str,
+    url: &str,
+    body: &str,
+    sign: AnyView,
+) -> impl IntoView + use<> {
+    let when = at.to_string();
+    view! {
+        <div class="remark">
+            <p>
+                <b>{by.to_string()}</b>
+                {sign}
+                <a href=url.to_string() target="_blank" rel="noopener" tabindex="-1" title=time::stamp_of(at)>
+                    {move || time::ago(app.now.get(), &when)}
+                </a>
+            </p>
+            <div class="prose" inner_html=md::github(body)></div>
+        </div>
+    }
+}
+
+fn thread(app: App, t: &Thread) -> AnyView {
+    let id = t.id.clone();
+    let on = move || app.review.thread.with(|now| now.as_ref() == Some(&id));
+    let comments: Vec<_> = (t.comments.iter())
+        .map(|c| {
+            let sign = c
+                .pending
+                .then(|| view! { <span class="warn">"in your review, not submitted"</span> });
+            remark(app, &c.by, &c.at, &c.url, &c.body, sign.into_any())
+        })
+        .collect();
+    let to = |act: Do| {
+        let id = t.id.clone();
+        move |_| {
+            app.review.thread.set(Some(id.clone()));
+            app.review_do(act);
+        }
+    };
+    let does = view! {
+        <div class="does">
+            <button tabindex="-1" title=tip(Do::Answer) on:click=to(Do::Answer)>
+                <kbd>"a"</kbd>
+                " answer"
+            </button>
+            <button tabindex="-1" title=tip(Do::Resolve) on:click=to(Do::Resolve)>
+                <kbd>"x"</kbd>
+                {if t.resolved { " open again" } else { " resolve" }}
+            </button>
+        </div>
+    };
+    let dom_id = format!("t-{}", t.id);
+    if !t.resolved {
+        return view! { <div class="thread" class:on=on id=dom_id>{comments} {does}</div> }
+            .into_any();
+    }
+    let first = t.comments.first();
+    let by = first.map(|c| c.by.clone());
+    let says = first.map(|c| c.body.chars().take(120).collect::<String>());
+    view! {
+        <details class="thread" class:on=on id=dom_id>
+            <summary>{ic(icons::PASS, "resolved")} <b>{by}</b> <span class="text">{says}</span></summary>
+            {comments}
+            {does}
+        </details>
+    }
+    .into_any()
+}
+
+/// The description, the conversation, and threads that have no place in the code.
+#[component]
+fn About(body: String) -> impl IntoView {
+    let app = use_app();
+    let sheet: Shown = expect_context();
+    let talk =
+        Memo::new(move |_| sheet.with(|s| s.as_ref().map(|s| (s.talk.clone(), s.elsewhere()))));
+    let said = move || {
+        let (talk, elsewhere) = talk.get()?;
+        let said: Vec<_> = (talk.iter().flat_map(|t| &t.said))
+            .map(|c| {
+                let sign = c.verdict.map(|v| match v {
+                    Verdict::Approve => view! { <span class="done">{ic(icons::APPROVED, "approved")}</span> }.into_any(),
+                    Verdict::Changes => view! { <span class="warn">{ic(icons::CHANGES, "changes requested")}</span> }.into_any(),
+                    Verdict::Comment => ic(icons::REVIEW_PR, "reviewed"),
+                });
+                remark(app, &c.by, &c.at, &c.url, &c.body, sign.into_any())
+            })
+            .collect();
+        let elsewhere: Vec<_> = elsewhere.iter().map(|t| thread(app, t)).collect();
+        Some(view! { {said} {elsewhere} })
+    };
+    let body = (!body.trim().is_empty())
+        .then(|| view! { <div class="prose" inner_html=md::github(&body)></div> });
+    view! { <div class="about">{body} {said}</div> }
 }
 
 /// What changed other than lines.
@@ -457,7 +600,7 @@ fn more(app: App, path: &str, i: usize, gap: Gap, last: bool) -> Option<AnyView>
         <span class="more">
             {(some && i > 0).then(|| view! { <button tabindex="-1" title="more below the lines above" on:click=set(above + MORE, below)>{ic(icons::DOWN, "down")}</button> })}
             {(some && !last).then(|| view! { <button tabindex="-1" title="more above the lines below" on:click=set(above, below + MORE)>{ic(icons::HIGH, "up")}</button> })}
-            <button tabindex="-1" title="show them all" on:click=set(gap.len(), 0)>{hidden} " lines"</button>
+            <button tabindex="-1" title="show them all" on:click=set(gap.len(), 0)>{hidden} {if hidden == 1 { " line" } else { " lines" }}</button>
         </span>
     }
     .into_any())
@@ -500,6 +643,19 @@ fn Lines(o: Arc<Opened>, i: usize, h: usize) -> impl IntoView {
         let hide = sheet.with(|s| s.as_ref().is_some_and(|s| s.hide));
         !hide || app.review.whole.with(|w| w.contains(&at))
     });
+    let threads = {
+        let of = of.clone();
+        Memo::new(move |_| {
+            let (o, h) = of();
+            let f = &o.files[i];
+            sheet.with(|s| {
+                let on = s.iter().flat_map(|s| s.threads_on(f, &f.hunks[h]));
+                let mut on: Vec<(usize, Thread)> = on.map(|(i, t)| (i, t.clone())).collect();
+                on.sort_by_key(|(i, _)| *i);
+                on
+            })
+        })
+    };
     // All, some, or none of them.
     let show = {
         let of = of.clone();
@@ -508,7 +664,13 @@ fn Lines(o: Arc<Opened>, i: usize, h: usize) -> impl IntoView {
             let hunk = &o.files[i].hunks[h];
             match whole.get() {
                 true => Some(vec![true; hunk.lines.len()]),
-                false => marked.with(|m| code::left(hunk, m, &[])),
+                // What is talked about stays in sight.
+                false => threads.with(|t| {
+                    let mut pinned = vec![false; hunk.lines.len()];
+                    let open = t.iter().filter(|(_, t)| !t.resolved);
+                    open.for_each(|(i, _)| pinned[*i] = true);
+                    marked.with(|m| code::left(hunk, m, &pinned))
+                }),
             }
         })
     };
@@ -525,16 +687,15 @@ fn Lines(o: Arc<Opened>, i: usize, h: usize) -> impl IntoView {
         })
     };
     let words = StoredValue::new(code::changed_words(&o.files[i].hunks[h]));
-    let rows = {
+    let draw = {
         let of = of.clone();
-        move || {
+        move |range: std::ops::Range<usize>| {
             let (o, h) = of();
             let f = &o.files[i];
             let (old, new) = (
                 text_of(app, f.old_sha.as_ref()),
                 text_of(app, f.new_sha.as_ref()),
             );
-            let hunk = &f.hunks[h];
             show.with(|show| {
                 let Some(show) = show else {
                     return String::new();
@@ -542,7 +703,7 @@ fn Lines(o: Arc<Opened>, i: usize, h: usize) -> impl IntoView {
                 marked.with(|marked| {
                     chosen.with(|chosen| {
                         let d = Drawing {
-                            hunk,
+                            hunk: &f.hunks[h],
                             texts: Texts {
                                 old: old.as_deref(),
                                 new: new.as_deref(),
@@ -551,10 +712,33 @@ fn Lines(o: Arc<Opened>, i: usize, h: usize) -> impl IntoView {
                             show: Some(show),
                             chosen,
                         };
-                        words.with_value(|w| code::draw(&d, w, 0..hunk.lines.len()))
+                        words.with_value(|w| code::draw(&d, w, range))
                     })
                 })
             })
+        }
+    };
+    let rows = {
+        let lines = o.files[i].hunks[h].lines.len();
+        move || {
+            let part = |range: std::ops::Range<usize>| {
+                let draw = draw.clone();
+                view! { <div inner_html=move || draw(range.clone())></div> }.into_any()
+            };
+            let mut out = vec![];
+            let mut from = 0;
+            for (at, t) in threads.get() {
+                if at + 1 > from {
+                    out.push(part(from..at + 1));
+                    from = at + 1;
+                }
+                // A resolved one goes with its lines.
+                if !t.resolved || show.with(|s| s.as_ref().is_some_and(|s| s[at])) {
+                    out.push(thread(app, &t));
+                }
+            }
+            out.push(part(from..lines));
+            out
         }
     };
     let gap = move |o: &Opened| code::gap(&o.files[i].hunks, h, None);
@@ -609,7 +793,7 @@ fn Lines(o: Arc<Opened>, i: usize, h: usize) -> impl IntoView {
                 </button>
             </div>
             <div inner_html=move || around.get().1></div>
-            <div inner_html=rows></div>
+            {rows}
         </div>
     }
 }
@@ -731,6 +915,30 @@ pub fn scroll_to(at: Option<At>) {
             dom::to_top("code");
         }),
     }
+}
+
+/// Bring a thread to where it can be read, once its hunk is drawn.
+pub fn scroll_to_thread(at: At, id: String) {
+    fn attempt(id: String, left: u32) {
+        request_animation_frame(move || {
+            MOVED.set(dom::now());
+            match by_id(&format!("t-{id}")) {
+                Some(el) if left == 0 || el.get_bounding_client_rect().height() > 0.0 => {
+                    let o = web_sys::ScrollIntoViewOptions::new();
+                    o.set_block(web_sys::ScrollLogicalPosition::Center);
+                    el.scroll_into_view_with_scroll_into_view_options(&o);
+                    // Once more, as what comes near it is drawn.
+                    if left > 18 {
+                        attempt(id, left.min(20) - 1);
+                    }
+                }
+                _ if left > 0 => attempt(id, left - 1),
+                _ => {}
+            }
+        });
+    }
+    scroll_to(Some(at));
+    attempt(id, 60);
 }
 
 /// The cursor goes with the scroll, to what is at the top.

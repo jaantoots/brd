@@ -1,4 +1,5 @@
-//! GitHub, GraphQL. The only thing written is a label on a PR.
+//! GitHub, GraphQL. Of an item, the only thing written is a label on a PR; what you say in a review
+//! goes through `review::talk`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -57,7 +58,7 @@ impl Github {
         })
     }
 
-    fn query(&self, q: &str) -> Result<Value> {
+    fn ask(&self, q: &str) -> Result<Value> {
         let mut res = self
             .http
             .post(format!("{}/graphql", self.api))
@@ -66,19 +67,30 @@ impl Github {
             .send_json(json!({ "query": q }))
             .map_err(|e| format!("GitHub: {e}"))?;
         let status = res.status().as_u16();
-        let v: Value = res
-            .body_mut()
-            .read_json()
-            .map_err(|_| format!("GitHub: {status}"))?;
+        (res.body_mut().read_json()).map_err(|_| format!("GitHub: {status}"))
+    }
+
+    fn why(v: &Value) -> String {
+        let why = v["errors"][0]["message"].as_str().or(v["message"].as_str());
+        format!("GitHub: {}", why.unwrap_or("no data in the answer"))
+    }
+
+    pub fn query(&self, q: &str) -> Result<Value> {
+        let mut v = self.ask(q)?;
         if v["data"].is_object() {
             // A PR that can't be read comes back null beside an error; the rest is good.
-            return Ok(v["data"].clone());
+            return Ok(v["data"].take());
         }
-        let why = v["errors"][0]["message"].as_str().or(v["message"].as_str());
-        Err(format!(
-            "GitHub: {}",
-            why.unwrap_or("no data in the answer")
-        ))
+        Err(Self::why(&v))
+    }
+
+    /// Run a mutation. One that is refused comes back with data too, so any error counts.
+    pub fn mutate(&self, q: &str) -> Result<Value> {
+        let mut v = self.ask(&format!("mutation{{{q}}}"))?;
+        match v["errors"].is_null() && v["data"].is_object() {
+            true => Ok(v["data"].take()),
+            false => Err(Self::why(&v)),
+        }
     }
 
     /// Your login, and every PR worth reading: your open ones and recent ones, and `wanted`.

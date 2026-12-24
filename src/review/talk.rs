@@ -1,0 +1,289 @@
+//! What is said about a PR on GitHub: read in one query, and written as you ask for it.
+
+use brd_model::PrId;
+use brd_model::review::*;
+use serde_json::{Value, json};
+
+use crate::sources::github::Github;
+
+type Result<T> = std::result::Result<T, String>;
+
+const TALK: &str = "id headRefOid body author{login} \
+    comments(last:100){nodes{author{login} body createdAt url}} \
+    reviews(last:100){nodes{id author{login} state body submittedAt url comments{totalCount}}} \
+    reviewThreads(first:100){nodes{id path line diffSide isResolved \
+    comments(first:100){nodes{author{login} body createdAt url state}}}}";
+
+/// The PR as GitHub has it, and your login.
+fn fetch(api: &Github, id: &PrId, what: &str) -> Result<(Value, String)> {
+    let mut v = api.query(&format!(
+        "query{{viewer{{login}} repository(owner:{},name:{}){{pullRequest(number:{}){{{what}}}}}}}",
+        json!(id.owner),
+        json!(id.repo),
+        id.number
+    ))?;
+    let me = text(&v["viewer"]["login"]);
+    match v["repository"]["pullRequest"].take() {
+        Value::Null => Err(format!("GitHub has no {}", id.short())),
+        pr => Ok((pr, me)),
+    }
+}
+
+fn text(v: &Value) -> String {
+    v.as_str().unwrap_or_default().into()
+}
+
+fn nodes(v: &Value) -> impl Iterator<Item = &Value> {
+    v["nodes"].as_array().into_iter().flatten()
+}
+
+/// Your review that isn't submitted.
+fn pending<'a>(pr: &'a Value, me: &str) -> Option<&'a Value> {
+    nodes(&pr["reviews"]).find(|r| r["state"] == "PENDING" && r["author"]["login"] == me)
+}
+
+fn talk(pr: &Value, me: &str) -> Talk {
+    let by = |v: &Value| v["author"]["login"].as_str().unwrap_or("ghost").to_string();
+    let comments = nodes(&pr["comments"]).map(|c| Said {
+        by: by(c),
+        at: text(&c["createdAt"]),
+        url: text(&c["url"]),
+        body: text(&c["body"]),
+        verdict: None,
+    });
+    let reviews = nodes(&pr["reviews"]).filter_map(|r| {
+        let verdict = match r["state"].as_str()? {
+            "APPROVED" => Verdict::Approve,
+            "CHANGES_REQUESTED" => Verdict::Changes,
+            // One without words only holds the threads.
+            "COMMENTED" if r["body"] != "" => Verdict::Comment,
+            _ => return None,
+        };
+        Some(Said {
+            by: by(r),
+            at: text(&r["submittedAt"]),
+            url: text(&r["url"]),
+            body: text(&r["body"]),
+            verdict: Some(verdict),
+        })
+    });
+    let mut said: Vec<Said> = comments.chain(reviews).collect();
+    said.sort_by(|a, b| a.at.cmp(&b.at));
+    let threads = nodes(&pr["reviewThreads"]).map(|t| Thread {
+        id: text(&t["id"]),
+        path: text(&t["path"]),
+        side: match t["diffSide"].as_str() {
+            Some("LEFT") => Side::Old,
+            _ => Side::New,
+        },
+        line: t["line"].as_u64().map(|n| n as u32),
+        resolved: t["isResolved"] == true,
+        comments: nodes(&t["comments"])
+            .map(|c| Remark {
+                by: by(c),
+                at: text(&c["createdAt"]),
+                url: text(&c["url"]),
+                body: text(&c["body"]),
+                pending: c["state"] == "PENDING",
+            })
+            .collect(),
+    });
+    Talk {
+        head_sha: text(&pr["headRefOid"]),
+        mine: by(pr) == me,
+        body: text(&pr["body"]),
+        said,
+        threads: threads.collect(),
+        pending: pending(pr, me)
+            .map(|r| r["comments"]["totalCount"].as_u64().unwrap_or_default() as u32),
+    }
+}
+
+pub fn read(id: &PrId) -> Result<Talk> {
+    let (pr, me) = fetch(&Github::new()?, id, TALK)?;
+    Ok(talk(&pr, &me))
+}
+
+const DONE: &str = "{clientMutationId}";
+
+pub fn say(id: &PrId, what: &Say) -> Result<Talk> {
+    let api = Github::new()?;
+    let about = "id headRefOid reviews(last:100){nodes{id author{login} state}}";
+    let (pr, me) = fetch(&api, id, about)?;
+    let pending = pending(&pr, &me).map(|r| &r["id"]);
+    api.mutate(&mutation(&pr, pending, what)?)?;
+    read(id)
+}
+
+fn mutation(pr: &Value, pending: Option<&Value>, what: &Say) -> Result<String> {
+    let now = &pr["headRefOid"];
+    let words = |body: &str| match body.trim() {
+        "" => Err("nothing to say".to_string()),
+        b => Ok(json!(b)),
+    };
+    let pr = &pr["id"];
+    let verdict = |v: Verdict| match v {
+        Verdict::Comment => "COMMENT",
+        Verdict::Approve => "APPROVE",
+        Verdict::Changes => "REQUEST_CHANGES",
+    };
+    Ok(match what {
+        Say::Comment { body } => {
+            let body = words(body)?;
+            format!("addComment(input:{{subjectId:{pr},body:{body}}}){DONE}")
+        }
+        Say::Lines {
+            at,
+            body,
+            in_review,
+        } => {
+            // The numbers are right only for the head they were read from.
+            if *now != at.head {
+                return Err(
+                    "it was pushed to since: read it again and choose the lines anew".into(),
+                );
+            }
+            let side = match at.side {
+                Side::Old => "LEFT",
+                Side::New => "RIGHT",
+            };
+            let from = match at.from < at.to {
+                true => format!(",startLine:{},startSide:{side}", at.from),
+                false => String::new(),
+            };
+            let thread = format!(
+                "path:{},body:{},line:{},side:{side}{from}",
+                json!(at.path),
+                words(body)?,
+                at.to
+            );
+            match (in_review, pending) {
+                (true, Some(review)) => format!(
+                    "addPullRequestReviewThread(input:{{pullRequestReviewId:{review},{thread}}}){DONE}"
+                ),
+                // A review without a verdict stays pending; with one it is out at once, which is
+                // how GitHub posts a single comment.
+                (keep, _) => {
+                    let event = if *keep { "" } else { "event:COMMENT," };
+                    format!(
+                        "addPullRequestReview(input:{{pullRequestId:{pr},commitOID:{now},{event}threads:[{{{thread}}}]}}){DONE}"
+                    )
+                }
+            }
+        }
+        Say::Reply { thread, body } => {
+            // With a review pending GitHub takes a reply only as part of it.
+            let review = pending.map(|r| format!(",pullRequestReviewId:{r}"));
+            format!(
+                "addPullRequestReviewThreadReply(input:{{pullRequestReviewThreadId:{},body:{}{}}}){DONE}",
+                json!(thread),
+                words(body)?,
+                review.unwrap_or_default()
+            )
+        }
+        Say::Resolve { thread, on } => {
+            let act = if *on { "resolve" } else { "unresolve" };
+            format!(
+                "{act}ReviewThread(input:{{threadId:{}}}){DONE}",
+                json!(thread)
+            )
+        }
+        Say::Submit {
+            verdict: v,
+            body,
+            head,
+        } => {
+            if *now != *head {
+                return Err("it was pushed to since: read it again first".into());
+            }
+            let event = verdict(*v);
+            let body = match (v, pending) {
+                (Verdict::Approve, _) | (_, Some(_)) => json!(body.trim()),
+                _ => words(body)?,
+            };
+            match pending {
+                Some(review) => format!(
+                    "submitPullRequestReview(input:{{pullRequestReviewId:{review},event:{event},body:{body}}}){DONE}"
+                ),
+                None => format!(
+                    "addPullRequestReview(input:{{pullRequestId:{pr},commitOID:{now},event:{event},body:{body}}}){DONE}"
+                ),
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pr() -> Value {
+        json!({"id": "PR", "headRefOid": "abc", "body": "Why", "author": {"login": "me"},
+            "comments": {"nodes": [{"author": null, "body": "late", "createdAt": "2", "url": "u"}]},
+            "reviews": {"nodes": [
+                {"id": "R1", "author": {"login": "ana"}, "state": "APPROVED", "body": "", "submittedAt": "1", "url": "u"},
+                {"id": "R2", "author": {"login": "ana"}, "state": "COMMENTED", "body": "", "submittedAt": "1", "url": "u"},
+                {"id": "R3", "author": {"login": "me"}, "state": "PENDING", "body": "", "comments": {"totalCount": 2}}]},
+            "reviewThreads": {"nodes": [{"id": "T", "path": "a.rs", "line": 4, "diffSide": "LEFT", "isResolved": false,
+                "comments": {"nodes": [{"author": {"login": "me"}, "body": "hm", "createdAt": "1", "url": "u", "state": "PENDING"}]}}]}})
+    }
+
+    #[test]
+    fn talk_is_in_order_and_leaves_out_empty_reviews() {
+        let t = talk(&pr(), "me");
+        let said: Vec<_> = t.said.iter().map(|s| (s.by.as_str(), s.verdict)).collect();
+        assert_eq!(said, [("ana", Some(Verdict::Approve)), ("ghost", None)]);
+        assert!(t.mine && t.pending == Some(2) && t.threads[0].comments[0].pending);
+        assert_eq!((t.threads[0].side, t.threads[0].line), (Side::Old, Some(4)));
+    }
+
+    #[test]
+    fn what_was_written_for_another_head_is_refused() {
+        let at = |head: &str| Say::Lines {
+            at: Lines {
+                path: "a\"b.rs".into(),
+                side: Side::New,
+                from: 3,
+                to: 5,
+                head: head.into(),
+            },
+            body: "why\n\"so\"?".into(),
+            in_review: false,
+        };
+        let pr = pr();
+        assert!(mutation(&pr, None, &at("old")).is_err());
+        let m = mutation(&pr, None, &at("abc")).unwrap();
+        assert!(
+            m.contains(r#"event:COMMENT,threads:[{path:"a\"b.rs",body:"why\n\"so\"?","#),
+            "{m}"
+        );
+        assert!(
+            m.contains("line:5,side:RIGHT,startLine:3,startSide:RIGHT"),
+            "{m}"
+        );
+        let approve = |head: &str| Say::Submit {
+            verdict: Verdict::Approve,
+            body: String::new(),
+            head: head.into(),
+        };
+        assert!(mutation(&pr, None, &approve("old")).is_err());
+        assert!(
+            mutation(&pr, None, &approve("abc"))
+                .unwrap()
+                .contains("event:APPROVE")
+        );
+    }
+
+    #[test]
+    fn a_reply_joins_a_pending_review() {
+        let r = Say::Reply {
+            thread: "T".into(),
+            body: " yes ".into(),
+        };
+        let id = json!("R3");
+        let m = mutation(&pr(), Some(&id), &r).unwrap();
+        assert!(m.contains(r#"body:"yes",pullRequestReviewId:"R3""#), "{m}");
+        let empty = Say::Comment { body: " ".into() };
+        assert!(mutation(&pr(), None, &empty).is_err());
+    }
+}

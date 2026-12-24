@@ -24,7 +24,7 @@ use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
 use crate::{herdr, ops, review, sync};
-use brd_model::review::{EditAt, Marking, Opened};
+use brd_model::review::{EditAt, Marking, Opened, Say, Talk};
 use brd_model::*;
 
 /// How often sources are read while a page is open, and while none is.
@@ -118,6 +118,7 @@ pub fn app(state: AppState) -> Router {
         .route("/prs/{owner}/{repo}/{number}", get(open_pr))
         .route("/prs/{owner}/{repo}/{number}/marks", post(mark_lines))
         .route("/prs/{owner}/{repo}/{number}/edit", post(edit))
+        .route("/prs/{owner}/{repo}/{number}/talk", get(talk).post(say))
         .route("/blobs/{owner}/{repo}/{sha}", get(blob))
         .route("/links/{id}", axum::routing::delete(remove_link))
         .route("/asks/{id}/answer", post(answer))
@@ -615,6 +616,19 @@ async fn mark_lines(
 ) -> ApiResult<()> {
     let id = pr_at(at)?;
     run(&st, move |s| s.mark_lines(&id, &m)).await
+}
+
+async fn talk(Path(at): PrPath) -> ApiResult<Talk> {
+    let id = pr_at(at)?;
+    let read = blocking(move || review::talk::read(&id)).await?;
+    Ok(Json(read.map_err(store::Error::BadRequest)?))
+}
+
+/// Say something on GitHub. Gives what is said there after it.
+async fn say(Path(at): PrPath, Body(what): Body<Say>) -> ApiResult<Talk> {
+    let id = pr_at(at)?;
+    let said = blocking(move || review::talk::say(&id, &what)).await?;
+    Ok(Json(said.map_err(store::Error::BadRequest)?))
 }
 
 async fn edit(

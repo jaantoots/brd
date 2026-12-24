@@ -15,12 +15,12 @@ use leptos::task::spawn_local;
 
 use crate::app::{App, Place, storage};
 use crate::icons;
-use crate::mode::Mode;
-use crate::undo::Note;
+use crate::mode::{Mode, Pick, To};
+use crate::undo::{Back, Note};
 use crate::{api, dom, marks};
-use code::{Chosen, Side};
+use code::Chosen;
 pub use keys::{BOARD, Do, find};
-pub use page::Page;
+pub use page::{Page, focus};
 
 const HIDE: &str = "brd.review.all";
 
@@ -34,7 +34,7 @@ pub struct At {
 type Marks = Arc<HashSet<String>>;
 
 /// Of a file, on one side, from and to; all of it without them.
-type Lines = (FileDiff, Side, Option<(u32, u32)>);
+type Range = (FileDiff, Side, Option<(u32, u32)>);
 
 #[derive(Clone, Copy)]
 pub struct Review {
@@ -45,6 +45,13 @@ pub struct Review {
     reading: RwSignal<HashSet<String>>,
     failed: RwSignal<HashMap<String, String>>,
     undo: StoredValue<HashMap<String, Vec<Marking>>>,
+    /// What is said on each, and the change of the PR it is as of.
+    talks: RwSignal<HashMap<String, Arc<Talk>>>,
+    heard: StoredValue<HashMap<String, String>>,
+    /// The thread that keys act on.
+    thread: RwSignal<Option<String>>,
+    /// Whether the description and conversation show, once you have said so.
+    about: RwSignal<Option<bool>>,
     /// Where you were in each.
     places: StoredValue<HashMap<String, At>>,
 
@@ -78,6 +85,10 @@ impl Default for Review {
             reading: RwSignal::default(),
             failed: RwSignal::default(),
             undo: StoredValue::default(),
+            talks: RwSignal::default(),
+            heard: StoredValue::default(),
+            thread: RwSignal::default(),
+            about: RwSignal::default(),
             places: StoredValue::default(),
             filter: RwSignal::default(),
             hide: RwSignal::new(all.is_none()),
@@ -148,6 +159,8 @@ impl App {
                 rv.places.update_value(|all| _ = all.insert(was.key(), at));
             }
             rv.chosen.set(None);
+            rv.thread.set(None);
+            rv.about.set(None);
             rv.filter.set(String::new());
             rv.folds.update(HashMap::clear);
             rv.kept.update(HashSet::clear);
@@ -158,6 +171,42 @@ impl App {
             }
             now
         });
+        // Something was said, resolved or pushed: the sync tells when a PR last changed.
+        let changed = Memo::new(move |_| {
+            let id = pr.get()?;
+            let row = self.row()?;
+            let p = row.prs.iter().find(|p| p.pr.id() == id)?;
+            Some((id, p.pr.updated_at.clone()))
+        });
+        Effect::new(move || {
+            let Some((id, at)) = changed.get() else {
+                return;
+            };
+            let known = rv.heard.with_value(|h| h.get(&id.key()) == Some(&at));
+            if !known {
+                self.listen(id, at);
+            }
+        });
+    }
+
+    fn listen(self, id: PrId, at: String) {
+        let rv = self.review;
+        spawn_local(async move {
+            match api::talk(&id).await {
+                Ok(t) => {
+                    rv.heard.update_value(|h| _ = h.insert(id.key(), at));
+                    self.heard(&id, t);
+                }
+                Err(e) => self.complain(e.to_string()),
+            }
+        });
+    }
+
+    fn heard(self, id: &PrId, t: Talk) {
+        let same = |all: &HashMap<_, Arc<Talk>>| all.get(&id.key()).is_some_and(|old| **old == t);
+        if !self.review.talks.with_untracked(same) {
+            (self.review.talks).update(|all| _ = all.insert(id.key(), Arc::new(t)));
+        }
     }
 
     fn arrive(self, id: PrId) {
@@ -289,6 +338,7 @@ impl App {
             marks: rv.marks.with(|all| all.get(&key).cloned())?,
             filter: rv.filter.get(),
             hide: rv.hide.get(),
+            talk: rv.talks.with(|all| all.get(&key).cloned()),
             folds: rv.folds.get(),
             kept: rv.kept.get(),
         })
@@ -317,7 +367,16 @@ impl App {
         match act {
             Do::Back => return self.leave_review(),
             Do::Keys => return self.map.update(|m| *m = !*m),
-            Do::Refresh => return self.read(id, true),
+            Do::Refresh => {
+                self.listen(id.clone(), String::new());
+                return self.read(id, true);
+            }
+            Do::About => {
+                let on = untrack(|| self.about_shown());
+                rv.about.set(Some(!on));
+                return page::scroll_to(None);
+            }
+            Do::CommentPr => return self.ask_there(To::Pr),
             Do::Browse => {
                 return dom::open_url(&format!(
                     "https://github.com/{}/{}/pull/{}",
@@ -387,9 +446,30 @@ impl App {
                 self.ask(Mode::Files);
                 self.text.set(rv.filter.get_untracked());
             }
+            Do::NextThread | Do::PrevThread => self.next_thread(&s, act == Do::NextThread),
+            Do::Answer | Do::Resolve => match self.thread_here(&s, at) {
+                Some(t) if act == Do::Answer => self.ask_there(To::Thread(t.id)),
+                Some(t) => self.ask_there(To::Resolve(t.id, !t.resolved)),
+                None => self.say("no thread here"),
+            },
+            Do::Comment => match self.lines_to_say(&s) {
+                Ok(lines) => {
+                    let pending = s.talk.as_ref().and_then(|t| t.pending);
+                    self.ask_there(To::Lines(lines, pending));
+                }
+                Err(why) => self.say(why),
+            },
+            Do::Verdict => match &s.talk {
+                Some(t) => self.ask_there(To::Verdict {
+                    head: s.opened.pr.head_sha.clone(),
+                    mine: t.mine,
+                    pending: t.pending,
+                }),
+                None => self.say("still reading"),
+            },
             Do::Editor => self.open_editor(&s, at),
             Do::CopyRef | Do::CopyLink | Do::CopyCode => self.copy_lines(act, &s, at),
-            Do::Back | Do::Keys | Do::Refresh | Do::Browse | Do::Up | Do::Down => {}
+            _ => {}
         }
     }
 
@@ -398,6 +478,8 @@ impl App {
         let rv = self.review;
         if rv.chosen.get_untracked().is_some() {
             rv.chosen.set(None);
+        } else if rv.thread.get_untracked().is_some() {
+            rv.thread.set(None);
         } else if !rv.filter.with_untracked(String::is_empty) {
             rv.filter.set(String::new());
         } else if self.map.get_untracked() {
@@ -556,10 +638,145 @@ impl App {
         self.go_to(At { file, hunk: None });
     }
 
+    // ---- what is said ----
+
+    /// Until you have begun, what the PR is about comes first. Tracks.
+    pub fn about_shown(self) -> bool {
+        let begun = || {
+            let s = self.sheet()?;
+            Some(
+                s.opened
+                    .files
+                    .iter()
+                    .flat_map(|f| f.ids())
+                    .any(|i| s.marks.contains(i)),
+            )
+        };
+        (self.review.about.get()).unwrap_or_else(|| !begun().unwrap_or(false))
+    }
+
+    fn ask_there(self, to: To) {
+        if let (Some(item), Some(pr)) = (self.opened(), untrack(|| self.pr())) {
+            self.ask(Mode::Say(item, pr, to));
+        }
+    }
+
+    /// The thread under the cursor, else the first open one of the hunk.
+    fn thread_here(self, s: &Sheet, at: At) -> Option<Thread> {
+        let threads = &s.talk.as_ref()?.threads;
+        if let Some(id) = self.review.thread.get_untracked() {
+            return threads.iter().find(|t| t.id == id).cloned();
+        }
+        let f = s.opened.files.get(at.file)?;
+        let h = f.hunks.get(at.hunk?)?;
+        s.open_on(f, h).next().cloned()
+    }
+
+    fn next_thread(self, s: &Sheet, down: bool) {
+        let open = s.open_threads();
+        let now = self.review.thread.get_untracked();
+        let i = now.and_then(|id| open.iter().position(|(_, t)| t.id == id));
+        let to = match (i, open.len()) {
+            (_, 0) => return self.say("no open threads"),
+            (Some(i), n) if down => (i + 1) % n,
+            (Some(i), n) => (i + n - 1) % n,
+            // From the cursor on.
+            (None, _) => {
+                let at = self.review.at.get_untracked();
+                let after = open.iter().position(|(a, _)| *a >= at);
+                after.unwrap_or(0)
+            }
+        };
+        let (at, t) = &open[to];
+        let path = t.path.clone();
+        self.review.folds.update(|f| _ = f.insert(path, false));
+        self.review.thread.set(Some(t.id.clone()));
+        self.review.at.set(*at);
+        page::scroll_to_thread(*at, t.id.clone());
+    }
+
+    /// GitHub takes a comment only on lines of the diff.
+    fn lines_to_say(self, s: &Sheet) -> Result<Lines, &'static str> {
+        let c =
+            (self.review.chosen.get_untracked()).ok_or("choose lines first, by their numbers")?;
+        let f = s.opened.files.iter().find(|f| f.path == c.path);
+        let on = |n: u32| {
+            let mut lines = f.iter().flat_map(|f| &f.hunks).flat_map(|h| &h.lines);
+            lines.any(|l| code::is_at(l, c.side, n))
+        };
+        if !on(c.from) || !on(c.to) {
+            return Err("GitHub takes comments only on lines of the diff");
+        }
+        Ok(Lines {
+            path: c.path,
+            side: c.side,
+            from: c.from,
+            to: c.to,
+            head: s.opened.pr.head_sha.clone(),
+        })
+    }
+
+    /// Enter in a prompt whose words go to GitHub. They stay in it until they are there.
+    pub fn say_there(self, item: i64, pr: PrId, to: To, pick: Option<Pick>, body: String) {
+        let bare = |v| v == Verdict::Approve;
+        let (what, note) = match (to, pick) {
+            (To::Resolve(thread, on), _) => {
+                let (icon, says) = match on {
+                    true => (icons::PASS, "resolved"),
+                    false => (icons::UNDO, "opened again"),
+                };
+                (Say::Resolve { thread, on }, Note::new(icon, says, ""))
+            }
+            (To::Verdict { head, pending, .. }, Some(Pick::Verdict(verdict))) => {
+                if body.is_empty() && pending.is_none() && !bare(verdict) {
+                    return;
+                }
+                let note = Note::new(icons::REVIEW_PR, "reviewed", verdict.words());
+                let say = Say::Submit {
+                    verdict,
+                    body,
+                    head,
+                };
+                (say, note)
+            }
+            _ if body.is_empty() => return,
+            (To::Lines(at, _), Some(Pick::InReview(in_review))) => {
+                let says = if in_review {
+                    "added to your review"
+                } else {
+                    "commented"
+                };
+                let say = Say::Lines {
+                    at,
+                    body,
+                    in_review,
+                };
+                (say, Note::new(icons::THREAD, says, ""))
+            }
+            (To::Pr, _) => (
+                Say::Comment { body },
+                Note::new(icons::THREAD, "commented", ""),
+            ),
+            (To::Thread(thread), _) => {
+                let note = Note::new(icons::ANSWER, "answered", "");
+                (Say::Reply { thread, body }, note)
+            }
+            _ => return,
+        };
+        self.send(item, note, async move {
+            let t = api::say(&pr, &what).await?;
+            self.heard(&pr, t);
+            if matches!(what, Say::Lines { .. }) {
+                self.review.chosen.set(None);
+            }
+            Ok(Back::No("it is on GitHub; change it there"))
+        });
+    }
+
     // ---- lines as text ----
 
     /// The lines chosen, else those the hunk changes, else the file.
-    fn lines_at(self, s: &Sheet, at: At) -> Option<Lines> {
+    fn lines_at(self, s: &Sheet, at: At) -> Option<Range> {
         if let Some(c) = self.review.chosen.get_untracked() {
             let f = s.opened.files.iter().find(|f| f.path == c.path)?;
             return Some((f.clone(), c.side, Some((c.from, c.to))));
@@ -650,6 +867,7 @@ impl App {
 pub struct Sheet {
     pub opened: Arc<Opened>,
     pub marks: Marks,
+    pub talk: Option<Arc<Talk>>,
     filter: String,
     hide: bool,
     folds: HashMap<String, bool>,
@@ -661,11 +879,80 @@ impl Sheet {
         f.ids().filter(|i| !self.marks.contains(*i)).count()
     }
 
+    /// Whether the threads' lines are those of the code on screen.
+    fn placed(&self) -> bool {
+        (self.talk.as_ref()).is_some_and(|t| t.head_sha == self.opened.pr.head_sha)
+    }
+
+    fn threads_of(&self, f: &FileDiff) -> impl Iterator<Item = &Thread> {
+        let all = self.talk.iter().flat_map(|t| &t.threads);
+        all.filter(move |t| t.path == f.path)
+    }
+
+    fn talked(&self, f: &FileDiff) -> bool {
+        self.threads_of(f).any(|t| !t.resolved)
+    }
+
+    /// Threads on the lines of a hunk, each with its line's place there.
+    pub fn threads_on(&self, f: &FileDiff, h: &Hunk) -> impl Iterator<Item = (usize, &Thread)> {
+        let placed = self.placed();
+        self.threads_of(f).filter(move |_| placed).filter_map(|t| {
+            let line = t.line?;
+            let at = h.lines.iter().position(|l| code::is_at(l, t.side, line))?;
+            Some((at, t))
+        })
+    }
+
+    fn open_on(&self, f: &FileDiff, h: &Hunk) -> impl Iterator<Item = &Thread> {
+        self.threads_on(f, h)
+            .filter(|(_, t)| !t.resolved)
+            .map(|(_, t)| t)
+    }
+
+    /// Open threads of a file that are on none of its lines here.
+    pub fn loose(&self, f: &FileDiff) -> Vec<Thread> {
+        let on = |t: &Thread| {
+            let mut hunks = f.hunks.iter();
+            hunks.any(|h| self.threads_on(f, h).any(|(_, on)| on.id == t.id))
+        };
+        (self.threads_of(f).filter(|t| !t.resolved && !on(t)))
+            .cloned()
+            .collect()
+    }
+
+    /// Open threads on files that the PR no longer changes.
+    pub fn elsewhere(&self) -> Vec<Thread> {
+        let here = |t: &&Thread| self.opened.files.iter().any(|f| f.path == t.path);
+        let all = self.talk.iter().flat_map(|t| &t.threads);
+        all.filter(|t| !t.resolved && !here(t)).cloned().collect()
+    }
+
+    /// In the order they are on the page, with where that is.
+    fn open_threads(&self) -> Vec<(At, Thread)> {
+        let mut out = vec![];
+        for (file, f) in self.opened.files.iter().enumerate() {
+            let head = At { file, hunk: None };
+            out.extend(self.loose(f).into_iter().map(|t| (head, t)));
+            for (i, h) in f.hunks.iter().enumerate() {
+                let mut on: Vec<_> = (self.threads_on(f, h))
+                    .filter(|(_, t)| !t.resolved)
+                    .collect();
+                on.sort_by_key(|(line, _)| *line);
+                let at = At {
+                    file,
+                    hunk: Some(i),
+                };
+                out.extend(on.into_iter().map(|(_, t)| (at, t.clone())));
+            }
+        }
+        out
+    }
+
     /// Files that the filter and what is reviewed leave.
     pub fn shown(&self) -> Vec<usize> {
         let on = |f: &FileDiff| {
             let left = self.left(f);
-            (left > 0 || !self.hide || self.kept.contains(&f.path))
+            (left > 0 || !self.hide || self.kept.contains(&f.path) || self.talked(f))
                 && code::matches(&self.filter, f, left)
         };
         (self.opened.files.iter().enumerate())
@@ -696,7 +983,8 @@ impl Sheet {
                 out.push(At { file, hunk: None });
             }
             for (i, h) in f.hunks.iter().enumerate() {
-                if is_left(h) || !(left || self.hide) {
+                let talked = || self.open_on(f, h).next().is_some();
+                if is_left(h) || !left && (!self.hide || talked()) {
                     out.push(At {
                         file,
                         hunk: Some(i),
