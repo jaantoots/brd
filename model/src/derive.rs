@@ -599,12 +599,13 @@ impl<'a> World<'a> {
         }
         if let Some(c) = checks.iter().find(|c| c.description.is_some()) {
             let (want, pushed) = (project(d), local.pushed.as_ref());
-            let now = hash(&want);
-            // Jira may not give back quite what it was given, so what was written last counts too.
-            if now != hash(&t.description) && pushed.is_none_or(|p| p.wanted != now) {
+            let (have, now) = (hash(&t.description), hash(&want));
+            // Jira may not give back quite what it was given.
+            let last = pushed.is_some_and(|p| p.wanted == now && p.left == have);
+            if have != now && !last {
                 let (have, want, fix) = if edited(t, pushed) {
                     ("written in Jira", "the doc's, over it", None)
-                } else if d.permalink.is_none() {
+                } else if d.unpushed() {
                     ("behind the doc", "the doc's, once that is pushed", None)
                 } else {
                     (

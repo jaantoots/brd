@@ -5,6 +5,7 @@ pub mod derive;
 mod link;
 mod remote;
 pub mod rules;
+pub mod words;
 
 pub use link::*;
 pub use remote::*;
@@ -614,6 +615,8 @@ pub struct Projection {
     pub want: String,
     /// The ticket's text isn't what brd last pushed, so replacing it loses someone's words.
     pub edited: bool,
+    /// The doc differs from what the git host has, where the links go.
+    pub unpushed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use brd_model::words::{self, Side as In};
 use brd_model::*;
 use leptos::prelude::*;
 use serde_json::Value;
@@ -11,7 +12,6 @@ use crate::app::{App, Beside, Pane, use_app};
 use crate::icons::{self, ic};
 use crate::keys::{Act, tip};
 use crate::list::change;
-use crate::words::{self, Side as In};
 use crate::{facts, time};
 
 #[component]
@@ -55,24 +55,24 @@ fn diff(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
         })
         .collect();
     let text = d.projection.as_ref().filter(|p| changes(p));
-    let (some_fields, some_text) = (!fields.is_empty(), text.is_some());
-    let same = !some_fields && !some_text;
+    let same = fields.is_empty() && text.is_none();
+    let (some_fields, some_text) = (!fields.is_empty(), text.is_some_and(|p| !p.unpushed));
     let says = move || match (some_fields, some_text) {
-        (false, false) => "Jira says what the doc does",
+        (false, false) if same => "Jira says what the doc does",
+        (false, false) => "The doc isn't pushed yet",
         _ if app.armed.get() => "Replace it anyway",
         (true, false) => "Write the fields",
         (false, true) => "Write the description",
         (true, true) => "Write the fields and the description",
     };
-    let edited = text.is_some_and(|p| p.edited).then(|| {
-        view! {
-            <p class="bad">
-                "This description was written in Jira, not by brd. Writing replaces it."
-            </p>
-        }
+    let note = text.and_then(|p| match (p.unpushed, p.edited) {
+        (true, _) => Some("The description waits until the doc is pushed, as its links go there."),
+        (_, true) => Some("This description was written in Jira, not by brd. Writing replaces it."),
+        _ => None,
     });
-    let key = if same {
-        view! { <span class="gutter">{ic(icons::PASS, "the same")}</span> }.into_any()
+    let note = note.map(|n| view! { <p class="bad">{n}</p> });
+    let key = if !some_fields && !some_text {
+        view! { <span class="gutter">{same.then(|| ic(icons::PASS, "the same"))}</span> }.into_any()
     } else {
         let write = move |_| app.diff(id);
         view! {
@@ -92,7 +92,7 @@ fn diff(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
                     </span>
                     <span>{ic(icons::JIRA, "to the ticket")} {d.row.key.clone()}</span>
                 </div>
-                {edited}
+                {note}
             </div>
         </header>
         {some_fields.then(|| view! { <div class="sec">{fields}</div> })}

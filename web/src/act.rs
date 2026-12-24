@@ -339,6 +339,8 @@ impl App {
         match d.projection.as_ref().filter(|p| changes(p)) {
             None if fields => self.push(id, PushRequest::default()),
             None => self.say("no difference"),
+            Some(p) if p.unpushed && fields => self.push(id, PushRequest::default()),
+            Some(p) if p.unpushed => self.say("the doc isn't pushed yet"),
             Some(p) if p.edited && !self.armed.get_untracked() => self.armed.set(true),
             Some(p) => {
                 self.armed.set(false);

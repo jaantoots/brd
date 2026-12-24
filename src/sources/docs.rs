@@ -151,25 +151,30 @@ fn parse(
             (key.trim() == k).then(|| v.trim().trim_matches('"').to_string())
         })
     };
-    let mut title = name.replace('-', " ");
+    let mut title = None;
     let (mut lede, mut block) = (vec![], String::new());
     let all = paragraphs(body);
     let sections = all.iter().position(|p| p.starts_with("## "));
     let (opening, sections) = all.split_at(sections.unwrap_or(all.len()));
     let mut body = vec![];
     for p in opening {
-        if let Some(t) = p.strip_prefix("# ") {
-            title = t.trim().into();
-        } else {
+        let mut p = p.as_str();
+        if let Some(t) = p.strip_prefix("# ").filter(|_| title.is_none()) {
+            // Text may follow without a blank line.
+            let (first, rest) = t.split_once('\n').unwrap_or((t, ""));
+            title = Some(first.trim().to_string());
+            p = rest;
+        }
+        if !p.is_empty() {
             let bare = unquote(p);
             let told = bare.starts_with("**Status") || (p.starts_with('>') && !block.is_empty());
             if told {
                 block.push_str("\n\n");
                 block.push_str(&bare);
             } else {
-                body.push(p.as_str());
+                body.push(p);
                 if !(p.starts_with("### ") || p.starts_with("```")) {
-                    lede.push(p.as_str());
+                    lede.push(p);
                 }
             }
         }
@@ -193,7 +198,7 @@ fn parse(
         path: path.into(),
         name: name.into(),
         stage: stage.into(),
-        title,
+        title: title.unwrap_or_else(|| name.replace('-', " ")),
         ticket: field(&fields.ticket).filter(|k| is_ticket_key(k)),
         priority: field(&fields.priority).and_then(|p| Priority::parse(&p)),
         lede: link(lede.join("\n\n")),
@@ -435,7 +440,7 @@ pub mod tests {
             "b/x.md",
             "x",
             "backlog",
-            "# X\n\n**Status.** Built. No open owner decisions.\n\nWhy.",
+            "# X\n**Status.** Built. No open owner decisions.\n\nWhy.",
             None,
             &rules(EXAMPLE).unwrap().docs,
         );

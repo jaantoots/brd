@@ -433,11 +433,10 @@ pub fn push(s: &mut Store, id: i64, p: &PushRequest) -> store::Result<Vec<Op>> {
                 d.row.name()
             )));
         };
-        let doc = d.doc.expect("a projection is a doc's");
-        if doc.url.is_some() && doc.permalink.is_none() {
+        if proj.unpushed {
             return Err(store::Error::Conflict(format!(
-                "{} differs from what is on the git host, where its links go; push that first",
-                doc.path
+                "{}'s doc differs from what is on the git host, where its links go; push that first",
+                d.row.name()
             )));
         }
         if !writes.iter().any(|w| matches!(w, Write::Description(_))) {

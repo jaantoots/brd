@@ -19,7 +19,6 @@ mod settle;
 mod side;
 mod time;
 mod undo;
-mod words;
 
 use leptos::prelude::*;
 use leptos_router::components::Router;

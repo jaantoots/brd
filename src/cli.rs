@@ -1365,13 +1365,17 @@ impl Out {
             // As Jira would give it back, so that only what the doc changes shows.
             let want = adf::to_markdown(&adf::from_markdown(&p.want));
             let (have, want) = (derive::unpinned(&p.have), derive::unpinned(&want));
-            let only = |a: &str, b: &str, sign: &str, color: &str| {
-                for l in a.lines().filter(|l| !b.lines().any(|x| x == *l)) {
-                    println!("{}", self.style(color, &format!("  {sign} {l}")));
-                }
-            };
-            only(&have, &want, "-", "31");
-            only(&want, &have, "+", "32");
+            for (side, l) in words::lines(&format!("{have}\n"), &format!("{want}\n")) {
+                let (sign, color) = match side {
+                    words::Side::Both => continue,
+                    words::Side::Old => ("-", "31"),
+                    words::Side::New => ("+", "32"),
+                };
+                println!(
+                    "{}",
+                    self.style(color, &format!("  {sign} {}", l.trim_end()))
+                );
+            }
         }
     }
 }

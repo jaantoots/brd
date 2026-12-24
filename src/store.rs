@@ -1220,6 +1220,7 @@ impl Store {
                     want: project(d),
                     have: t.description.clone(),
                     edited: derive::edited(t, last.as_ref()),
+                    unpushed: d.unpushed(),
                 })
             }
             _ => None,

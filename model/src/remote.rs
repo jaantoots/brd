@@ -150,6 +150,13 @@ pub struct Doc {
     pub permalink: Option<String>,
 }
 
+impl Doc {
+    /// It differs from what the git host has, so a link pinned to a commit wouldn't show it.
+    pub fn unpushed(&self) -> bool {
+        self.url.is_some() && self.permalink.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {

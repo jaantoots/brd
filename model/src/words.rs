@@ -1,4 +1,4 @@
-//! Word-level diff of two markdown texts, for the doc-to-Jira panel.
+//! Diffs of two markdown texts, for what a doc changes in Jira.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -67,8 +67,38 @@ pub fn plain(s: &str) -> String {
 
 /// Runs of text that both have, only `old` has, or only `new` has, in reading order.
 pub fn diff(old: &str, new: &str) -> Vec<(Side, String)> {
-    let (a, b) = (tokens(old), tokens(new));
-    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    // By line first, as comparing every word of two long texts takes too much memory.
+    let (mut out, mut a, mut b) = (vec![], String::new(), String::new());
+    let mut within = |a: &mut String, b: &mut String| {
+        let parts = align(&tokens(a), &tokens(b));
+        let owned = parts.into_iter().map(|(side, t)| (side, t.to_string()));
+        out.extend(owned);
+        a.clear();
+        b.clear();
+    };
+    for (side, line) in lines(old, new) {
+        match side {
+            Side::Old => a.push_str(line),
+            Side::New => b.push_str(line),
+            Side::Both => {
+                within(&mut a, &mut b);
+                (a, b) = (line.into(), line.into());
+                within(&mut a, &mut b);
+            }
+        }
+    }
+    within(&mut a, &mut b);
+    join(&out)
+}
+
+/// The same by whole lines.
+pub fn lines<'a>(old: &'a str, new: &'a str) -> Vec<(Side, &'a str)> {
+    let split = |s: &'a str| s.split_inclusive('\n').collect::<Vec<_>>();
+    align(&split(old), &split(new))
+}
+
+fn align<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(Side, &'a str)> {
+    let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let tail = (a[head..].iter().rev())
         .zip(b[head..].iter().rev())
         .take_while(|(x, y)| x == y)
@@ -100,12 +130,12 @@ pub fn diff(old: &str, new: &str) -> Vec<(Side, String)> {
         }
     }
     out.extend(a[a.len() - tail..].iter().map(|t| (Side::Both, *t)));
-    join(&out)
+    out
 }
 
 /// Merge neighbours, reading a few words left between two larger changes as part of them: a
 /// rewritten sentence is one deletion and one insertion, not a sieve.
-fn join(parts: &[(Side, &str)]) -> Vec<(Side, String)> {
+fn join(parts: &[(Side, String)]) -> Vec<(Side, String)> {
     // Alternating: what stayed, then what changed there as (old, new).
     let mut runs: Vec<(String, String, String)> = vec![Default::default()];
     for (side, t) in parts {
@@ -214,5 +244,12 @@ mod tests {
         };
         assert_eq!(side(Old), a);
         assert_eq!(side(New), b);
+    }
+
+    #[test]
+    fn lines_that_moved_or_went_show() {
+        let sides = |a, b| lines(a, b).iter().map(|l| l.0).collect::<Vec<_>>();
+        assert_eq!(sides("a\nb\n", "b\na\n"), [Old, Both, New]);
+        assert_eq!(sides("a\na\n", "a\n"), [Both, Old]);
     }
 }
