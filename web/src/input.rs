@@ -18,7 +18,9 @@ pub fn listen(app: App) {
         }
         let handled = match app.mode.get_untracked() {
             Some(m) => prompt(app, &m, &e),
-            None => !e.ctrl_key() && press(app, &e.key(), e.repeat()),
+            None if e.ctrl_key() => false,
+            None if untrack(|| app.pr()).is_some() => app.press_review(&e.key(), e.repeat()),
+            None => press(app, &e.key(), e.repeat()),
         };
         if handled {
             e.prevent_default();

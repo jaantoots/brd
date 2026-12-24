@@ -15,6 +15,7 @@ mod list;
 mod marks;
 mod md;
 mod mode;
+mod review;
 mod settle;
 mod side;
 mod time;
@@ -64,12 +65,15 @@ fn Page() -> impl IntoView {
         });
         document().set_title(&title.unwrap_or_else(|| "brd".into()));
     });
+    let review = Memo::new(move |_| app.pr().is_some());
+    // The list stays, out of sight, with its scroll.
     view! {
-        <div id="panes" class:item=item class:side=side>
+        <div id="panes" class:item=item class:side=side class:away=review>
             <list::List />
             {move || item.get().then(|| view! { <item::Item /> })}
             {move || side.get().then(|| view! { <side::Side /> })}
         </div>
+        {move || review.get().then(|| view! { <review::Page /> })}
         <line::Foot />
     }
 }

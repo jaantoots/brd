@@ -2,6 +2,7 @@
 
 pub mod colour;
 pub mod diff;
+pub mod editor;
 pub mod repo;
 
 use std::path::Path;

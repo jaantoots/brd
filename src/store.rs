@@ -2126,7 +2126,7 @@ fn save_remote(c: &Connection, r: &Remote, news: bool) -> Result<()> {
 /// How far you are with each PR you have begun, by its key.
 fn progress(c: &Connection) -> Result<HashMap<String, Progress>> {
     let mut stmt =
-        c.prepare("SELECT pr, total, left_, seen <> head FROM reviews WHERE head <> ''")?;
+        c.prepare("SELECT pr, total, left_, seen NOT IN ('', head) FROM reviews WHERE head <> ''")?;
     let rows = stmt.query_map([], |r| {
         let p = Progress {
             total: r.get(1)?,
@@ -2775,4 +2775,4 @@ fn item_history(c: &Connection, id: i64) -> Result<Vec<Activity>> {
 
 #[cfg(test)]
 #[path = "store_tests.rs"]
-mod tests;
+pub mod tests;

@@ -24,7 +24,7 @@ use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
 use crate::{herdr, ops, review, sync};
-use brd_model::review::{Marking, Opened};
+use brd_model::review::{EditAt, Marking, Opened};
 use brd_model::*;
 
 /// How often sources are read while a page is open, and while none is.
@@ -117,6 +117,7 @@ pub fn app(state: AppState) -> Router {
         .route("/items/{id}/{act}", post(item_act))
         .route("/prs/{owner}/{repo}/{number}", get(open_pr))
         .route("/prs/{owner}/{repo}/{number}/marks", post(mark_lines))
+        .route("/prs/{owner}/{repo}/{number}/edit", post(edit))
         .route("/blobs/{owner}/{repo}/{sha}", get(blob))
         .route("/links/{id}", axum::routing::delete(remove_link))
         .route("/asks/{id}/answer", post(answer))
@@ -594,11 +595,16 @@ fn pr_at((owner, repo, number): (String, String, u64)) -> Result<PrId, ApiError>
     })
 }
 
-async fn open_pr(State(st): State<AppState>, Path(at): PrPath) -> ApiResult<Opened> {
+async fn open_pr(
+    State(st): State<AppState>,
+    Path(at): PrPath,
+    Query(q): Flags,
+) -> ApiResult<Opened> {
     let id = pr_at(at)?;
+    let looking = !flag(&q, "ahead");
     let store = st.store.clone();
     Ok(Json(
-        blocking(move || review::open(&store, &id, true)).await??,
+        blocking(move || review::open(&store, &id, looking)).await??,
     ))
 }
 
@@ -609,6 +615,21 @@ async fn mark_lines(
 ) -> ApiResult<()> {
     let id = pr_at(at)?;
     run(&st, move |s| s.mark_lines(&id, &m)).await
+}
+
+async fn edit(
+    State(st): State<AppState>,
+    Path(at): PrPath,
+    Body(to): Body<EditAt>,
+) -> ApiResult<String> {
+    let id = pr_at(at)?;
+    let Json(pr) = run(&st, move |s| {
+        let unread = || store::Error::NotFound(format!("{} hasn't been read", id.short()));
+        s.pr(&id.key())?.ok_or_else(unread)
+    })
+    .await?;
+    let done = blocking(move || review::editor::open(&pr, &to)).await?;
+    Ok(Json(done.map_err(store::Error::BadRequest)?))
 }
 
 /// A file's text in colour. What a blob's hash names never changes.

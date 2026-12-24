@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use brd_model::review::{EditAt, Marking, Opened, Text};
 use brd_model::*;
 use gloo_net::http::{Method, RequestBuilder};
 use serde::Serialize;
@@ -60,7 +61,7 @@ fn part<T: DeserializeOwned>(mut v: Value, name: &str) -> Result<T> {
         .map_err(|e| ApiError(format!("unexpected response: {e}")))
 }
 
-fn enc(s: &str) -> String {
+pub fn enc(s: &str) -> String {
     js_sys::encode_uri_component(s).into()
 }
 
@@ -151,6 +152,30 @@ pub async fn launch(id: i64) -> Result<Launch> {
 /// Start one. Answers once it runs.
 pub async fn prompt(id: i64, p: &Prompt) -> Result<()> {
     post(format!("/items/{id}/prompt"), p).await
+}
+
+fn pr_path(id: &PrId) -> String {
+    format!("/prs/{}/{}/{}", enc(&id.owner), enc(&id.repo), id.number)
+}
+
+/// Read a PR's code. Not `looking`: ahead of time, so it isn't seen yet.
+pub async fn open_pr(id: &PrId, looking: bool) -> Result<Opened> {
+    let ahead = if looking { "" } else { "?ahead=1" };
+    get(format!("{}{ahead}", pr_path(id))).await
+}
+
+pub async fn mark_lines(id: &PrId, m: &Marking) -> Result<()> {
+    post(format!("{}/marks", pr_path(id)), m).await
+}
+
+/// Open a line in your editor; tells in which checkout.
+pub async fn edit(id: &PrId, at: &EditAt) -> Result<String> {
+    post(format!("{}/edit", pr_path(id)), at).await
+}
+
+pub async fn text(id: &PrId, sha: &str, path: &str) -> Result<Text> {
+    let (owner, repo) = (enc(&id.owner), enc(&id.repo));
+    get(format!("/blobs/{owner}/{repo}/{sha}?path={}", enc(path))).await
 }
 
 /// `retry`, `drop` or `undo`.

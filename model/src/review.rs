@@ -156,6 +156,13 @@ pub struct Marking {
     pub on: bool,
 }
 
+/// A line to open in your editor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditAt {
+    pub path: String,
+    pub line: u32,
+}
+
 /// How a piece of code is coloured. The order is that of `Token::ALL`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Token {

@@ -151,6 +151,7 @@ fn cells(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
     let place = Place {
         slug: app.slug(),
         item: Some(r.id),
+        pr: None,
     };
     let key = match (r.kind.as_str(), &r.key, r.prs.first()) {
         ("pr", None, Some(p)) => format!("#{}", p.pr.number),

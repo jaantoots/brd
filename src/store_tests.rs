@@ -85,7 +85,7 @@ fn doc(name: &str, key: Option<&str>) -> Doc {
     }
 }
 
-fn pr(number: u64, title: &str) -> Pr {
+pub fn pr(number: u64, title: &str) -> Pr {
     Pr {
         owner: "o".into(),
         repo: "r".into(),

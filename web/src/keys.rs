@@ -34,6 +34,7 @@ pub enum Act {
     CopyUrl,
     Browse,
     Go,
+    Code,
     GoPr,
     GoDoc,
     GoSentry,
@@ -149,8 +150,9 @@ pub const KEYS: &[Key] = keys! {
     ["y"] CopyKey "copy" "copy the key" item;
     ["Y"] CopyUrl "copy url" "copy the link" |c| row(c, |r| url_of(r).is_some());
     ["o"] Browse "browse" "open the ticket, doc or first link" |c| row(c, |r| url_of(r).is_some());
+    ["C"] Code "code" "review the code of its PRs" |c| row(c, |r| !r.prs.is_empty());
     ["g"] Go "go…" "go to: g top, p PR, d doc, s Sentry" always;
-    ["g p"] GoPr "go pr" "open the PR, or choose which" |c| row(c, |r| !r.prs.is_empty());
+    ["g p"] GoPr "go pr" "open the PR on GitHub, or choose which" |c| row(c, |r| !r.prs.is_empty());
     ["g d"] GoDoc "go doc" "open the doc" |c| row(c, |r| r.stage.is_some());
     ["g s"] GoSentry "go sentry" "open the Sentry issue" |c| row(c, |r| !r.sentry.is_empty());
     ["g g" "Home"] Top "top" "first line" always;
@@ -242,7 +244,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         (" ", ""),
         ("z", ""),
         ("x", ""),
-        ("c", ""),
+        ("c", "C"),
         ("v", "V"),
         ("b", ""),
         ("n", ""),

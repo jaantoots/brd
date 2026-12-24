@@ -10,7 +10,7 @@ use crate::keys::{self, Act, BOARD, tip};
 use crate::list::{ring, weight, written};
 use crate::mode::{Mode, Pick};
 use crate::undo::Note;
-use crate::{facts, marks, time};
+use crate::{facts, marks, review, time};
 
 #[component]
 pub fn Foot() -> impl IntoView {
@@ -18,6 +18,8 @@ pub fn Foot() -> impl IntoView {
     let asking = Memo::new(move |_| {
         // A reply keeps its own question in sight, whatever is asked meanwhile.
         let (r, ask) = match app.mode.get() {
+            // There the digits don't answer it.
+            None if app.pr().is_some() => return None,
             None => {
                 let r = app.row()?;
                 let ask = facts::open_ask(&r)?.clone();
@@ -214,7 +216,7 @@ fn State() -> impl IntoView {
                 ];
                 let title = title.map(|(what, n)| format!("{what} {n}")).join("\n");
                 let class = if slug == here { "board here" } else { "board" };
-                let place = Place { slug, item: None };
+                let place = Place { slug, ..Place::default() };
                 view! {
                     <a class=class href=place.path() tabindex="-1" title=title on:click=app.follow(place)>
                         <span class="name">{b.board.name.clone()}</span>
@@ -440,6 +442,47 @@ fn Choices() -> impl IntoView {
 #[component]
 fn Map() -> impl IntoView {
     let app = use_app();
+    let reviewing = Memo::new(move |_| app.pr().is_some());
+    move || match reviewing.get() {
+        true => view! { <ReviewMap /> }.into_any(),
+        false => view! { <ListMap /> }.into_any(),
+    }
+}
+
+#[component]
+fn ReviewMap() -> impl IntoView {
+    let app = use_app();
+    let cap = move |key: &'static str| {
+        let k = review::find(key)?;
+        Some(view! {
+            <button class="cap" tabindex="-1" title=k.words on:click=move |_| app.review_do(k.act)>
+                <kbd>{keys::shown(key)}</kbd>
+                <span>{k.name}</span>
+            </button>
+        })
+    };
+    view! { <div id="map">{caps(&review::BOARD, cap)}</div> }
+}
+
+/// A keyboard's rows, each cap drawn by `cap`.
+fn caps<V: IntoView + 'static>(
+    board: &[&[(&'static str, &'static str)]],
+    cap: impl Fn(&'static str) -> V,
+) -> Vec<AnyView> {
+    let row = |row: &&[(&'static str, &'static str)]| {
+        let caps: Vec<_> = (row.iter())
+            .map(|(plain, shifted)| {
+                view! { <span class="caps" class:hole=plain.is_empty() && shifted.is_empty()>{cap(plain)} {cap(shifted)}</span> }
+            })
+            .collect();
+        view! { <div class="keys">{caps}</div> }.into_any()
+    };
+    board.iter().map(row).collect::<Vec<_>>()
+}
+
+#[component]
+fn ListMap() -> impl IntoView {
+    let app = use_app();
     let cap = move |key: &'static str| {
         let k = keys::find(key)?;
         let on = Memo::new(move |_| app.applies(k.applies));
@@ -461,16 +504,7 @@ fn Map() -> impl IntoView {
             </button>
         })
     };
-    let rows: Vec<_> = (BOARD.iter())
-        .map(|row| {
-            let caps: Vec<_> = (row.iter())
-                .map(|(plain, shifted)| {
-                    view! { <span class="caps" class:hole=plain.is_empty() && shifted.is_empty()>{cap(plain)} {cap(shifted)}</span> }
-                })
-                .collect();
-            view! { <div class="keys">{caps}</div> }
-        })
-        .collect();
+    let rows = caps(&BOARD, cap);
     let legend: Vec<_> = (marks::legend().into_iter())
         .map(|(s, words)| {
             view! {

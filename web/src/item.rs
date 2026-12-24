@@ -73,7 +73,7 @@ fn top(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
 }
 
 fn evidence(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
-    view! { {prs(r)} {occurrences(app, r)} }
+    view! { {prs(app, r)} {occurrences(app, r)} }
 }
 
 /// What a folded group holds, by sign and in words.
@@ -145,7 +145,11 @@ fn fields(app: App, r: &Row) -> impl IntoView + use<> {
         match epic {
             Some(id) => {
                 let item = Some(id);
-                let place = Place { slug, item };
+                let place = Place {
+                    slug,
+                    item,
+                    pr: None,
+                };
                 let open = app.follow(place.clone());
                 view! { <a href=place.path() tabindex="-1" title=title on:click=open>{text}</a> }
                     .into_any()
@@ -252,7 +256,9 @@ fn drawing((w, h, s): (f64, f64, String), says: &'static str) -> impl IntoView {
     }
 }
 
-fn prs(r: &Row) -> impl IntoView + use<> {
+/// Each opens its code here.
+pub fn prs(app: App, r: &Row) -> impl IntoView + use<> {
+    let item = r.id;
     if r.prs.is_empty() {
         return None;
     }
@@ -261,7 +267,7 @@ fn prs(r: &Row) -> impl IntoView + use<> {
         let mut first = true;
         for stack in repo {
             for (i, p) in stack.iter().enumerate() {
-                all.push(pr(p, i > 0, i + 1 < stack.len(), first));
+                all.push(pr(app, item, p, i > 0, i + 1 < stack.len(), first));
                 first = false;
             }
         }
@@ -290,7 +296,14 @@ fn prs(r: &Row) -> impl IntoView + use<> {
 }
 
 /// `under` stands on the PR of the line above; `more` carries the one below.
-fn pr(p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView + use<> {
+fn pr(
+    app: App,
+    item: i64,
+    p: &RowPr,
+    under: bool,
+    more: bool,
+    first: bool,
+) -> impl IntoView + use<> {
     let ground = match (under, more) {
         (true, true) => "M16.5 -6V24M16.5 19.5H33",
         (true, false) => "M16.5 -6V19.5H33",
@@ -337,22 +350,45 @@ fn pr(p: &RowPr, under: bool, more: bool, first: bool) -> impl IntoView + use<> 
     let base = (!p.pr.on_default && p.stacked_on.is_none()).then(|| {
         view! { <span class="base" title=p.pr.base.clone()>{p.pr.base.clone()}</span> }
     });
+    let read = p.progress.as_ref().map(|r| {
+        let (class, says) = match r {
+            r if r.done() => ("read done", "code reviewed".to_string()),
+            r if r.moved => (
+                "read warn",
+                format!(
+                    "{}\n{} of {} lines left",
+                    Is::Pushed.words(),
+                    r.left,
+                    r.total
+                ),
+            ),
+            r => (
+                "read",
+                format!("{} of {} lines left to review", r.left, r.total),
+            ),
+        };
+        let left = (!r.done()).then_some(r.left);
+        view! { <span class=class title=says.clone()>{ic(icons::CODE, &says)} {left}</span> }
+    });
+    let id = p.pr.id();
+    let place = app.review_place(item, id.clone());
     let title = format!("{}\n+{} −{}", marks::say(p), p.pr.additions, p.pr.deletions);
     view! {
         <a
             class="ln pr"
+            class:here=move || app.pr().as_ref() == Some(&id)
             data-stop=p.pr.url.clone()
-            href=p.pr.url.clone()
-            target="_blank"
-            rel="noopener"
+            href=place.path()
             tabindex="-1"
             title=title
+            on:click=app.follow(place.clone())
         >
             <svg class="marks rail" width="44" height="24" inner_html=rail></svg>
             <span class="num">{p.pr.number}</span>
             <span class="pr-title">{p.pr.bare_title().to_string()}</span>
             {base}
             {first.then(|| view! { <span class="repo">{p.pr.repo.clone()}</span> })}
+            {read}
             {threads}
             <span class="sign warn">{moved}</span>
             <span class="sign warn">{conflict}</span>

@@ -16,6 +16,7 @@ use crate::facts::{self, Target};
 use crate::groups::{self, Filters, Layout, Line, Sel};
 use crate::keys::{self, Act, Ctx};
 use crate::mode::{Mode, Pick, Steps};
+use crate::review::Review;
 use crate::settle::{Ready, Shown};
 use crate::undo::{Done, Note};
 use crate::{api, dom, icons};
@@ -91,11 +92,12 @@ pub enum End {
     Ticket,
 }
 
-/// `/b/:slug` and `/b/:slug/i/:id`.
+/// `/b/:slug`, `/b/:slug/i/:id` and, for the code of one of its PRs, `…/pr/:owner/:repo/:n`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Place {
     pub slug: String,
     pub item: Option<i64>,
+    pub pr: Option<PrId>,
 }
 
 impl Place {
@@ -104,20 +106,30 @@ impl Place {
         match parts[..] {
             ["b", slug] => Self {
                 slug: slug.into(),
-                item: None,
+                ..Self::default()
             },
             ["b", slug, "i", id] => Self {
                 slug: slug.into(),
                 item: id.parse().ok(),
+                pr: None,
+            },
+            ["b", slug, "i", id, "pr", owner, repo, n] => Self {
+                slug: slug.into(),
+                item: id.parse().ok(),
+                pr: n.parse().ok().map(|number| PrId {
+                    owner: owner.into(),
+                    repo: repo.into(),
+                    number,
+                }),
             },
             _ => Self::default(),
         }
     }
     pub fn path(&self) -> String {
-        match self.item {
-            Some(id) => format!("/b/{}/i/{id}", self.slug),
-            None => format!("/b/{}", self.slug),
-        }
+        let item = self.item.map(|id| format!("/i/{id}"));
+        let pr = (self.pr.as_ref()).map(|p| format!("/pr/{}/{}/{}", p.owner, p.repo, p.number));
+        let rest = [item, pr].into_iter().flatten().collect::<String>();
+        format!("/b/{}{rest}", self.slug)
     }
 }
 
@@ -190,6 +202,7 @@ pub struct App {
     busy: StoredValue<bool>,
     again: StoredValue<bool>,
     navigate: StoredValue<Navigate>,
+    pub review: Review,
 }
 
 pub fn use_app() -> App {
@@ -256,9 +269,11 @@ impl App {
             busy: StoredValue::new(false),
             again: StoredValue::new(false),
             navigate: StoredValue::new(Box::new(navigate)),
+            review: Review::default(),
         };
         provide_context(app);
         app.follow_url();
+        app.follow_review();
         app.keep_cursor();
         app.read_detail_of_cursor();
         Effect::new(move || app.see_row(facts::target(app.row().as_deref()), false));
@@ -317,7 +332,13 @@ impl App {
                         .with(|b| b.first().map(|b| b.board.slug.clone()))
                 };
                 if let Some(slug) = last.filter(known).or_else(first) {
-                    self.navigate(&Place { slug, item: None }, true);
+                    self.navigate(
+                        &Place {
+                            slug,
+                            ..Place::default()
+                        },
+                        true,
+                    );
                 }
                 return at;
             }
@@ -367,6 +388,10 @@ impl App {
 
     fn settle(self, before: &[Line], lines: &[Line]) {
         let sel = self.sel.get_untracked();
+        // Its code is open: it stays, whatever becomes of its line.
+        if self.place.with_untracked(|p| p.pr.is_some()) && sel.is_some() {
+            return;
+        }
         if sel.is_some() && lines.iter().any(|l| l.sel() == sel) {
             return self.wanted.set_value(None);
         }
@@ -388,7 +413,13 @@ impl App {
                 self.wanted.set_value(None);
                 self.sel.set(groups::after(before, lines, gone));
                 let slug = self.slug();
-                self.navigate(&Place { slug, item: None }, true);
+                self.navigate(
+                    &Place {
+                        slug,
+                        ..Place::default()
+                    },
+                    true,
+                );
             }
         }
     }
@@ -711,7 +742,14 @@ impl App {
     pub fn open(self, id: Option<i64>) {
         let at = self.place.get_untracked();
         if id.is_none() || at.item.is_none() {
-            self.navigate(&Place { item: id, ..at }, false);
+            self.navigate(
+                &Place {
+                    item: id,
+                    pr: None,
+                    ..at
+                },
+                false,
+            );
         }
     }
 
@@ -835,7 +873,7 @@ mod tests {
 
     #[test]
     fn places_round_trip() {
-        for path in ["/b/on-call", "/b/on-call/i/86"] {
+        for path in ["/b/on-call", "/b/on-call/i/86", "/b/on-call/i/86/pr/o/r/7"] {
             assert_eq!(Place::parse(path).path(), path);
         }
         assert_eq!(Place::parse("/"), Place::default());

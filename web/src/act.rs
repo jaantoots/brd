@@ -134,6 +134,7 @@ impl App {
             Act::CopyKey => self.copy(r.name()),
             Act::CopyUrl => self.copy(url_of(r).unwrap_or_default().into()),
             Act::Browse => dom::open_url(url_of(r).unwrap_or_default()),
+            Act::Code => self.start_review(r),
             Act::GoPr => match mode::open_prs(r)[..] {
                 [] => dom::open_url(r.prs.first().map_or("", |p| &p.pr.url)),
                 [p] => dom::open_url(&p.pr.url),
@@ -440,7 +441,7 @@ impl App {
         });
     }
 
-    fn copy(self, text: String) {
+    pub fn copy(self, text: String) {
         let _ = window().navigator().clipboard().write_text(&text);
         self.show_note(Note::new(icons::COPY, "copied", text));
     }
@@ -570,7 +571,7 @@ impl App {
 
     fn prompt(self, m: Mode, text: String) {
         self.text.set(text);
-        let over = m == Mode::Filter;
+        let over = matches!(m, Mode::Filter | Mode::Files);
         self.mode.set(Some(m));
         self.warm(|c| c.now);
         dom::focus_prompt(over);
@@ -648,8 +649,10 @@ impl App {
             self.said.set(None);
             return self.prompt(m, text);
         }
-        if m == Mode::Filter {
-            self.clear_filter();
+        match m {
+            Mode::Filter => self.clear_filter(),
+            Mode::Files => self.review.filter.set(String::new()),
+            _ => {}
         }
         self.leave();
     }
@@ -688,6 +691,7 @@ impl App {
                 // The best match, not whichever row still happens to match.
                 self.go(groups::step(&self.lines.get_untracked(), None, 0));
             }
+            Some(Mode::Files) => self.review.filter.set(text.clone()),
             Some(Mode::Assign(_)) => self.look_up(text.clone()),
             _ => {}
         }
@@ -794,7 +798,13 @@ impl App {
                 }
             }
             Pick::Pr(url) => dom::open_url(&url),
-            Pick::Board(slug) => self.navigate(&Place { slug, item: None }, false),
+            Pick::Board(slug) => self.navigate(
+                &Place {
+                    slug,
+                    ..Place::default()
+                },
+                false,
+            ),
             Pick::Run(act) => self.run(act, keys::of(act).keys[0]),
         }
     }

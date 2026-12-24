@@ -78,6 +78,8 @@ pub fn new_item(s: &Steps) -> NewItem {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
     Filter,
+    /// Of the PR under review.
+    Files,
     Command,
     Board,
     Status(i64),
@@ -156,7 +158,7 @@ impl Mode {
             | Self::Prs(id)
             | Self::Link(id)
             | Self::Edit(id, ..) => Some(*id),
-            Self::Filter | Self::Command | Self::Board | Self::New(_) => None,
+            Self::Filter | Self::Files | Self::Command | Self::Board | Self::New(_) => None,
         }
     }
 
@@ -210,7 +212,7 @@ impl Mode {
 
     pub fn icon(&self) -> Icon {
         match self {
-            Self::Filter => icons::FIND,
+            Self::Filter | Self::Files => icons::FIND,
             Self::Command => icons::WORKING,
             Self::Board => icons::BOARD,
             Self::Status(_) => icons::PROGRESS,
@@ -235,6 +237,7 @@ impl Mode {
     pub fn asks(&self) -> String {
         match self {
             Self::Filter => "words, status:review, is:ci-failing, who:name, repo:name".into(),
+            Self::Files => "files: words, *.ts, is:todo, is:generated, !test".into(),
             Self::Command => "command".into(),
             Self::Board => "board".into(),
             Self::Status(_) => "status".into(),
