@@ -108,10 +108,13 @@ pub fn read(id: &PrId) -> Result<Talk> {
     let mut page = pr["reviewThreads"]["pageInfo"].take();
     while page["hasNextPage"] == true {
         let next = format!(
-            "reviewThreads(first:100,after:{}){{...T}}",
+            "headRefOid reviewThreads(first:100,after:{}){{...T}}",
             page["endCursor"]
         );
         let (mut more, _) = fetch(&api, id, &next)?;
+        if more["headRefOid"] != pr["headRefOid"] {
+            return Err("it was pushed to while its threads were read".into());
+        }
         let more = &mut more["reviewThreads"];
         page = more["pageInfo"].take();
         if let (Some(all), Some(new)) = (

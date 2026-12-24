@@ -27,13 +27,15 @@ pub fn github(src: &str) -> String {
 fn untagged(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     let mut rest = src;
-    while let Some(i) = rest.find(['<', '`']) {
+    while let Some(i) = rest.find(['<', '`', '~']) {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        // Code is as it was written, up to as many backticks as it began with.
-        if rest.starts_with('`') {
-            let ticks = &rest[..rest.len() - rest.trim_start_matches('`').len()];
-            let end = rest[ticks.len()..].find(ticks);
+        // Code is as it was written, up to as many of the marks as it began with.
+        if let Some(mark) = rest.chars().next().filter(|c| *c != '<') {
+            let ticks = &rest[..rest.len() - rest.trim_start_matches(mark).len()];
+            // Fewer of these strike text out.
+            let code = mark == '`' || ticks.len() > 2;
+            let end = rest[ticks.len()..].find(ticks).filter(|_| code);
             let end = end.map_or(ticks.len(), |e| e + 2 * ticks.len());
             out.push_str(&rest[..end]);
             rest = &rest[end..];
@@ -65,6 +67,10 @@ fn untagged(src: &str) -> String {
 fn instead(tag: &str) -> Option<&'static str> {
     let name = tag.trim_start_matches('/');
     let end = name.find(|c: char| !c.is_ascii_alphanumeric());
+    // An address in brackets is no tag.
+    if end.is_some_and(|i| !name[i..].starts_with([' ', '\n', '\r', '\t', '/'])) {
+        return None;
+    }
     Some(
         match name[..end.unwrap_or(name.len())].to_lowercase().as_str() {
             "summary" if tag.starts_with('/') => "**\n\n",
@@ -107,6 +113,12 @@ mod tests {
             "{h}"
         );
         assert!(h.contains("&lt;p&gt;x") && !h.contains("onerror"), "{h}");
+        let h = github("~~~\n<p>é</p>\n~~~\n~~<b>old</b>~~ <a@example.com>");
+        assert!(
+            h.contains("&lt;p&gt;é") && h.contains("<del>old</del>"),
+            "{h}"
+        );
+        assert!(h.contains("a@example.com"), "{h}");
     }
 
     #[test]

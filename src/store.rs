@@ -244,6 +244,7 @@ impl Store {
             // Newer than the last sync brought: else it would be counted again until the next.
             if let Some(Remote::Pr(mut old)) = remote(&tx.tx, &key)?
                 && old.head_sha != pr.head_sha
+                && old.updated_at <= pr.updated_at
             {
                 old.head_sha.clone_from(&pr.head_sha);
                 save_remote(&tx.tx, &Remote::Pr(old), false)?;
@@ -314,7 +315,8 @@ impl Store {
                 tx.tx.execute(
                     "INSERT INTO reviews (pr, seen, head, total, left_, lines, marks)
                      VALUES (?1, ?2, '', 0, 0, '', ?3)
-                     ON CONFLICT (pr) DO UPDATE SET marks = excluded.marks, head = ''",
+                     ON CONFLICT (pr) DO UPDATE SET marks = excluded.marks, head = '',
+                       seen = CASE seen WHEN '' THEN excluded.seen ELSE seen END",
                     params![key, b.seen, marks.trim_start()],
                 )?;
             }

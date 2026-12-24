@@ -175,7 +175,11 @@ impl App {
         // The keys act on what is on screen.
         Effect::new(move |before: Option<String>| {
             let filter = rv.filter.get();
-            if before.is_some_and(|b| b != filter)
+            let other = before.is_some_and(|b| b != filter);
+            if other {
+                rv.thread.set(None);
+            }
+            if other
                 && let Some(s) = self.sheet_now()
                 && !s.shown().contains(&rv.at.get_untracked().file)
                 && let Some(to) = s.stops(false).first()
@@ -1004,7 +1008,8 @@ impl Sheet {
     /// In the order they are on the page, with where that is.
     fn open_threads(&self) -> Vec<(At, Thread)> {
         let mut out = vec![];
-        for (file, f) in self.opened.files.iter().enumerate() {
+        for file in self.shown() {
+            let f = &self.opened.files[file];
             let head = At { file, hunk: None };
             out.extend(self.loose(f).into_iter().map(|t| (head, t)));
             for (i, h) in f.hunks.iter().enumerate() {

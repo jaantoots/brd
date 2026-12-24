@@ -668,9 +668,12 @@ async fn edit(
 
 /// A file's text in colour. What a blob's hash names never changes.
 async fn blob(
+    State(st): State<AppState>,
     Path((owner, repo, sha)): Path<(String, String, String)>,
     Query(q): Flags,
 ) -> Result<Response, ApiError> {
+    // Git gets one that isn't here from GitHub.
+    online(&st)?;
     let id = pr_at((owner, repo, 0))?;
     let path = q.get("path").cloned().unwrap_or_default();
     let text = blocking(move || {

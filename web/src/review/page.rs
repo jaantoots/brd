@@ -840,9 +840,9 @@ fn clicked(app: App, e: &MouseEvent) {
     let Some(f) = s.opened.files.get(file) else {
         return;
     };
-    if up(".thread").is_none() {
-        app.review.thread.set(None);
-    }
+    // The keys act on the thread clicked, or on none.
+    let thread = up(".thread").and_then(|t| Some(t.id().strip_prefix("t-")?.to_string()));
+    app.review.thread.set(thread);
     if let Some(h) = hunk {
         app.review.at.set(At {
             file,
