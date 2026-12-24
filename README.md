@@ -56,8 +56,8 @@ its board's. Without one, a board with docs gets a new workspace; for another bo
 agents should work.
 
 Tab chooses Codex, Claude as it is signed in, or Claude as another account: each directory in `~/.claude-auth` is one, made by
-signing in with `CLAUDE_SECURESTORAGE_CONFIG_DIR` set to it. Claude starts with `--allow-dangerously-skip-permissions`, so
-bypassing permissions can be switched on in the session but isn't on.
+signing in with `CLAUDE_SECURESTORAGE_CONFIG_DIR` set to it.
+Your shell starts it, so an alias of `claude` or `codex` applies, with the flags it adds.
 
 ## Moving from the kanban version
 

@@ -194,12 +194,12 @@ fn preface(r: &Row, prompt: &str) -> String {
     )
 }
 
-/// What a new pane's shell runs. The agent holds its prompt from the start, so that a question it
-/// opens with, such as whether to trust a hook, doesn't take the prompt for an answer.
+/// What a new pane's shell runs, with your aliases. The agent holds its prompt from the start, so
+/// that a question it opens with, such as whether to trust a hook, doesn't take the prompt for an
+/// answer.
 fn command(kind: &str) -> &'static str {
     match kind {
-        // Bypassing permissions can then be switched on in the session; it doesn't start with it.
-        "claude" => r#"claude --allow-dangerously-skip-permissions "$BRD_PROMPT""#,
+        "claude" => r#"claude "$BRD_PROMPT""#,
         // Claude Code has a session id of its own for brd to tell claims apart by.
         _ => {
             r#"BRD_SESSION="herdr-$HERDR_PANE_ID" codex -c check_for_update_on_startup=false "$BRD_PROMPT""#
