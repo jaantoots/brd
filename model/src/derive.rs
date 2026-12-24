@@ -35,9 +35,12 @@ pub struct Pushed {
     pub left: String,
 }
 
-/// Whether the ticket's description is someone's own words, not what brd last wrote.
+/// Whether the ticket's description is someone's own doing, not what brd last wrote. Clearing it is too.
 pub fn edited(t: &Ticket, pushed: Option<&Pushed>) -> bool {
-    !t.description.trim().is_empty() && pushed.is_none_or(|p| p.left != hash(&t.description))
+    match pushed {
+        Some(p) => p.left != hash(&t.description),
+        None => !t.description.trim().is_empty(),
+    }
 }
 
 pub struct World<'a> {

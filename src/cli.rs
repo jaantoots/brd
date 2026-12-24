@@ -1365,7 +1365,7 @@ impl Out {
             // As Jira would give it back, so that only what the doc changes shows.
             let want = adf::to_markdown(&adf::from_markdown(&p.want));
             let (have, want) = (derive::unpinned(&p.have), derive::unpinned(&want));
-            for (side, l) in words::lines(&format!("{have}\n"), &format!("{want}\n")) {
+            for (side, l) in words::lines(&ended(&have), &ended(&want)) {
                 let (sign, color) = match side {
                     words::Side::Both => continue,
                     words::Side::Old => ("-", "31"),
@@ -1378,6 +1378,11 @@ impl Out {
             }
         }
     }
+}
+
+/// With its last line ended like the others.
+fn ended(text: &str) -> String {
+    text.lines().map(|l| format!("{l}\n")).collect()
 }
 
 fn against(d: &Drift) -> String {

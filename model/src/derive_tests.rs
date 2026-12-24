@@ -329,6 +329,10 @@ fn a_ticket_takes_its_title_and_description_from_the_doc() {
     // An edit made in Jira since is one.
     assert_eq!(fixes(&t, &d, last(&project(&d), "ours")), description(None));
 
+    t.description.clear();
+    let cleared = last(&project(&d), &project(&d));
+    assert_eq!(fixes(&t, &d, cleared), description(None));
+
     // Another commit is no change, but links need the host to have the doc.
     t.description = project(&d);
     let mut later = d.clone();
