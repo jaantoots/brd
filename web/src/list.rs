@@ -119,6 +119,7 @@ pub fn class_of(s: Status) -> &'static str {
         Status::Open => "open",
         Status::Todo => "todo",
         Status::Idea => "idea",
+        Status::Hidden => "hidden",
         Status::Closed => "closed",
     }
 }
@@ -367,14 +368,10 @@ pub fn ring(app: App, c: &Claim) -> impl IntoView + use<> {
 /// A folded group: how many, and of what.
 fn fold(app: App, s: Status) -> impl IntoView {
     let on = move || app.sel.get() == Some(Sel::Fold(s));
-    let open = move || {
-        app.layout.with(|l| match s {
-            Status::Idea => l.ideas,
-            _ => l.closed,
-        })
-    };
+    let open = move || app.layout.with(|l| l.open.contains(&s));
     let (act, what) = match s {
         Status::Idea => (Act::Ideas, "ideas"),
+        Status::Hidden => (Act::Hidden, "hidden"),
         _ => (Act::Closed, "closed"),
     };
     let sums = move || {
@@ -422,7 +419,10 @@ pub fn held(s: Status, rows: &[&Arc<Row>]) -> Vec<(Icon, &'static str, String, u
         "changed since you looked".into(),
         n(&|r| r.unread),
     )];
-    if s == Status::Idea {
+    if s == Status::Hidden {
+        let asked = n(&|r| r.is(Is::Question));
+        parts.push((icons::ANSWER, "warn", Is::Question.words().into(), asked));
+    } else if s == Status::Idea {
         for p in Priority::ALL {
             let count = n(&|r| r.priority == Some(p));
             parts.push((icons::priority(p), "", p.name().into(), count));

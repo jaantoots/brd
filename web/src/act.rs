@@ -50,6 +50,7 @@ impl App {
             Act::Pane => self.next_pane(),
             Act::Side => self.side(),
             Act::Ideas => self.fold(Status::Idea),
+            Act::Hidden => self.fold(Status::Hidden),
             Act::Closed => self.fold(Status::Closed),
             Act::Epics => self.layout.update(|l| l.by_epic = !l.by_epic),
             Act::Keys => self.map.update(|m| *m = !*m),
@@ -113,6 +114,7 @@ impl App {
             Act::Prompt => self.prepare(id),
             Act::Hold => self.hold(r),
             Act::Close => self.ask(Mode::Outcome(id)),
+            Act::Hide => self.hide(r),
             Act::Ack => self.write(id, Note::new(icons::CLOSED, "seen", ""), async move {
                 Ok(Back::Mark(api::ack(id).await?))
             }),
@@ -469,11 +471,9 @@ impl App {
 
     pub fn fold(self, s: Status) {
         self.layout.update(|l| {
-            let open = match s {
-                Status::Idea => &mut l.ideas,
-                _ => &mut l.closed,
-            };
-            *open = !*open;
+            if !l.open.remove(&s) {
+                l.open.insert(s);
+            }
         });
         // On its line, so the same key or Enter folds it again; by epic it opened elsewhere.
         let at = Some(Sel::Fold(s));
@@ -828,8 +828,25 @@ impl App {
         self.patch(id, note, set(to), set(was));
     }
 
+    /// Out of sight until it closes, or back.
+    fn hide(self, r: &Row) {
+        let was = r.status == Status::Hidden;
+        let set = |h| ItemPatch {
+            hidden: Some(h),
+            ..Default::default()
+        };
+        let says = if was { "no longer hidden" } else { "hidden" };
+        self.patch(
+            r.id,
+            Note::new(icons::HIDDEN, says, ""),
+            set(!was),
+            set(was),
+        );
+    }
+
     fn close(self, id: i64, outcome: Outcome, to: Option<String>, link: Option<String>) {
         let row = untrack(|| self.row_of(id));
+        let hidden = row.as_ref().map(|r| r.status == Status::Hidden);
         let (closed, waiting) = row.map_or((None, None), |r| (r.closed.clone(), r.waiting.clone()));
         let note = Note::new(icons::outcome(outcome), "closed", outcome.name());
         self.write(id, note, async move {
@@ -845,6 +862,7 @@ impl App {
             Ok(Back::Patch(ItemPatch {
                 closed: Some(closed),
                 waiting: Some(waiting),
+                hidden,
                 ..Default::default()
             }))
         });

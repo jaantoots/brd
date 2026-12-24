@@ -130,6 +130,8 @@ fn fields(app: App, r: &Row) -> impl IntoView + use<> {
                 .map(|t| view! { <span>{time::stamp_of(t)}</span> });
         view! { <span class="pair">{how} {to} {at}</span> }
     });
+    let hidden = (r.status == Status::Hidden)
+        .then(|| fact(Act::Hide, icons::HIDDEN, Status::Hidden.words().into()));
     let slug = app.slug();
     let parent = r.parent.as_ref().map(|p| {
         let epic = app.view.with_untracked(|v| {
@@ -182,7 +184,7 @@ fn fields(app: App, r: &Row) -> impl IntoView + use<> {
     });
     view! {
         <div class="facts">
-            {phase} {priority} {who} {claim} {closed} {waiting} {parent} {signals}
+            {phase} {priority} {who} {claim} {closed} {hidden} {waiting} {parent} {signals}
         </div>
     }
 }

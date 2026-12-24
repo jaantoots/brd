@@ -193,6 +193,8 @@ pub struct Item {
     pub ticket: Option<String>,
     pub doc: Option<String>,
     pub pr: Option<String>,
+    /// Out of sight until it closes.
+    pub hidden: bool,
     pub deleted: bool,
     pub created_at: String,
     pub updated_at: String,
@@ -221,6 +223,8 @@ pub struct ItemPatch {
     pub waiting: Option<Option<Waiting>>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub closed: Option<Option<Closed>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted: Option<bool>,
 }
@@ -417,6 +421,8 @@ pub enum Status {
     Todo,
     /// A doc that needs no ticket yet and has none.
     Idea,
+    /// Put out of sight by you, until it closes.
+    Hidden,
     Closed,
 }
 
@@ -578,7 +584,7 @@ pub struct BoardView {
 pub struct BoardSummary {
     #[serde(flatten)]
     pub board: Board,
-    /// Not closed, ideas apart.
+    /// Not closed or hidden, ideas apart.
     pub open: u32,
     pub ideas: u32,
     /// With an agent's question open.
@@ -678,12 +684,13 @@ pub struct Prompt {
 }
 
 impl Status {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Approval,
         Self::Progress,
         Self::Open,
         Self::Todo,
         Self::Idea,
+        Self::Hidden,
         Self::Closed,
     ];
     pub fn words(self) -> &'static str {
@@ -693,6 +700,7 @@ impl Status {
             Self::Open => "open",
             Self::Todo => "to do",
             Self::Idea => "idea",
+            Self::Hidden => "hidden",
             Self::Closed => "closed",
         }
     }

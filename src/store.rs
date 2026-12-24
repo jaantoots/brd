@@ -29,7 +29,7 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 pub struct Store {
     conn: Connection,
@@ -152,7 +152,7 @@ impl Store {
         // server opening the same DB don't both run the migration.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version == 3
+        if (1..SCHEMA_VERSION).contains(&version)
             && let Some(path) = path
         {
             back_up(path, version)?;
@@ -354,6 +354,13 @@ impl Store {
 
     pub fn patch_item(&mut self, id: i64, patch: ItemPatch) -> Result<Item> {
         let id = canonical(&self.conn, id)?;
+        // Opening it again may put it back out of sight.
+        if patch.hidden == Some(true)
+            && patch.closed.is_none()
+            && self.row(id)?.status == Status::Closed
+        {
+            return Err(Error::BadRequest("it is closed already".into()));
+        }
         self.write(|tx| {
             let cur = item_by_id(&tx.tx, id)?;
             check_rev("item", &called(&cur), cur.rev, patch.base_rev)?;
@@ -380,6 +387,9 @@ impl Store {
             if let Some(w) = patch.waiting {
                 next.waiting = w.map(check_waiting).transpose()?;
             }
+            if let Some(h) = patch.hidden {
+                next.hidden = h;
+            }
             if let Some(c) = patch.closed {
                 next.closed = c.map(|c| check_closed(c, &cur)).transpose()?;
                 // Naming another outcome is neither.
@@ -389,6 +399,7 @@ impl Store {
                 }
                 if next.closed.is_some() {
                     next.waiting = None;
+                    next.hidden = false;
                     tx.tx
                         .execute("DELETE FROM claims WHERE item_id = ?1", [id])?;
                 }
@@ -1127,7 +1138,9 @@ impl Store {
                 let rows = self.rows(&board)?;
                 let n = |f: fn(&Row) -> bool| rows.iter().filter(|r| f(r)).count() as u32;
                 Ok(BoardSummary {
-                    open: n(|r| !matches!(r.status, Status::Idea | Status::Closed)),
+                    open: n(|r| {
+                        !matches!(r.status, Status::Idea | Status::Hidden | Status::Closed)
+                    }),
                     ideas: n(|r| r.status == Status::Idea),
                     questions: n(|r| r.is(Is::Question)),
                     unread: n(|r| r.unread),
@@ -1510,7 +1523,10 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
         }
     }
     for i in items {
-        let state = ItemState::of(&i);
+        let state = ItemState {
+            hidden: i.hidden && !world.ended(&i),
+            ..ItemState::of(&i)
+        };
         if i.id == 0 {
             insert_item(tx, board.id, &state)?;
         } else {
@@ -1591,6 +1607,7 @@ fn new_item(
         ticket,
         doc,
         pr,
+        hidden: false,
         deleted: false,
         created_at: String::new(),
         updated_at: String::new(),
@@ -1625,6 +1642,7 @@ impl Tx<'_> {
             (2, include_str!("schema_v2.sql")),
             (3, include_str!("schema_v3.sql")),
             (4, include_str!("schema_v4.sql")),
+            (5, include_str!("schema_v5.sql")),
         ] {
             if version < n {
                 self.tx
@@ -1720,7 +1738,7 @@ fn outcome_of_note(note: &str, has_ticket: bool) -> Outcome {
 
 const BOARD_COLS: &str = "id, rev, slug, name, sources, archived, updated_at";
 const ITEM_COLS: &str = "id, rev, board_id, title, description, waiting, closed, ticket, doc, pr, \
-     deleted, created_at, updated_at, updated_by, number";
+     deleted, created_at, updated_at, updated_by, number, hidden";
 const LINK_COLS: &str = "id, item_id, rev, kind, ref, url, label, created_at, removed, \
      (SELECT name FROM slack_channels WHERE kind = 'slack' AND channel = json_extract(ref, '$.channel'))";
 const OP_COLS: &str = "id, item_id, actor, at, write, prior, state, error, target, tries";
@@ -1770,6 +1788,7 @@ fn item_from_row(r: &SqlRow) -> rusqlite::Result<Item> {
         updated_at: r.get(12)?,
         updated_by: r.get(13)?,
         number: r.get(14)?,
+        hidden: r.get(15)?,
         links: Vec::new(),
     })
 }
@@ -2349,6 +2368,7 @@ struct ItemState {
     ticket: Option<String>,
     doc: Option<String>,
     pr: Option<String>,
+    hidden: bool,
     deleted: bool,
 }
 
@@ -2362,6 +2382,7 @@ impl ItemState {
             ticket: i.ticket.clone(),
             doc: i.doc.clone(),
             pr: i.pr.clone(),
+            hidden: i.hidden,
             deleted: i.deleted,
         }
     }
@@ -2392,8 +2413,8 @@ fn revise_item(tx: &mut Tx, cur: &Item, next: &ItemState) -> Result<Item> {
 fn insert_item_rev(c: &Connection, id: i64, rev: i64, txn: i64, s: &ItemState) -> Result<()> {
     c.execute(
         "INSERT INTO item_revs (item_id, rev, txn_id, title, description, status, note, rank,
-                                deleted, waiting, closed, ticket, doc, pr)
-         VALUES (?1, ?2, ?3, ?4, ?5, '', '', 0, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                deleted, waiting, closed, ticket, doc, pr, hidden)
+         VALUES (?1, ?2, ?3, ?4, ?5, '', '', 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             id,
             rev,
@@ -2405,7 +2426,8 @@ fn insert_item_rev(c: &Connection, id: i64, rev: i64, txn: i64, s: &ItemState) -
             s.closed.as_ref().map(|c| json!(c).to_string()),
             s.ticket,
             s.doc,
-            s.pr
+            s.pr,
+            s.hidden
         ],
     )?;
     Ok(())
@@ -2464,12 +2486,13 @@ fn link_by_id(c: &Connection, id: i64) -> Result<(Link, bool)> {
 /// before v4.
 fn item_history(c: &Connection, id: i64) -> Result<Vec<Activity>> {
     const FIELDS: &[&str] = &[
-        "title", "brief", "status", "note", "waiting", "closed", "ticket", "doc", "deleted",
+        "title", "brief", "status", "note", "waiting", "closed", "ticket", "doc", "hidden",
+        "deleted",
     ];
     let mut out = vec![];
     let mut stmt = c.prepare(
         "SELECT t.at, t.actor, r.title, r.description, r.status, r.note, r.waiting, r.closed,
-                r.ticket, r.doc, r.deleted
+                r.ticket, r.doc, r.deleted, r.hidden
          FROM item_revs r JOIN txns t ON t.id = r.txn_id WHERE r.item_id = ?1 ORDER BY r.rev",
     )?;
     let mut prev: Option<Value> = None;
@@ -2484,6 +2507,7 @@ fn item_history(c: &Connection, id: i64) -> Result<Vec<Activity>> {
             "ticket": r.get::<_, Option<String>>(8)?,
             "doc": r.get::<_, Option<String>>(9)?,
             "deleted": r.get::<_, bool>(10)?,
+            "hidden": r.get::<_, bool>(11)?,
         });
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, snap))
     })? {

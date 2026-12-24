@@ -76,6 +76,7 @@ status, the last changed first.
 | to do | the ticket's own status |
 | open | no ticket: a local item, a PR without a key, a doc in a stage whose check says `ticket = "required"` |
 | idea | no ticket: any other doc; folded |
+| hidden | you put it out of sight, whatever else holds, and it hasn't closed; folded |
 | closed | the ticket and all its PRs, the local item or the PR has ended; folded |
 
 A fact is `{is, target, count}`. All that hold are shown, none is ranked as the one that matters, and none moves an item
@@ -113,6 +114,8 @@ keeps a repo's PRs from holding up the rest of the item.
 - **Seen.** `e` clears an item's mark, which comes back when something changes that you didn't do. A closed item
   with nothing to tell leaves `brd ls` once seen, which replaces archiving.
 - **Waiting.** On whom, and optionally until when.
+- **Hidden.** `H` puts an item out of sight: folded, not counted as open, and its changes aren't told. Closing ends that, so
+  one opened again is back in the list. One whose doc or ticket is only missing for now stays hidden.
 - **Outcome.** Closing a local item names one: `fixed`, `recorded`, `answered`, `handed_off`,
   `no_action`, `wont_do`. `recorded` needs a Jira link and `handed_off` needs a name, so the
   close says where the work went.
@@ -173,6 +176,8 @@ DB path: `--db` > `$BRD_DB` > `$XDG_DATA_HOME/brd/brd.db`. A migration first wri
 its note where the note says one; `waiting` items wait. Notes leave the current item and stay in
 `brd log`. Items in hidden columns count as seen.
 
+**v4 → v5.** Items can be hidden.
+
 ## Credentials
 
 Jira: the site's `~/.netrc` entry (`creds::jira` is where a keychain lookup goes). GitHub: `$GH_TOKEN`, else `gh auth token`. Sentry: as sentry-cli. A token is sent only to
@@ -190,7 +195,7 @@ Sources are set only from the CLI, since an exec source is a command.
 | POST | `/api/boards/:slug/items` | `{title, brief?, links?}` |
 | POST | `/api/boards/:slug/sync` | fetch now |
 | GET | `/api/items/:id` | `Row` plus doc text, description, comments, activity |
-| PATCH | `/api/items/:id` | `{base_rev?, title?, brief?, waiting?, outcome?, deleted?}` |
+| PATCH | `/api/items/:id` | `{base_rev?, title?, brief?, waiting?, closed?, hidden?, deleted?}` |
 | POST | `/api/items/:id/{ack,unack,claim,release,seen,ask,links}` | |
 | POST | `/api/items/:id/{write,push,ticket,mark}` | a field, what the checks and doc say, a new ticket, PRs ready for approval |
 | GET, POST | `/api/items/:id/prompt` | the agents that can start on it and where; `{agent, workspace, text}` starts one |
@@ -213,6 +218,7 @@ brd answer <ask> <text|n>                brd wait <ask>
 brd seen <ref> [text] [--at T] [--where W]
 brd hold <ref> <who> [--until DATE]      brd resume <ref>
 brd close <ref> <outcome> [KEY|url|who]  brd reopen <ref>      brd ack <ref>
+brd hide|unhide <ref>                    out of sight until it closes
 brd set <ref> status|priority|assignee <value>
 brd comment <ref> <text>                 brd ticket <ref>      create the ticket for a doc
 brd ready <ref|repo#n> [--off]          label its PRs ready for approval

@@ -1,14 +1,14 @@
-//! The list's lines: rows by status or under their epics, with ideas and what is closed folded to
-//! a line each.
+//! The list's lines: rows by status or under their epics, with ideas, what is hidden and what is
+//! closed folded to a line each.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use brd_model::*;
 
 /// Shown as one line until unfolded.
 pub fn folds(s: Status) -> bool {
-    matches!(s, Status::Idea | Status::Closed)
+    matches!(s, Status::Idea | Status::Hidden | Status::Closed)
 }
 
 /// What the cursor can be on.
@@ -57,8 +57,8 @@ impl Line {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Layout {
     pub by_epic: bool,
-    pub ideas: bool,
-    pub closed: bool,
+    /// The groups that fold and are unfolded.
+    pub open: HashSet<Status>,
 }
 
 /// The filter of each board, as typed. One that finds a row here says nothing about another board.
@@ -78,11 +78,7 @@ pub fn lines(rows: &[Arc<Row>], l: &Layout, filter: &str) -> Vec<Line> {
     let filter = Filter::parse(filter);
     // A search looks everywhere, so nothing stays folded.
     let searching = !filter.is_empty();
-    let open = |s| match s {
-        Status::Idea => searching || l.ideas,
-        Status::Closed => searching || l.closed,
-        _ => true,
-    };
+    let open = |s| searching || !folds(s) || l.open.contains(&s);
     let rows: Vec<&Arc<Row>> = rows.iter().filter(|r| filter.matches(r)).collect();
     let mut out: Vec<Line> = vec![];
     if l.by_epic {
@@ -287,10 +283,25 @@ mod tests {
             ]
         );
         let ideas = Layout {
-            ideas: true,
+            open: [Status::Idea].into(),
             ..Default::default()
         };
         assert_eq!(ids(&lines(&board(), &ideas, "")), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn what_is_hidden_folds_to_a_line_of_its_own() {
+        let mut rows = board();
+        rows[1] = at(2, Status::Hidden);
+        let l = lines(&rows, &Layout::default(), "");
+        assert_eq!(ids(&l), [1, 3]);
+        assert!(l.contains(&Line::Fold(Status::Hidden)));
+        let by_epic = Layout {
+            by_epic: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&lines(&rows, &by_epic, "")), [1, 3]);
+        assert_eq!(ids(&lines(&rows, &by_epic, "status:hidden")), [2]);
     }
 
     #[test]

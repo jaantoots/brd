@@ -380,10 +380,7 @@ impl App {
             // In a folded group. Unfolding it runs this again, with the line there.
             Some(r) if self.wanted.get_value() == Some(id) => {
                 self.set_filter(String::new());
-                self.layout.update(|l| match r.status {
-                    Status::Idea => l.ideas = true,
-                    _ => l.closed = true,
-                });
+                self.layout.update(|l| _ = l.open.insert(r.status));
             }
             Some(_) => self.place(groups::after(before, lines, gone)),
             // Deleted, or merged into another: back to the list.

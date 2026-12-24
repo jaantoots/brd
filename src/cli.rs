@@ -44,7 +44,7 @@ enum Cmd {
     Ls {
         /// Words to match, or status:review, is:ci-failing, who:ana
         filter: Vec<String>,
-        /// Include closed items and those set aside
+        /// Include closed items, ideas and what is hidden
         #[arg(short, long)]
         all: bool,
         #[arg(long)]
@@ -157,6 +157,10 @@ enum Cmd {
     },
     /// Open a closed local item again
     Reopen { reference: String },
+    /// Put an item out of sight until it closes; only when the user decides so
+    Hide { reference: String },
+    /// Bring a hidden item back
+    Unhide { reference: String },
     /// Mark seen, until something changes that you didn't do
     Ack { reference: String },
     /// Delete a local item (kept in history)
@@ -650,6 +654,8 @@ impl App {
                 )?;
                 println!("{} is open again", self.name(id)?);
             }
+            Cmd::Hide { reference } => self.hide(&reference, true)?,
+            Cmd::Unhide { reference } => self.hide(&reference, false)?,
             Cmd::Ack { reference } => {
                 let id = self.item(&reference)?;
                 self.s().mark(id, Some(&store::now()))?;
@@ -770,7 +776,8 @@ impl App {
                         None => println!("{}: read", s.source),
                     }
                 }
-                let open = v.rows.iter().filter(|r| r.status != Status::Closed).count();
+                let over = |r: &&Row| matches!(r.status, Status::Hidden | Status::Closed);
+                let open = v.rows.iter().filter(|r| !over(r)).count();
                 let unread = v.rows.iter().filter(|r| r.unread).count();
                 println!("{open} open, {unread} changed since you looked");
                 if failed {
@@ -868,6 +875,20 @@ impl App {
             self.name(id)?,
             outcome.name().to_lowercase()
         );
+        Ok(())
+    }
+
+    fn hide(&self, reference: &str, hidden: bool) -> Result<()> {
+        let id = self.item(reference)?;
+        self.patch(
+            id,
+            ItemPatch {
+                hidden: Some(hidden),
+                ..Default::default()
+            },
+        )?;
+        let how = if hidden { "hidden" } else { "no longer hidden" };
+        println!("{} {how}", self.name(id)?);
         Ok(())
     }
 
@@ -991,7 +1012,7 @@ impl App {
         let view = self.s().view(&slug, false)?;
         println!("## Open on {}", view.board.name);
         let rows: Vec<&Row> = (view.rows.iter())
-            .filter(|r| !matches!(r.status, Status::Todo | Status::Closed))
+            .filter(|r| !matches!(r.status, Status::Todo | Status::Hidden | Status::Closed))
             .collect();
         self.out.list(&rows, false);
         let todo = view.rows.iter().filter(|r| r.status == Status::Todo);
@@ -1161,16 +1182,17 @@ impl Out {
         s
     }
 
-    /// By status. Ideas are only counted, unless `ideas` asks for them.
-    fn list(&self, rows: &[&Row], ideas: bool) {
+    /// By status. Ideas and what is hidden are only counted, unless `all` asks for them.
+    fn list(&self, rows: &[&Row], all: bool) {
         for status in Status::ALL {
             let rows: Vec<&&Row> = rows.iter().filter(|r| r.status == status).collect();
             if rows.is_empty() {
                 continue;
             }
             let head = format!("{} {}", status.words(), rows.len());
-            if status == Status::Idea && !ideas {
-                println!("{}", self.dim(&format!("{head} (brd ls status:idea)")));
+            if matches!(status, Status::Idea | Status::Hidden) && !all {
+                let how = format!("{head} (brd ls status:{})", status.words());
+                println!("{}", self.dim(&how));
                 continue;
             }
             println!("{}", self.bold(&head));

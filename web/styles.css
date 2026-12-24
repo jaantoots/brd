@@ -106,6 +106,7 @@ svg {
 .open,
 .todo,
 .idea,
+.hidden,
 .closed,
 .wont,
 .draft,
@@ -237,7 +238,7 @@ svg {
 .row .title {
   color: var(--ink);
 }
-.row:is(.done, .wont, .idea, .closed) .title {
+.row:is(.done, .wont, .idea, .hidden, .closed) .title {
   color: var(--mid);
 }
 .row.fresh .title {

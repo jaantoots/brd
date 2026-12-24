@@ -20,6 +20,7 @@ pub enum Act {
     Mark,
     Hold,
     Close,
+    Hide,
     Ack,
     Diff,
     Retry,
@@ -52,6 +53,7 @@ pub enum Act {
     Boards,
     Epics,
     Ideas,
+    Hidden,
     Closed,
     Filter,
     Command,
@@ -133,6 +135,7 @@ pub const KEYS: &[Key] = keys! {
     ["w"] Hold "wait" "wait on someone, or until a date" |c| row(c, |r| r.status != Status::Closed);
     ["x"] Close "close" "close with an outcome, or reopen"
         |c| row(c, |_| c.local);
+    ["H"] Hide "hide" "hide until it closes, or bring back" |c| row(c, |r| r.status != Status::Closed);
     ["e"] Ack "seen" "mark seen, until something changes" |c| row(c, |r| r.unread || r.is(Is::Recurred));
     ["="] Diff "diff" "what the doc changes in Jira; again to write it"
         |c| row(c, |r| r.key.is_some() && (r.stage.is_some() || r.drift.iter().any(|d| d.fix.is_some())));
@@ -166,6 +169,7 @@ pub const KEYS: &[Key] = keys! {
     ["b"] Boards "board" "switch board" always;
     ["v"] Epics "by epic" "group by epic or by status" always;
     ["f"] Ideas "ideas" "unfold ideas: docs without a ticket" always;
+    ["V"] Hidden "hidden" "unfold what is hidden" always;
     ["F"] Closed "closed" "unfold what is closed" always;
     ["/"] Filter "filter" "filter: words, status: stage: is: who: repo:" always;
     [":"] Command "command" "run a command by name" always;
@@ -228,7 +232,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("d", ""),
         ("f", "F"),
         ("g", "G"),
-        ("h", ""),
+        ("h", "H"),
         ("j", "J"),
         ("k", "K"),
         ("l", "L"),
@@ -239,7 +243,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("z", ""),
         ("x", ""),
         ("c", ""),
-        ("v", ""),
+        ("v", "V"),
         ("b", ""),
         ("n", ""),
         ("m", ""),

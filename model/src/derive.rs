@@ -297,6 +297,7 @@ impl<'a> World<'a> {
         let optional = |d: &Doc| self.rules.needs_ticket(&d.stage).is_none();
         let status = match (ticket.map(|t| t.phase), doc) {
             _ if over => Status::Closed,
+            _ if item.hidden => Status::Hidden,
             _ if self.settled(&prs) => Status::Approval,
             (Some(Phase::Todo), _) => Status::Todo,
             (Some(_), _) => Status::Progress,
@@ -391,7 +392,9 @@ impl<'a> World<'a> {
             seen: local.seen,
             waiting: item.waiting.clone(),
             closed: item.closed.clone(),
-            unread: !gone && looked.map_or(!news.is_empty(), |at| news > at),
+            unread: !gone
+                && status != Status::Hidden
+                && looked.map_or(!news.is_empty(), |at| news > at),
             updated_at,
         }
     }
@@ -402,6 +405,13 @@ impl<'a> World<'a> {
             && ticket.is_none()
             && doc.is_none()
             && (item.doc.is_some() || (item.ticket.is_some() && self.jira_read))
+    }
+
+    /// Whether it has ended, as last read. What is merely no longer there hasn't.
+    pub fn ended(&self, item: &Item) -> bool {
+        let ticket = (item.ticket.as_deref()).and_then(|k| self.tickets.get(k).copied());
+        let doc = item.doc.as_deref().and_then(|n| self.docs.get(n)).copied();
+        self.over(item, ticket, &self.prs_of(item, doc))
     }
 
     /// Whether it has ended: at its source, or here when it is local. Jira closes a ticket when any of

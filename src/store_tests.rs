@@ -1062,3 +1062,88 @@ fn a_stack_goes_with_its_bottom_to_the_item_that_links_it() {
     assert!(s.rows(&s.board("synced").unwrap()).unwrap().is_empty());
     assert_eq!(s.row(on_call.id).unwrap().prs.len(), 2);
 }
+
+fn hide(s: &mut Store, id: i64, hidden: bool) -> Result<Item> {
+    s.patch_item(
+        id,
+        ItemPatch {
+            hidden: Some(hidden),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn a_hidden_item_stays_so_until_it_closes() {
+    let mut s = store();
+    let t = |phase| vec![ticket("PA-1", phase)];
+    let with = |state| {
+        let mut p = pr(1, "loose");
+        p.state = state;
+        vec![p]
+    };
+    sync(&mut s, vec![], t(Phase::Todo), with(PrState::Open));
+    let b = s.board("synced").unwrap();
+    let ids: Vec<i64> = s.rows(&b).unwrap().iter().map(|r| r.id).collect();
+    for id in &ids {
+        hide(&mut s, *id, true).unwrap();
+    }
+    let stand = |s: &Store| -> Vec<(Status, bool)> {
+        (ids.iter())
+            .map(|id| (s.row(*id).unwrap().status, s.item(*id).unwrap().hidden))
+            .collect()
+    };
+    // Work on it changes nothing, and isn't told.
+    sync(&mut s, vec![], t(Phase::Progress), with(PrState::Draft));
+    assert_eq!(stand(&s), [(Status::Hidden, true); 2]);
+    assert!(!s.rows(&b).unwrap().iter().any(|r| r.unread));
+    let sums = s.summaries().unwrap();
+    let sum = sums.iter().find(|x| x.board.slug == "synced").unwrap();
+    assert_eq!((sum.open, sum.unread), (0, 0));
+
+    sync(&mut s, vec![], t(Phase::Done), with(PrState::Merged));
+    assert_eq!(stand(&s), [(Status::Closed, false); 2]);
+    assert!(hide(&mut s, ids[0], true).is_err());
+    // Opened again, it is back in sight.
+    sync(&mut s, vec![], t(Phase::Todo), with(PrState::Open));
+    assert!(stand(&s).iter().all(|(st, h)| *st != Status::Hidden && !h));
+}
+
+#[test]
+fn a_ticket_closed_with_a_pr_still_open_stays_hidden() {
+    let mut s = store();
+    let done = || vec![ticket("PA-1", Phase::Done)];
+    sync(&mut s, vec![], done(), vec![pr(1, "PA-1: x")]);
+    let id = s.rows(&s.board("synced").unwrap()).unwrap()[0].id;
+    hide(&mut s, id, true).unwrap();
+    sync(&mut s, vec![], done(), vec![pr(1, "PA-1: x")]);
+    assert_eq!(s.row(id).unwrap().status, Status::Hidden);
+}
+
+#[test]
+fn what_is_only_missing_stays_hidden() {
+    let mut s = store();
+    sync(&mut s, vec![doc("a", None)], vec![], vec![]);
+    let id = s.rows(&s.board("synced").unwrap()).unwrap()[0].id;
+    hide(&mut s, id, true).unwrap();
+    // As when the docs repo has another branch checked out.
+    sync(&mut s, vec![], vec![], vec![]);
+    assert!(s.item(id).unwrap().hidden);
+    sync(&mut s, vec![doc("a", None)], vec![], vec![]);
+    assert_eq!(s.row(id).unwrap().status, Status::Hidden);
+}
+
+#[test]
+fn closing_a_local_item_ends_its_hiding_and_undoing_that_brings_it_back() {
+    let mut s = store();
+    let id = add(&mut s, "a", &[]).id;
+    hide(&mut s, id, true).unwrap();
+    assert!(!close(&mut s, id, Outcome::Fixed, None).unwrap().hidden);
+    let back = ItemPatch {
+        closed: Some(None),
+        hidden: Some(true),
+        ..Default::default()
+    };
+    s.patch_item(id, back).unwrap();
+    assert_eq!(s.row(id).unwrap().status, Status::Hidden);
+}
