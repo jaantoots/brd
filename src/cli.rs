@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
-use crate::{adf, ops, server, sync};
+use crate::{ops, server, sync};
 use brd_model::*;
 
 #[derive(Parser)]
@@ -1362,9 +1362,7 @@ impl Out {
                 "from the doc, out of date"
             };
             println!("  description, in Jira ({whose}) and from the doc:");
-            // As Jira would give it back, so that only what the doc changes shows.
-            let want = adf::to_markdown(&adf::from_markdown(&p.want));
-            let (have, want) = (derive::unpinned(&p.have), derive::unpinned(&want));
+            let (have, want) = (derive::unpinned(&p.have), derive::unpinned(&p.want));
             for (side, l) in words::lines(&ended(&have), &ended(&want)) {
                 let (sign, color) = match side {
                     words::Side::Both => continue,

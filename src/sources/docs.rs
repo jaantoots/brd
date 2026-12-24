@@ -204,10 +204,11 @@ fn parse(
         lede: link(lede.join("\n\n")),
         status: get("status"),
         next: get("next"),
-        body: fitting(&absolute(
+        // As Jira would give it back, so that the two compare: it splits a link with emphasis inside.
+        body: adf::to_markdown(&adf::from_markdown(&fitting(&absolute(
             &body.join("\n\n"),
             permalink.as_deref().or(url.as_deref()),
-        )),
+        )))),
         prs: prs(&block),
         url,
         permalink,
@@ -398,7 +399,7 @@ pub mod tests {
              > **Status:** built. In review as admin\n> [#2063](https://github.com/acme/admin/pull/2063), then \
              [#1177](https://github.com/acme/storefront/pull/1177).\n> **Next:** the **rest** of [the order](#how).\n>\n\
              > **Open question:** whether the switch stays.\n\n\
-             The [assistant](../docs/assistant.md) has two\nkinds of tool.\n\nSecond.\n\n## Why\n\nNot this.\n",
+             The [assistant](../docs/assistant.md) has two\nkinds of tool.\n\nSecond.\n\n## Why\n\nOn the [very *fly*](../a.md).\n",
             Some(&Host {
                 blob: "https://github.com/acme/spec/blob/".into(),
                 branch: "main".into(),
@@ -540,8 +541,9 @@ pub mod tests {
         let d = &*DOC;
         assert_eq!(
             d.body,
-            "The [assistant](https://github.com/acme/spec/blob/c0ffee/docs/assistant.md) has two\n\
-             kinds of tool.\n\nSecond.\n\n## Why\n\nNot this."
+            "The [assistant](https://github.com/acme/spec/blob/c0ffee/docs/assistant.md) has two \
+             kinds of tool.\n\nSecond.\n\n## Why\n\nOn the [very](https://github.com/acme/spec/blob/c0ffee/a.md) \
+             [*fly*](https://github.com/acme/spec/blob/c0ffee/a.md)."
         );
         assert_eq!(
             d.permalink.as_deref(),
