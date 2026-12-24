@@ -138,9 +138,16 @@ pub struct Doc {
     pub lede: String,
     pub status: String,
     pub next: String,
+    /// All of its text but the title and the status block.
+    #[serde(default)]
+    pub body: String,
     pub prs: Vec<PrId>,
     /// On the git host, when the checkout has one.
     pub url: Option<String>,
+    /// The same at a commit, so that it outlives the doc. None while the host lacks what the
+    /// checkout has.
+    #[serde(default)]
+    pub permalink: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

@@ -366,10 +366,12 @@ fn fields_land_and_the_cache_follows() {
         send(&s, id, Write::Priority(Priority::High)).state,
         OpState::Done
     );
+    let op = send(&s, id, Write::Title("New name".into()));
+    assert_eq!(op.state, OpState::Done);
     let r = s.lock().unwrap().row(id).unwrap();
     assert_eq!(
-        (r.phase, r.priority),
-        (Some(Phase::Progress), Some(Priority::High))
+        (r.phase, r.priority, r.title.as_str()),
+        (Some(Phase::Progress), Some(Priority::High), "New name")
     );
     // Neither Duplicate nor Obsolete is what Done means, so it is refused, naming what there is.
     let op = send(&s, id, Write::Status(Phase::Done));
@@ -579,5 +581,6 @@ fn one_process_sends_at_a_time() {
     let other = b.sender_lock().unwrap().unwrap();
     assert!(other.try_lock().is_err());
     drop(held);
-    assert!(other.try_lock().is_ok());
+    // Not at once: a process that another test is starting holds it too, until it runs.
+    other.lock().unwrap();
 }

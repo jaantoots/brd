@@ -433,6 +433,13 @@ pub fn push(s: &mut Store, id: i64, p: &PushRequest) -> store::Result<Vec<Op>> {
                 d.row.name()
             )));
         };
+        let doc = d.doc.expect("a projection is a doc's");
+        if doc.url.is_some() && doc.permalink.is_none() {
+            return Err(store::Error::Conflict(format!(
+                "{} differs from what is on the git host, where its links go; push that first",
+                doc.path
+            )));
+        }
         if !writes.iter().any(|w| matches!(w, Write::Description(_))) {
             writes.push(Write::Description(proj.want));
         }
@@ -442,8 +449,6 @@ pub fn push(s: &mut Store, id: i64, p: &PushRequest) -> store::Result<Vec<Op>> {
                 d.row.name()
             )));
         }
-    } else {
-        writes.retain(|w| !matches!(w, Write::Description(_)));
     }
     let mut out = vec![];
     for w in writes {

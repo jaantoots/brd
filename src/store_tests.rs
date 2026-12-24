@@ -78,8 +78,10 @@ fn doc(name: &str, key: Option<&str>) -> Doc {
         lede: "Lede.".into(),
         status: String::new(),
         next: String::new(),
+        body: "Lede.".into(),
         prs: vec![],
         url: None,
+        permalink: Some("https://h/blob/c1/feature/x.md".into()),
     }
 }
 
@@ -540,7 +542,7 @@ fn a_created_ticket_joins_or_is_linked() {
             issue_type: "Task".into(),
             priority: None,
             parent: None,
-            description: String::new(),
+            description: "old words".into(),
         })
     };
     let idea = s.find(None, "a").unwrap()[0];
@@ -556,6 +558,8 @@ fn a_created_ticket_joins_or_is_linked() {
         .unwrap();
     }
     assert_eq!(s.item(idea).unwrap().ticket, Some(format!("PA-{idea}")));
+    // brd wrote that description, so a later push replaces nobody's words.
+    assert!(!s.detail(idea).unwrap().projection.unwrap().edited);
     assert_eq!(
         s.item(local).unwrap().links[0].short_text(),
         format!("PA-{local}")
@@ -1176,4 +1180,30 @@ fn a_hidden_doc_stays_hidden_when_it_names_its_ticket() {
         rows.iter().map(|r| r.status).collect::<Vec<_>>(),
         [Status::Hidden]
     );
+}
+
+#[test]
+fn a_description_is_pushed_from_a_doc_the_host_has_and_over_no_ones_words() {
+    let mut s = store();
+    let push = |s: &mut Store, description, force| {
+        let id = s.find(None, "PA-1").unwrap()[0];
+        crate::server::push(s, id, &PushRequest { description, force })
+    };
+    let written = |ops: &[Op]| ops.iter().map(|o| o.write.field()).collect::<Vec<_>>();
+    let mut d = doc("a", Some("PA-1"));
+    d.url = Some("https://h/blob/main/backlog/a.md".into());
+    let permalink = d.permalink.take();
+    let t = ticket("PA-1", Phase::Todo);
+    sync(&mut s, vec![d.clone()], vec![t.clone()], vec![]);
+    assert!(push(&mut s, true, true).is_err(), "its links go nowhere");
+    d.permalink = permalink;
+    sync(&mut s, vec![d], vec![t], vec![]);
+    assert!(
+        push(&mut s, true, false).is_err(),
+        "the words are someone's"
+    );
+    assert!(!s.has_ops().unwrap());
+    assert_eq!(written(&push(&mut s, false, false).unwrap()), ["title"]);
+    let ops = push(&mut s, true, true).unwrap();
+    assert!(written(&ops).contains(&"description"));
 }

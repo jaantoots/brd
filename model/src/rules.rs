@@ -85,7 +85,8 @@ pub enum Shows {
     None,
 }
 
-/// Something that should hold of a ticket. It states one of `ticket`, `status` and `priority`.
+/// Something that should hold of a ticket. It states one of `ticket`, `status`, `priority`, `title`
+/// and `description`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
@@ -101,6 +102,8 @@ pub struct Check {
     #[serde(default, deserialize_with = "phase")]
     pub set: Option<Phase>,
     pub priority: Option<Follows>,
+    pub title: Option<Follows>,
+    pub description: Option<Follows>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -166,6 +169,8 @@ impl Rules {
                 c.ticket.is_some(),
                 !c.status.is_empty(),
                 c.priority.is_some(),
+                c.title.is_some(),
+                c.description.is_some(),
             ];
             if !known && !self.docs.stages.contains(&c.on) {
                 return Err(format!(
@@ -175,7 +180,7 @@ impl Rules {
             }
             if says.into_iter().filter(|s| *s).count() != 1 {
                 return Err(format!(
-                    "check “{}” should state one of ticket, status and priority",
+                    "check “{}” should state one of ticket, status, priority, title and description",
                     c.rule
                 ));
             }

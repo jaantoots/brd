@@ -23,8 +23,21 @@ pub struct Local {
     pub acked_at: Option<String>,
     /// Last change here by anyone but you.
     pub news_at: Option<String>,
-    /// Hash of the doc projection last pushed as the ticket's description.
-    pub pushed: Option<String>,
+    pub pushed: Option<Pushed>,
+}
+
+/// The description brd last wrote on the ticket, as hashes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pushed {
+    /// As the doc had it.
+    pub wanted: String,
+    /// As Jira gives it back.
+    pub left: String,
+}
+
+/// Whether the ticket's description is someone's own words, not what brd last wrote.
+pub fn edited(t: &Ticket, pushed: Option<&Pushed>) -> bool {
+    !t.description.trim().is_empty() && pushed.is_none_or(|p| p.left != hash(&t.description))
 }
 
 pub struct World<'a> {
@@ -504,7 +517,7 @@ impl<'a> World<'a> {
         out
     }
 
-    /// The checks that don't hold for the ticket, and a description that is behind its doc.
+    /// The checks that don't hold for the ticket.
     fn drift(
         &self,
         ticket: Option<&Ticket>,
@@ -578,38 +591,66 @@ impl<'a> World<'a> {
             let fix = Some(Write::Priority(p));
             out.push(drift("priority", have, p.name().into(), fix, Some(c)));
         }
-        // Only once you have pushed it: a first push is a choice, not drift.
-        let want = project(d);
-        if local.pushed.as_ref().is_some_and(|h| *h != hash(&want)) {
-            let (have, now) = ("last pushed", "doc changed since".into());
-            out.push(drift(
-                "description",
-                have,
-                now,
-                Some(Write::Description(want)),
-                None,
-            ));
+        if let Some(c) = checks.iter().find(|c| c.title.is_some())
+            && d.title != t.title
+        {
+            let fix = Some(Write::Title(d.title.clone()));
+            out.push(drift("title", &t.title, d.title.clone(), fix, Some(c)));
+        }
+        if let Some(c) = checks.iter().find(|c| c.description.is_some()) {
+            let (want, pushed) = (project(d), local.pushed.as_ref());
+            let now = hash(&want);
+            // Jira may not give back quite what it was given, so what was written last counts too.
+            if now != hash(&t.description) && pushed.is_none_or(|p| p.wanted != now) {
+                let (have, want, fix) = if edited(t, pushed) {
+                    ("written in Jira", "the doc's, over it", None)
+                } else if d.permalink.is_none() {
+                    ("behind the doc", "the doc's, once that is pushed", None)
+                } else {
+                    (
+                        "behind the doc",
+                        "the doc's",
+                        Some(Write::Description(want)),
+                    )
+                };
+                out.push(drift("description", have, want.into(), fix, Some(c)));
+            }
         }
         out
     }
 }
 
-/// The description a doc gives its ticket: its opening, where it stands, and where to read on.
+/// The description a doc gives its ticket: what it says but for how far it is, and where it is.
 pub fn project(d: &Doc) -> String {
-    let mut s = d.lede.trim().to_string();
-    for (label, text) in [("Status", &d.status), ("Next", &d.next)] {
-        if !text.trim().is_empty() {
-            s.push_str(&format!("\n\n**{label}:** {}", text.trim()));
-        }
-    }
-    if let Some(u) = &d.url {
+    let mut s = d.body.trim().to_string();
+    if let Some(u) = d.permalink.as_ref().or(d.url.as_ref()) {
         s.push_str(&format!("\n\n[{}]({u})", d.path));
     }
     s.trim().to_string()
 }
 
-/// FNV-1a over the text without spacing and emphasis, which a round trip through Jira may move.
+/// The text with its links to files on the git host at whichever commit is there now: a link that is
+/// only pinned to another commit is no change.
+pub fn unpinned(text: &str) -> String {
+    let mut parts = text.split("/blob/");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        out.push_str("/blob/");
+        match p.split_once('/') {
+            Some((at, path)) if !at.contains(char::is_whitespace) => {
+                out.push_str("HEAD/");
+                out.push_str(path);
+            }
+            _ => out.push_str(p),
+        }
+    }
+    out
+}
+
+/// FNV-1a over the text without spacing and emphasis, which a round trip through Jira may move, and
+/// without the commits its links are pinned to.
 pub fn hash(text: &str) -> String {
+    let text = unpinned(text);
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let kept =
         (text.chars()).filter(|c| !c.is_whitespace() && !matches!(c, '*' | '_' | '`' | '~' | '\\'));

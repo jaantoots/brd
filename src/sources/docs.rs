@@ -1,10 +1,12 @@
 //! Track docs: one markdown file per work item, in a directory per stage. `tracks.toml` beside them
 //! says which directories and frontmatter fields, and how tickets and PRs should fit.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 
 use super::Result;
+use crate::adf;
 use brd_model::rules::{DocRules, Rules};
 use brd_model::*;
 
@@ -33,7 +35,7 @@ pub fn read(root: &str) -> Result<Tracks> {
     if !stages.iter().any(|s| dir.join(s).is_dir()) {
         return Err(format!("{root} has none of {}/", stages.join("/, ")));
     }
-    let web = blob_url(dir);
+    let host = Host::of(dir, stages);
     let mut out = vec![];
     // The furthest stage first: a doc in two at once counts there.
     for stage in stages.iter().rev() {
@@ -57,8 +59,8 @@ pub fn read(root: &str) -> Result<Tracks> {
                 Err(x) => return Err(format!("{file}: {x}")),
             };
             let path = format!("{stage}/{file}");
-            let web = web.as_deref();
-            out.push(parse(root, &path, stem, stage, &text, web, &rules.docs));
+            let host = host.as_ref();
+            out.push(parse(root, &path, stem, stage, &text, host, &rules.docs));
         }
     }
     out.sort_by(|a: &Doc, b| a.name.cmp(&b.name));
@@ -71,31 +73,66 @@ pub fn read(root: &str) -> Result<Tracks> {
     })
 }
 
-/// `https://<host>/<owner>/<repo>/blob/<branch>/` for the checkout's origin.
-fn blob_url(root: &Path) -> Option<String> {
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let origin = git(&["remote", "get-url", "origin"])?;
-    let path = origin
-        .strip_prefix("https://")
-        .map(|s| s.rsplit('@').next().unwrap_or(s).to_string())
-        .or_else(|| origin.strip_prefix("git@").map(|s| s.replacen(':', "/", 1)))?;
-    let branch = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-        .and_then(|b| b.strip_prefix("origin/").map(String::from))
-        .unwrap_or_else(|| "master".into());
-    Some(format!(
-        "https://{}/blob/{branch}/",
-        path.trim_end_matches(".git")
-    ))
+/// Where the checkout's origin shows its files.
+struct Host {
+    /// `https://<host>/<owner>/<repo>/blob/`
+    blob: String,
+    branch: String,
+    /// The last commit here that is on the branch there, and the files that differ from it.
+    commit: Option<(String, HashSet<String>)>,
+}
+
+impl Host {
+    fn of(root: &Path, stages: &[String]) -> Option<Self> {
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                // This only looks: it must not hold up someone's commit.
+                .arg("--no-optional-locks")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        };
+        let origin = git(&["remote", "get-url", "origin"])?;
+        let path = origin
+            .strip_prefix("https://")
+            .map(|s| s.rsplit('@').next().unwrap_or(s).to_string())
+            .or_else(|| origin.strip_prefix("git@").map(|s| s.replacen(':', "/", 1)))?;
+        let branch = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+            .and_then(|b| b.strip_prefix("origin/").map(String::from))
+            .unwrap_or_else(|| "master".into());
+        let commit = git(&["merge-base", "HEAD", &format!("origin/{branch}")]).and_then(|c| {
+            let paths = |args: &[&str]| {
+                let there = stages.iter().filter(|s| root.join(s).is_dir());
+                let args: Vec<&str> = (args.iter().copied().chain(["--"]))
+                    .chain(there.map(String::as_str))
+                    .collect();
+                git(&args)
+            };
+            let changed = paths(&["diff", "--name-only", "--no-renames", "-z", &c])?;
+            let new = paths(&["ls-files", "--others", "-z"])?;
+            let all = changed.split('\0').chain(new.split('\0'));
+            Some((c, all.map(String::from).collect()))
+        });
+        Some(Self {
+            blob: format!("https://{}/blob/", path.trim_end_matches(".git")),
+            branch,
+            commit,
+        })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{}/{path}", self.blob, self.branch)
+    }
+
+    fn permalink(&self, path: &str) -> Option<String> {
+        let (commit, _) = (self.commit.as_ref()).filter(|(_, differ)| !differ.contains(path))?;
+        Some(format!("{}{commit}/{path}", self.blob))
+    }
 }
 
 fn parse(
@@ -104,7 +141,7 @@ fn parse(
     name: &str,
     stage: &str,
     text: &str,
-    web: Option<&str>,
+    host: Option<&Host>,
     fields: &DocRules,
 ) -> Doc {
     let (front, body) = split_front(text);
@@ -116,24 +153,31 @@ fn parse(
     };
     let mut title = name.replace('-', " ");
     let (mut lede, mut block) = (vec![], String::new());
-    for p in paragraphs(body) {
+    let all = paragraphs(body);
+    let sections = all.iter().position(|p| p.starts_with("## "));
+    let (opening, sections) = all.split_at(sections.unwrap_or(all.len()));
+    let mut body = vec![];
+    for p in opening {
         if let Some(t) = p.strip_prefix("# ") {
             title = t.trim().into();
-        } else if p.starts_with("## ") {
-            break;
         } else {
-            let bare = unquote(&p);
+            let bare = unquote(p);
             let told = bare.starts_with("**Status") || (p.starts_with('>') && !block.is_empty());
             if told {
                 block.push_str("\n\n");
                 block.push_str(&bare);
-            } else if !(p.starts_with("### ") || p.starts_with("```")) {
-                lede.push(p);
+            } else {
+                body.push(p.as_str());
+                if !(p.starts_with("### ") || p.starts_with("```")) {
+                    lede.push(p.as_str());
+                }
             }
         }
     }
-    let base = web.map(|w| format!("{w}{path}"));
-    let link = |s: String| absolute(&s, base.as_deref());
+    body.extend(sections.iter().map(String::as_str));
+    let url = host.map(|h| h.url(path));
+    let permalink = host.and_then(|h| h.permalink(path));
+    let link = |s: String| absolute(&s, url.as_deref());
     let parts = labelled(&block);
     let get = |label: &str| {
         link(
@@ -155,9 +199,34 @@ fn parse(
         lede: link(lede.join("\n\n")),
         status: get("status"),
         next: get("next"),
+        body: fitting(&absolute(
+            &body.join("\n\n"),
+            permalink.as_deref().or(url.as_deref()),
+        )),
         prs: prs(&block),
-        url: base,
+        url,
+        permalink,
     }
+}
+
+/// Jira holds 32,767 characters, which some say it counts in its own format. This leaves room for the
+/// link to the doc.
+const ROOM: usize = 32_000;
+
+/// The text without the last sections that a ticket has no room for.
+fn fitting(text: &str) -> String {
+    let fits = |t: &str| adf::from_markdown(t).to_string().chars().count() <= ROOM;
+    let (mut end, mut out) = (text.len(), text.to_string());
+    while !fits(&out)
+        && let Some(at) = text[..end].rfind("\n\n## ")
+    {
+        end = at;
+        out = format!(
+            "{}\n\n*The rest is only in the doc, as it is too long for Jira.*",
+            &text[..end]
+        );
+    }
+    out
 }
 
 fn split_front(text: &str) -> (&str, &str) {
@@ -325,7 +394,11 @@ pub mod tests {
              [#1177](https://github.com/acme/storefront/pull/1177).\n> **Next:** the **rest** of [the order](#how).\n>\n\
              > **Open question:** whether the switch stays.\n\n\
              The [assistant](../docs/assistant.md) has two\nkinds of tool.\n\nSecond.\n\n## Why\n\nNot this.\n",
-            Some("https://github.com/acme/spec/blob/main/"),
+            Some(&Host {
+                blob: "https://github.com/acme/spec/blob/".into(),
+                branch: "main".into(),
+                commit: Some(("c0ffee".into(), HashSet::new())),
+            }),
             &rules(EXAMPLE).unwrap().docs,
         )
     });
@@ -455,5 +528,89 @@ pub mod tests {
         assert!(refused("\"PA\"", "\"pa\"").contains("project's key"));
         assert!(refused("\"backlog\"", "\"../backlog\"").contains("directory"));
         assert!(refused("\"doc\"\npriority", "\"doc\"\nprio").contains("prio"));
+    }
+
+    #[test]
+    fn a_body_is_all_but_the_status_with_links_that_last() {
+        let d = &*DOC;
+        assert_eq!(
+            d.body,
+            "The [assistant](https://github.com/acme/spec/blob/c0ffee/docs/assistant.md) has two\n\
+             kinds of tool.\n\nSecond.\n\n## Why\n\nNot this."
+        );
+        assert_eq!(
+            d.permalink.as_deref(),
+            Some("https://github.com/acme/spec/blob/c0ffee/feature/drafts.md")
+        );
+    }
+
+    #[test]
+    fn a_body_too_long_for_jira_ends_at_a_section() {
+        let rest = "end ".repeat(500);
+        let long = "word ".repeat(ROOM / 5 - 200);
+        let text =
+            format!("Opening.\n\n## One\n\nShort.\n\n## Two\n\n{long}\n\n## Three\n\n{rest}");
+        let cut = fitting(&text);
+        assert!(cut.starts_with("Opening.\n\n## One\n\nShort.\n\n## Two\n\nword"));
+        assert!(!cut.contains("Three") && cut.contains("only in the doc"));
+        let cut = fitting(&text.replace("Short.", &long));
+        assert!(cut.contains("## One") && !cut.contains("## Two"));
+        assert_eq!(fitting("Short.\n\n## One"), "Short.\n\n## One");
+    }
+
+    #[test]
+    fn a_permalink_is_to_what_the_host_has() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("spec");
+        std::fs::create_dir_all(dir.join("feature")).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let write = |name: &str, text: &str| {
+            std::fs::write(dir.join(format!("feature/{name}.md")), text).unwrap();
+        };
+        git(&["init", "-q", "-b", "master"]);
+        git(&["remote", "add", "origin", "git@github.com:acme/spec.git"]);
+        std::fs::write(dir.join(RULES), EXAMPLE).unwrap();
+        for n in ["same", "edited", "moved"] {
+            write(n, &format!("# {n}"));
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        let there = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/master", &there]);
+        // One change is committed and not pushed, one is a rename, and one file is new.
+        write("edited", "# Edited");
+        git(&["mv", "feature/moved.md", "feature/to.md"]);
+        git(&["commit", "-qam", "two"]);
+        write("new", "# New");
+        let docs = read(dir.to_str().unwrap()).unwrap().docs;
+        let links: Vec<_> = (docs.iter())
+            .map(|d| (d.name.as_str(), d.permalink.clone()))
+            .collect();
+        let same = format!("https://github.com/acme/spec/blob/{there}/feature/same.md");
+        assert_eq!(
+            links,
+            [
+                ("edited", None),
+                ("new", None),
+                ("same", Some(same)),
+                ("to", None)
+            ]
+        );
     }
 }

@@ -257,7 +257,8 @@ pub fn written(o: &Op) -> AnyView {
 /// Something that goes against a rule: what the ticket has, and what it would be set to.
 pub fn against(d: &Drift) -> AnyView {
     match (&d.fix, d.field.as_str()) {
-        (_, "description") => ic(icons::TEXT, "description"),
+        // Both are too long for a line; the diff has them.
+        (_, "title" | "description") => ic(icons::TEXT, &d.field),
         (Some(_), f) => change(f, &d.have, &d.want).into_any(),
         (None, f) => match icons::value(f, &d.have) {
             Some(i) => {

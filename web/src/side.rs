@@ -102,7 +102,8 @@ fn diff(app: App, d: &Arc<Detail>) -> impl IntoView + use<> {
 
 /// Both texts in one. Link targets shrink to an arrow, with the address on hover.
 fn both(p: &Projection) -> impl IntoView + use<> {
-    (words::diff(&words::plain(&p.have), &words::plain(&p.want)).into_iter())
+    let plain = |s: &str| words::plain(&derive::unpinned(s));
+    (words::diff(&plain(&p.have), &plain(&p.want)).into_iter())
         .map(|(side, s)| {
             let body = unlinked(&s);
             match side {

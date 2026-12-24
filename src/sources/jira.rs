@@ -186,6 +186,7 @@ impl Jira {
                 let who = p.as_ref().map(|p| json!({"accountId": p.id}));
                 fields(json!({ "assignee": who }))?;
             }
+            Write::Title(t) => _ = fields(json!({ "summary": t }))?,
             Write::Description(d) => {
                 fields(json!({"description": adf::from_markdown(d)}))?;
             }

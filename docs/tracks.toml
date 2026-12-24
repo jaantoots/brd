@@ -37,7 +37,7 @@ internal-documentation = "none"
 # for an epic with a ticket past To Do. Then one of:
 #   ticket   = "required"  the doc names its ticket
 #   status   = [...]       what the ticket's status may be; `set` is the one to offer otherwise
-#   priority = "doc"       the ticket has the doc's priority
+#   priority = "doc"       the ticket has the doc's priority; `title` and `description` alike
 # A ticket goes against one status check at a time: the first here.
 
 [[check]]
@@ -73,3 +73,14 @@ set    = "In Progress"
 rule     = "The doc sets the priority"
 on       = "doc"
 priority = "doc"
+
+[[check]]
+rule  = "The doc sets the title"
+on    = "doc"
+title = "doc"
+
+# All of the doc but its status block.
+[[check]]
+rule        = "The doc is the description"
+on          = "doc"
+description = "doc"

@@ -30,7 +30,7 @@ the rest. An item joins, by key:
 | source | read | supplies | brd writes |
 |---|---|---|---|
 | docs | the stage directories of a repo, frontmatter and status block | title, stage, priority, the PRs its status block names | the priority and ticket in the frontmatter |
-| jira | one JQL search, REST v3 | ticket status, type, assignee, epic, comments | status, priority, assignee, comment, description, create |
+| jira | one JQL search, REST v3 | ticket status, type, assignee, epic, comments | status, priority, assignee, title, comment, description, create |
 | github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking, labels | the label that says a PR is ready for approval |
 | sentry | issues an item links | title, last seen, event count | nothing |
 | exec | a configured command printing JSON lines | *signals*: small labelled states on an item | nothing |
@@ -55,8 +55,8 @@ file in the docs repo, `tracks.toml`, which brd reads on every sync: the stage d
 fields, the Jira project and label, where a PR's ticket comes from, how a PR shows it is ready for approval, and the checks. [docs/tracks.toml](docs/tracks.toml) is
 an example that the tests use.
 
-- **A check is flat**: `on` one of a stage, `doc` or `started-epic`, it states one of `ticket`, `status` and
-  `priority`. There is no expression language; a new kind of condition is code in each tool that reads the file.
+- **A check is flat**: `on` one of a stage, `doc` or `started-epic`, it states one of `ticket`, `status`,
+  `priority`, `title` and `description`. There is no expression language; a new kind of condition is code in each tool that reads the file.
 - **What goes against a check quotes it**, in its own words, as the fact `differs`. brd offers a write only where the
   check has a `set` or the doc has the value, and never to open a closed ticket again.
 - **No file, no checks.** A board without docs has none. A docs repo without a readable, valid file is an error of
@@ -88,7 +88,7 @@ to another group. `is:` filters by them.
 | `refused` | Jira refused a write |
 | `recurred` | a linked Sentry issue has fired since the item was closed or that was seen |
 | `waiting`, `due` | it waits on someone; the date it waited until has come |
-| `differs` | something goes against a check, or a description brd pushed is behind its doc |
+| `differs` | something goes against a check |
 | `merged` | every PR is merged and the item is open |
 | `ci_failing`, `conflict`, `changes`, `threads`, `approved`, `ready`, `moved`, `review_asked`, `out`, `draft`, `stacked` | so for at least one open PR |
 
@@ -153,13 +153,18 @@ Two limits. Jira offers no conditional update, so an edit in the moment between 
 keeps it. And brd knows five states: where a workflow has several statuses in one, it moves a ticket only to the one
 named so, and a colleague's move between them is not seen as a change.
 
-**Projection.** What a ticket should say follows from the checks and, for the description, from the doc: its opening and
-status, with links made absolute, and a link to it. `brd diff` shows the difference and `brd push` (`=` in the UI) writes it. brd remembers the
+**Projection.** What a ticket should say follows from the checks. The description is all of the doc but its title and
+status block, which would soon be out of date, and a link to it. `brd diff` shows the difference and `brd push` (`=` in the UI) writes it. brd remembers the
 description it last pushed: one that someone edited in Jira since is never overwritten without
 `--force`, and the first push over a description brd did not write counts as such.
 
-A description is written to a wider audience than the doc, so pushing it is always its own choice:
-`brd push` alone writes fields, and `--description` adds the text.
+Where a check says that the doc is the description, `brd push` writes it with the fields once the doc has changed.
+Elsewhere, and over someone's own words, that takes `--description`.
+
+Links in it are pinned to a commit, as a doc moves between stages and is deleted once it is folded. That is the last
+commit here that is on the default branch there; while the doc differs from it, the description can't be pushed. Another
+commit alone is no difference. Jira holds 32,767 characters, and by some accounts counts its own format, which is up to
+three times as long as the doc, so a long one ends at the last section that fits and says so.
 
 ## Storage
 

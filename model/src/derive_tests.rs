@@ -69,8 +69,10 @@ fn doc(name: &str, stage: &str, key: Option<&str>) -> Doc {
         lede: "Lede.".into(),
         status: "built".into(),
         next: String::new(),
+        body: "Lede.".into(),
         prs: vec![],
         url: Some("https://h/feature/x.md".into()),
+        permalink: Some("https://h/blob/c1/feature/x.md".into()),
     }
 }
 
@@ -116,6 +118,13 @@ fn row(item: &Item, local: Local, synced: bool, remotes: &[Remote]) -> Row {
 }
 
 fn rules() -> Rules {
+    let mut r = all_rules();
+    // These two have a test of their own: elsewhere a ticket and its doc needn't match in full.
+    (r.checks).retain(|c| c.title.is_none() && c.description.is_none());
+    r
+}
+
+fn all_rules() -> Rules {
     let r: Rules = toml::from_str(include_str!("../../docs/tracks.toml")).unwrap();
     r.valid().unwrap()
 }
@@ -271,20 +280,61 @@ fn the_doc_leads_and_the_ticket_follows() {
         &[t(Phase::Review), Remote::Doc(d.clone())],
     );
     assert!(r.drift.is_empty(), "{:?}", r.drift);
+}
 
-    // The description counts only once brd has pushed one, and only when the doc has moved on.
-    let pushed = |h: String| Local {
-        pushed: Some(h),
-        ..Default::default()
+#[test]
+fn a_ticket_takes_its_title_and_description_from_the_doc() {
+    let i = Item {
+        doc: Some("x".into()),
+        ..with_ticket("PA-1")
     };
-    let remotes = [t(Phase::Progress), Remote::Doc(d.clone())];
-    assert!(
-        row(&i, pushed(hash(&project(&d))), true, &remotes)
-            .drift
-            .is_empty()
+    let d = doc("x", "feature", Some("PA-1"));
+    let mut t = ticket("PA-1", Phase::Progress);
+    let fixes = |t: &Ticket, d: &Doc, pushed: Option<Pushed>| -> Vec<(String, Option<Write>)> {
+        let (me, remotes) = (me(), [Remote::Ticket(t.clone()), Remote::Doc(d.clone())]);
+        let mut w = World::new(&me, true, &remotes, NOW);
+        w.rules = all_rules();
+        let local = Local {
+            pushed,
+            ..Default::default()
+        };
+        let r = w.row(&i, local, false);
+        r.drift.into_iter().map(|d| (d.field, d.fix)).collect()
+    };
+    let description = |fix| [("description".to_string(), fix)];
+    let write = Some(Write::Description(project(&d)));
+    assert_eq!(
+        fixes(&t, &d, None),
+        [
+            ("title".into(), Some(Write::Title("x doc".into()))),
+            ("description".into(), write.clone())
+        ]
     );
-    let r = row(&i, pushed(hash("before")), true, &remotes);
-    assert_eq!(r.drift[0].fix, Some(Write::Description(project(&d))));
+    t.title = d.title.clone();
+
+    // Someone's own words are not replaced unasked.
+    t.description = "By hand.".into();
+    assert_eq!(fixes(&t, &d, None), description(None));
+    let last = |wanted: &str, left: &str| {
+        let (wanted, left) = (hash(wanted), hash(left));
+        Some(Pushed { wanted, left })
+    };
+    assert_eq!(
+        fixes(&t, &d, last("before", "By hand.")),
+        description(write)
+    );
+    // What Jira made of the last push is no difference.
+    assert_eq!(fixes(&t, &d, last(&project(&d), "By hand.")), []);
+
+    // Another commit is no change, but links need the host to have the doc.
+    t.description = project(&d);
+    let mut later = d.clone();
+    later.permalink = Some("https://h/blob/c2/feature/x.md".into());
+    assert_eq!(fixes(&t, &later, None), []);
+    let same = last(&t.description, &t.description);
+    later.permalink = None;
+    later.body = "More.".into();
+    assert_eq!(fixes(&t, &later, same), description(None));
 }
 
 #[test]

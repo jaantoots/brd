@@ -72,7 +72,13 @@ pub fn key(r: &Row, is: Is) -> Option<Act> {
         Is::Due | Is::Waiting => Act::Hold,
         Is::Differs if misnamed(r).is_some() => Act::GoDoc,
         Is::Differs if r.key.is_none() => Act::Ticket,
-        Is::Differs if r.drift.iter().any(|d| d.fix.is_some()) => Act::Diff,
+        Is::Differs
+            if r.drift
+                .iter()
+                .any(|d| d.fix.is_some() || d.field == "description") =>
+        {
+            Act::Diff
+        }
         _ => return None,
     })
 }

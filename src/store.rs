@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::sources::docs::{self, Tracks};
 use crate::{adf, links};
-use brd_model::derive::{Local, Me, World, hash, project};
+use brd_model::derive::{Local, Me, Pushed, World, hash, project};
 use brd_model::rules::Rules;
 use brd_model::*;
 
@@ -809,6 +809,7 @@ impl Store {
                     let item = item_by_id(&tx.tx, canonical(&tx.tx, op.item_id)?)?;
                     let board = board_by_id(&tx.tx, item.board_id)?;
                     save_ticket(&tx.tx, &t, news)?;
+                    note_push(&tx.tx, op)?;
                     if board.sources.synced() {
                         // A sync may have seen the ticket first and made an item for it.
                         let twin = (board_items(&tx.tx, board.id)?.into_iter())
@@ -1214,16 +1215,11 @@ impl Store {
         };
         let projection = match (&doc, &ticket) {
             (Some(d), Some(t)) => {
-                let left: Option<String> = self
-                    .conn
-                    .query_row("SELECT left FROM pushes WHERE item_id = ?1", [id], |r| {
-                        r.get(0)
-                    })
-                    .optional()?;
+                let last = pushes(&self.conn)?.remove(&id);
                 Some(Projection {
                     want: project(d),
                     have: t.description.clone(),
-                    edited: !t.description.trim().is_empty() && left != Some(hash(&t.description)),
+                    edited: derive::edited(t, last.as_ref()),
                 })
             }
             _ => None,
@@ -1896,7 +1892,11 @@ fn insert_op(
 /// Remember the description brd wrote, as Jira gives it back. Not as it was read afterwards:
 /// someone may have edited it in between, and those would be their words.
 fn note_push(c: &Connection, op: &Op) -> Result<()> {
-    if let Write::Description(want) = &op.write {
+    if let Write::Description(want)
+    | Write::Create(NewTicket {
+        description: want, ..
+    }) = &op.write
+    {
         let left = adf::to_markdown(&adf::from_markdown(want));
         c.execute(
             "INSERT INTO pushes (item_id, wanted, left) VALUES (?1, ?2, ?3)
@@ -2086,6 +2086,16 @@ fn aliases(c: &Connection) -> Result<Vec<(i64, i64)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The description last written for each item.
+fn pushes(c: &Connection) -> Result<HashMap<i64, Pushed>> {
+    let mut stmt = c.prepare("SELECT item_id, wanted, left FROM pushes")?;
+    let rows = stmt.query_map([], |r| {
+        let (wanted, left) = (r.get(1)?, r.get(2)?);
+        Ok((r.get(0)?, Pushed { wanted, left }))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Local state of every item, by id.
 fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
     let mut out: HashMap<i64, Local> = HashMap::new();
@@ -2104,10 +2114,8 @@ fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
     for op in ops_where(c, "state IN ('queued', 'sending', 'failed') AND ?1 > 0", 1)? {
         out.entry(op.item_id).or_default().ops.push(op);
     }
-    let mut stmt = c.prepare("SELECT item_id, wanted FROM pushes")?;
-    for r in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
-        let (id, wanted): (i64, String) = r?;
-        out.entry(id).or_default().pushed = Some(wanted);
+    for (id, pushed) in pushes(c)? {
+        out.entry(id).or_default().pushed = Some(pushed);
     }
     let mut stmt = c.prepare("SELECT item_id, body FROM entries WHERE kind = 'seen'")?;
     for r in stmt.query_map([], |r| Ok((r.get(0)?, json_col(r, 1)?)))? {

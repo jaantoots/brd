@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
-use crate::{ops, server, sync};
+use crate::{adf, ops, server, sync};
 use brd_model::*;
 
 #[derive(Parser)]
@@ -196,7 +196,7 @@ enum Cmd {
     Push {
         /// [default: every item on the board that disagrees]
         references: Vec<String>,
-        /// Also write the description from the doc
+        /// Write the description from the doc, also where no check asks for it
         #[arg(long)]
         description: bool,
         /// Replace a description edited in Jira
@@ -1361,14 +1361,17 @@ impl Out {
             } else {
                 "from the doc, out of date"
             };
-            println!("  description in Jira ({whose}):");
-            for l in p.have.lines() {
-                println!("{}", self.style("31", &format!("  - {l}")));
-            }
-            println!("  description from the doc:");
-            for l in p.want.lines() {
-                println!("{}", self.style("32", &format!("  + {l}")));
-            }
+            println!("  description, in Jira ({whose}) and from the doc:");
+            // As Jira would give it back, so that only what the doc changes shows.
+            let want = adf::to_markdown(&adf::from_markdown(&p.want));
+            let (have, want) = (derive::unpinned(&p.have), derive::unpinned(&want));
+            let only = |a: &str, b: &str, sign: &str, color: &str| {
+                for l in a.lines().filter(|l| !b.lines().any(|x| x == *l)) {
+                    println!("{}", self.style(color, &format!("  {sign} {l}")));
+                }
+            };
+            only(&have, &want, "-", "31");
+            only(&want, &have, "+", "32");
         }
     }
 }

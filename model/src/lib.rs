@@ -295,6 +295,7 @@ pub enum Write {
     Status(Phase),
     Priority(Priority),
     Assignee(Option<Person>),
+    Title(String),
     Comment(String),
     /// Markdown.
     Description(String),
@@ -324,6 +325,7 @@ impl Write {
             Self::Status(_) => "status",
             Self::Priority(_) => "priority",
             Self::Assignee(_) => "assignee",
+            Self::Title(_) => "title",
             Self::Comment(_) => "comment",
             Self::Description(_) => "description",
             Self::Create(_) => "ticket",
@@ -335,7 +337,7 @@ impl Write {
             Self::Status(p) => p.name().into(),
             Self::Priority(p) => p.name().into(),
             Self::Assignee(p) => p.as_ref().map_or("Unassigned".into(), |p| p.name.clone()),
-            Self::Comment(t) | Self::Description(t) => t.clone(),
+            Self::Title(t) | Self::Comment(t) | Self::Description(t) => t.clone(),
             Self::Create(t) => t.title.clone(),
             Self::Label(l) if l.on => l.name.clone(),
             Self::Label(l) => format!("no {}", l.name),
@@ -347,6 +349,7 @@ impl Write {
             Self::Status(_) => Self::Status(t.phase),
             Self::Priority(_) => Self::Priority(t.priority?),
             Self::Assignee(_) => Self::Assignee(t.assignee.clone()),
+            Self::Title(_) => Self::Title(t.title.clone()),
             Self::Description(_) => Self::Description(t.description.clone()),
             Self::Comment(_) | Self::Create(_) | Self::Label(_) => return None,
         })
@@ -373,6 +376,7 @@ impl Write {
             }
             Self::Priority(p) => t.priority = Some(*p),
             Self::Assignee(p) => t.assignee = p.clone(),
+            Self::Title(s) => t.title = s.clone(),
             Self::Description(d) => t.description = d.clone(),
             Self::Comment(_) | Self::Create(_) | Self::Label(_) => {}
         }
