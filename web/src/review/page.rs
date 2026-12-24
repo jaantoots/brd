@@ -832,6 +832,9 @@ fn clicked(app: App, e: &MouseEvent) {
     };
     let up = |s: &str| el.closest(s).ok().flatten();
     let number = |el: &Element, name: &str| el.get_attribute(name)?.parse::<usize>().ok();
+    // The keys act on the thread clicked, or on none.
+    let thread = up(".thread").and_then(|t| Some(t.id().strip_prefix("t-")?.to_string()));
+    app.review.thread.set(thread);
     let Some(file) = up("[data-file]").and_then(|f| number(&f, "data-file")) else {
         return;
     };
@@ -840,9 +843,6 @@ fn clicked(app: App, e: &MouseEvent) {
     let Some(f) = s.opened.files.get(file) else {
         return;
     };
-    // The keys act on the thread clicked, or on none.
-    let thread = up(".thread").and_then(|t| Some(t.id().strip_prefix("t-")?.to_string()));
-    app.review.thread.set(thread);
     if let Some(h) = hunk {
         app.review.at.set(At {
             file,

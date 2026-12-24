@@ -36,7 +36,11 @@ fn untagged(src: &str) -> String {
             // Fewer of these strike text out.
             let code = mark == '`' || ticks.len() > 2;
             let end = rest[ticks.len()..].find(ticks).filter(|_| code);
-            let end = end.map_or(ticks.len(), |e| e + 2 * ticks.len());
+            let end = end.map_or(ticks.len(), |e| {
+                // A fence can end with more of them.
+                let after = &rest[e + 2 * ticks.len()..];
+                rest.len() - after.trim_start_matches(mark).len()
+            });
             out.push_str(&rest[..end]);
             rest = &rest[end..];
             continue;
@@ -119,6 +123,8 @@ mod tests {
             "{h}"
         );
         assert!(h.contains("a@example.com"), "{h}");
+        let h = github("~~~\na\n~~~~~~\n<p>b</p>\n\n~~~\nc\n~~~");
+        assert!(!h.contains("&lt;p"), "{h}");
     }
 
     #[test]

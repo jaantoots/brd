@@ -176,7 +176,13 @@ impl App {
         Effect::new(move |before: Option<String>| {
             let filter = rv.filter.get();
             let other = before.is_some_and(|b| b != filter);
-            if other {
+            if other
+                && let Some(id) = rv.thread.get_untracked()
+                && let Some(s) = self.sheet_now()
+                && !(s.shown().iter())
+                    .flat_map(|i| s.threads_of(&s.opened.files[*i]))
+                    .any(|t| t.id == id)
+            {
                 rv.thread.set(None);
             }
             if other
@@ -717,6 +723,9 @@ impl App {
         }
         let f = s.opened.files.get(at.file)?;
         let h = f.hunks.get(at.hunk?)?;
+        if !s.shown().contains(&at.file) {
+            return None;
+        }
         let mut open = s.open_on(f, h);
         open.next().filter(|_| open.next().is_none()).cloned()
     }
