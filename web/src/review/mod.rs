@@ -467,7 +467,7 @@ impl App {
             Do::Answer | Do::Resolve => match self.thread_here(&s, at) {
                 Some(t) if act == Do::Answer => self.ask_there(To::Thread(t.id.clone(), gist(&t))),
                 Some(t) => self.ask_there(To::Resolve(t.id.clone(), !t.resolved, gist(&t))),
-                None => self.say("no thread here"),
+                None => self.say("choose a thread first: t goes to the next"),
             },
             Do::Comment => match self.lines_to_say(&s) {
                 Ok(lines) => {
@@ -705,7 +705,7 @@ impl App {
         }
     }
 
-    /// The thread under the cursor, else the first open one of the hunk.
+    /// The thread under the cursor, else the only open one of the hunk.
     fn thread_here(self, s: &Sheet, at: At) -> Option<Thread> {
         let threads = &s.talk.as_ref()?.threads;
         if let Some(id) = self.review.thread.get_untracked() {
@@ -713,7 +713,8 @@ impl App {
         }
         let f = s.opened.files.get(at.file)?;
         let h = f.hunks.get(at.hunk?)?;
-        s.open_on(f, h).next().cloned()
+        let mut open = s.open_on(f, h);
+        open.next().filter(|_| open.next().is_none()).cloned()
     }
 
     fn next_thread(self, s: &Sheet, down: bool) {
