@@ -1147,3 +1147,33 @@ fn closing_a_local_item_ends_its_hiding_and_undoing_that_brings_it_back() {
     s.patch_item(id, back).unwrap();
     assert_eq!(s.row(id).unwrap().status, Status::Hidden);
 }
+
+#[test]
+fn a_confirmed_close_ends_hiding_before_the_next_sync() {
+    let mut s = store();
+    sync(&mut s, vec![], vec![ticket("PA-1", Phase::Todo)], vec![]);
+    let id = s.rows(&s.board("synced").unwrap()).unwrap()[0].id;
+    hide(&mut s, id, true).unwrap();
+    s.enqueue(id, Write::Status(Phase::Done)).unwrap();
+    assert!(s.item(id).unwrap().hidden, "only asked for");
+    let op = s.next_op().unwrap().unwrap();
+    s.finish_op(&op, Ok(OpDone::Wrote(ticket("PA-1", Phase::Done))))
+        .unwrap();
+    assert!(!s.item(id).unwrap().hidden);
+}
+
+#[test]
+fn a_hidden_doc_stays_hidden_when_it_names_its_ticket() {
+    let mut s = store();
+    let t = || vec![ticket("PA-1", Phase::Todo)];
+    sync(&mut s, vec![doc("a", None)], t(), vec![]);
+    let rows = s.rows(&s.board("synced").unwrap()).unwrap();
+    let idea = rows.iter().find(|r| r.key.is_none()).unwrap().id;
+    hide(&mut s, idea, true).unwrap();
+    sync(&mut s, vec![doc("a", Some("PA-1"))], t(), vec![]);
+    let rows = s.rows(&s.board("synced").unwrap()).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.status).collect::<Vec<_>>(),
+        [Status::Hidden]
+    );
+}

@@ -117,8 +117,10 @@ fn rule(out: &mut Vec<Line>) {
 
 /// Epics in the order their first item comes, each with its items, then what has none.
 fn by_epic(shown: &[&Arc<Row>], all: &[&Arc<Row>], out: &mut Vec<Line>) {
+    // One that is hidden only heads its items, as one that isn't here does.
+    let away = |r: &Row| r.status == Status::Hidden && !shown.iter().any(|s| s.id == r.id);
     let epics: HashMap<&str, &Arc<Row>> = (all.iter())
-        .filter(|r| r.kind == "epic")
+        .filter(|r| r.kind == "epic" && !away(r))
         .filter_map(|r| Some((r.key.as_deref()?, *r)))
         .collect();
     let mut order: Vec<&str> = vec![];
@@ -355,6 +357,23 @@ mod tests {
                 Line::item(1),
             ]
         );
+    }
+
+    #[test]
+    fn a_hidden_epic_is_a_plain_heading_until_unfolded() {
+        let mut rows = vec![at(1, Status::Hidden), at(2, Status::Todo)];
+        Arc::make_mut(&mut rows[0]).kind = "epic".into();
+        Arc::make_mut(&mut rows[1]).parent = Some(Parent {
+            key: "PA-1".into(),
+            title: "t".into(),
+        });
+        let mut l = Layout {
+            by_epic: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&lines(&rows, &l, "")), [2]);
+        l.open.insert(Status::Hidden);
+        assert_eq!(ids(&lines(&rows, &l, "")), [1, 2]);
     }
 
     #[test]

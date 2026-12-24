@@ -354,18 +354,12 @@ impl Store {
 
     pub fn patch_item(&mut self, id: i64, patch: ItemPatch) -> Result<Item> {
         let id = canonical(&self.conn, id)?;
-        // Opening it again may put it back out of sight.
-        if patch.hidden == Some(true)
-            && patch.closed.is_none()
-            && self.row(id)?.status == Status::Closed
-        {
-            return Err(Error::BadRequest("it is closed already".into()));
-        }
         self.write(|tx| {
             let cur = item_by_id(&tx.tx, id)?;
             check_rev("item", &called(&cur), cur.rev, patch.base_rev)?;
             let mut next = ItemState::of(&cur);
-            let sourced = board_by_id(&tx.tx, cur.board_id)?.sources.synced();
+            let board = board_by_id(&tx.tx, cur.board_id)?;
+            let sourced = board.sources.synced();
             if sourced && matches!(patch.closed, Some(Some(_))) {
                 return Err(Error::BadRequest(format!(
                     "{} closes with its ticket, doc or PR",
@@ -388,6 +382,11 @@ impl Store {
                 next.waiting = w.map(check_waiting).transpose()?;
             }
             if let Some(h) = patch.hidden {
+                // Opening it again may put it back out of sight.
+                if h && patch.closed.is_none() && with_world(&tx.tx, &board, |w| Ok(w.ended(&cur)))?
+                {
+                    return Err(Error::BadRequest(format!("{} is closed", called(&cur))));
+                }
                 next.hidden = h;
             }
             if let Some(c) = patch.closed {
@@ -855,7 +854,9 @@ impl Store {
                     save_ticket(&tx.tx, &t, news)?;
                 }
             }
-            Ok(())
+            let item = item_by_id(&tx.tx, canonical(&tx.tx, op.item_id)?)?;
+            let board = board_by_id(&tx.tx, item.board_id)?;
+            unhide_ended(tx, &board)
         })
     }
 
@@ -1090,7 +1091,7 @@ impl Store {
             if board.sources.synced() {
                 join(tx, board, &f)?;
             }
-            Ok(())
+            unhide_ended(tx, board)
         })
     }
 
@@ -1165,49 +1166,31 @@ impl Store {
 
     fn derive(&self, board: &Board, only: Option<&Item>) -> Result<Vec<Row>> {
         let c = &self.conn;
-        let (me, now) = (self.me()?, now());
-        let remotes = remotes(c)?;
-        let synced = board.sources.synced();
-        let root = board.sources.docs.as_ref().map(|d| d.root.as_str());
-        let ours = remotes.values().filter(|r| match r {
-            Remote::Doc(d) => Some(d.root.as_str()) == root,
-            Remote::Signal(s) => {
-                (board.sources.exec.iter()).any(|e| s.source == signal_source(&board.slug, &e.name))
-            }
-            _ => true,
-        });
-        let mut world = World::new(&me, synced, ours, &now);
-        world.rules = rules(c, board)?;
-        world.news = news(c)?;
-        world.jira_read = c.query_row(
-            "SELECT EXISTS (SELECT 1 FROM source_state
-                            WHERE board_id = ?1 AND source = 'jira' AND at IS NOT NULL)",
-            [board.id],
-            |r| r.get(0),
-        )?;
-        let started: HashSet<&str> = (world.tickets.values())
-            .filter(|t| !matches!(t.phase, Phase::Todo | Phase::Wont))
-            .filter_map(|t| t.parent.as_ref().map(|p| p.key.as_str()))
-            .collect();
-        let mut locals = locals(c)?;
-        let items = match only {
-            Some(i) => vec![i.clone()],
-            None => board_items(c, board.id)?,
-        };
-        let mut rows: Vec<Row> = items
-            .iter()
-            .map(|i| {
-                let kids = i.ticket.as_deref().is_some_and(|k| started.contains(k));
-                world.row(i, locals.remove(&i.id).unwrap_or_default(), kids)
-            })
-            .collect();
-        rows.sort_by(|a, b| {
-            let priority = |r: &Row| r.priority.unwrap_or(Priority::Medium);
-            (a.status.cmp(&b.status))
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-                .then_with(|| priority(a).cmp(&priority(b)))
-        });
-        Ok(rows)
+        with_world(c, board, |world| {
+            let started: HashSet<&str> = (world.tickets.values())
+                .filter(|t| !matches!(t.phase, Phase::Todo | Phase::Wont))
+                .filter_map(|t| t.parent.as_ref().map(|p| p.key.as_str()))
+                .collect();
+            let mut locals = locals(c)?;
+            let items = match only {
+                Some(i) => vec![i.clone()],
+                None => board_items(c, board.id)?,
+            };
+            let mut rows: Vec<Row> = items
+                .iter()
+                .map(|i| {
+                    let kids = i.ticket.as_deref().is_some_and(|k| started.contains(k));
+                    world.row(i, locals.remove(&i.id).unwrap_or_default(), kids)
+                })
+                .collect();
+            rows.sort_by(|a, b| {
+                let priority = |r: &Row| r.priority.unwrap_or(Priority::Medium);
+                (a.status.cmp(&b.status))
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| priority(a).cmp(&priority(b)))
+            });
+            Ok(rows)
+        })
     }
 
     pub fn detail(&self, id: i64) -> Result<Detail> {
@@ -1429,6 +1412,7 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
                 retire(tx, items[a].id, items[b].id)?;
                 items[b].doc = Some(d.name.clone());
                 items[b].waiting = items[b].waiting.take().or(items[a].waiting.take());
+                items[b].hidden |= items[a].hidden;
                 items.remove(a);
                 continue;
             }
@@ -1523,10 +1507,7 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
         }
     }
     for i in items {
-        let state = ItemState {
-            hidden: i.hidden && !world.ended(&i),
-            ..ItemState::of(&i)
-        };
+        let state = ItemState::of(&i);
         if i.id == 0 {
             insert_item(tx, board.id, &state)?;
         } else {
@@ -1541,6 +1522,52 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
                 )?;
             }
         }
+    }
+    Ok(())
+}
+
+/// The board's sources as last read, for deriving from.
+fn with_world<T>(c: &Connection, board: &Board, f: impl FnOnce(&World) -> Result<T>) -> Result<T> {
+    let (me, now) = (me(c)?, now());
+    let remotes = remotes(c)?;
+    let synced = board.sources.synced();
+    let root = board.sources.docs.as_ref().map(|d| d.root.as_str());
+    let ours = remotes.values().filter(|r| match r {
+        Remote::Doc(d) => Some(d.root.as_str()) == root,
+        Remote::Signal(s) => {
+            (board.sources.exec.iter()).any(|e| s.source == signal_source(&board.slug, &e.name))
+        }
+        _ => true,
+    });
+    let mut world = World::new(&me, synced, ours, &now);
+    world.rules = rules(c, board)?;
+    world.news = news(c)?;
+    world.jira_read = c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM source_state
+                            WHERE board_id = ?1 AND source = 'jira' AND at IS NOT NULL)",
+        [board.id],
+        |r| r.get(0),
+    )?;
+    f(&world)
+}
+
+/// Hiding lasts until the item has ended, so that opened again it is back in sight.
+fn unhide_ended(tx: &mut Tx, board: &Board) -> Result<()> {
+    let mut items = board_items(&tx.tx, board.id)?;
+    items.retain(|i| i.hidden);
+    if items.is_empty() {
+        return Ok(());
+    }
+    with_world(&tx.tx, board, |w| {
+        items.retain(|i| w.ended(i));
+        Ok(())
+    })?;
+    for i in items {
+        let next = ItemState {
+            hidden: false,
+            ..ItemState::of(&i)
+        };
+        revise_item(tx, &i, &next)?;
     }
     Ok(())
 }
