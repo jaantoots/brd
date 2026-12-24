@@ -333,6 +333,15 @@ svg {
 .change + .change {
   margin-left: 6px;
 }
+/* A title is too long for a line. */
+#side .change {
+  display: inline;
+  flex: 0 1 auto;
+  white-space: normal;
+}
+#side .change .to {
+  margin: 0 4px;
+}
 .claim,
 .threads {
   display: inline-flex;
