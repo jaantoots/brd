@@ -732,9 +732,13 @@ impl App {
 
     pub fn choose(self, pick: Pick) {
         // Enter starts it, with the text.
-        if let Pick::Agent(_) = pick {
+        if let Pick::Agent(_) | Pick::InReview(_) | Pick::Verdict(_) = pick {
             self.point(pick);
             return dom::focus_prompt(false);
+        }
+        // It stays open until GitHub has taken it.
+        if pick == Pick::Resolve {
+            return self.submit();
         }
         let Some(m) = self.mode.get_untracked() else {
             return;
@@ -797,8 +801,7 @@ impl App {
                     Ok(Back::ops(api::mark(id, &MarkRequest { prs, on }).await?))
                 });
             }
-            Pick::Agent(_) => {}
-            Pick::InReview(_) | Pick::Verdict(_) | Pick::Resolve => self.point(pick),
+            Pick::Agent(_) | Pick::InReview(_) | Pick::Verdict(_) | Pick::Resolve => {}
             Pick::Again => {
                 if let Some(r) = row {
                     self.retry(&r);

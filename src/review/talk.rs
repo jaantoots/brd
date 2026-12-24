@@ -11,16 +11,19 @@ type Result<T> = std::result::Result<T, String>;
 const TALK: &str = "id headRefOid body author{login} \
     comments(last:100){nodes{author{login} body createdAt url}} \
     reviews(last:100){nodes{id author{login} state body submittedAt url comments{totalCount}}} \
-    reviewThreads(first:100){nodes{id path line diffSide isResolved \
+    reviewThreads(first:100){...T}";
+const THREADS: &str = "fragment T on PullRequestReviewThreadConnection{pageInfo{hasNextPage endCursor} \
+    nodes{id path line diffSide isResolved \
     comments(first:100){nodes{author{login} body createdAt url state}}}}";
 
 /// The PR as GitHub has it, and your login.
 fn fetch(api: &Github, id: &PrId, what: &str) -> Result<(Value, String)> {
     let mut v = api.query(&format!(
-        "query{{viewer{{login}} repository(owner:{},name:{}){{pullRequest(number:{}){{{what}}}}}}}",
+        "query{{viewer{{login}} repository(owner:{},name:{}){{pullRequest(number:{}){{{what}}}}}}} {}",
         json!(id.owner),
         json!(id.repo),
-        id.number
+        id.number,
+        if what.contains("...T") { THREADS } else { "" }
     ))?;
     let me = text(&v["viewer"]["login"]);
     match v["repository"]["pullRequest"].take() {
@@ -100,19 +103,37 @@ fn talk(pr: &Value, me: &str) -> Talk {
 }
 
 pub fn read(id: &PrId) -> Result<Talk> {
-    let (pr, me) = fetch(&Github::new()?, id, TALK)?;
+    let api = Github::new()?;
+    let (mut pr, me) = fetch(&api, id, TALK)?;
+    let mut page = pr["reviewThreads"]["pageInfo"].take();
+    while page["hasNextPage"] == true {
+        let next = format!(
+            "reviewThreads(first:100,after:{}){{...T}}",
+            page["endCursor"]
+        );
+        let (mut more, _) = fetch(&api, id, &next)?;
+        let more = &mut more["reviewThreads"];
+        page = more["pageInfo"].take();
+        if let (Some(all), Some(new)) = (
+            pr["reviewThreads"]["nodes"].as_array_mut(),
+            more["nodes"].as_array_mut(),
+        ) {
+            all.append(new);
+        }
+    }
     Ok(talk(&pr, &me))
 }
 
 const DONE: &str = "{clientMutationId}";
 
-pub fn say(id: &PrId, what: &Say) -> Result<Talk> {
+/// An error means that nothing was said. What follows it may be missing.
+pub fn say(id: &PrId, what: &Say) -> Result<Option<Talk>> {
     let api = Github::new()?;
     let about = "id headRefOid reviews(last:100){nodes{id author{login} state}}";
     let (pr, me) = fetch(&api, id, about)?;
     let pending = pending(&pr, &me).map(|r| &r["id"]);
     api.mutate(&mutation(&pr, pending, what)?)?;
-    read(id)
+    Ok(read(id).ok())
 }
 
 fn mutation(pr: &Value, pending: Option<&Value>, what: &Say) -> Result<String> {

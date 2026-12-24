@@ -191,6 +191,8 @@ impl Github {
         let status = res.status().as_u16();
         let v: Value = res.body_mut().read_json().unwrap_or_default();
         match v["merge_base_commit"]["sha"].as_str() {
+            // Merged as it was: compared with itself it would look empty, and so reviewed.
+            Some(sha) if sha == pr.head_sha => Err(format!("{} is all in its base", id.short())),
             Some(sha) => Ok((pr, sha.into())),
             None => Err(format!(
                 "GitHub: {status} {}",

@@ -172,6 +172,18 @@ impl App {
             now
         });
         // Something was said, resolved or pushed: the sync tells when a PR last changed.
+        // The keys act on what is on screen.
+        Effect::new(move |before: Option<String>| {
+            let filter = rv.filter.get();
+            if before.is_some_and(|b| b != filter)
+                && let Some(s) = self.sheet_now()
+                && !s.shown().contains(&rv.at.get_untracked().file)
+                && let Some(to) = s.stops(false).first()
+            {
+                self.go_to(*to);
+            }
+            filter
+        });
         let changed = Memo::new(move |_| {
             let id = pr.get()?;
             let row = self.row()?;
@@ -409,6 +421,11 @@ impl App {
                 self.step_to(&heads, at, act == Do::NextFile);
             }
             Do::NextLeft | Do::PrevLeft => self.next_left(&s, at, act == Do::NextLeft),
+            Do::Toggle | Do::ToggleFile
+                if rv.chosen.get_untracked().is_none() && !s.shown().contains(&at.file) =>
+            {
+                self.say("no file here");
+            }
             Do::Toggle => self.toggle_here(&s, at),
             Do::ToggleFile => {
                 if let Some(f) = s.opened.files.get(at.file) {
@@ -491,6 +508,7 @@ impl App {
     }
 
     pub fn go_to(self, at: At) {
+        self.review.thread.set(None);
         self.review.at.set(at);
         page::scroll_to(Some(at));
     }
@@ -764,8 +782,10 @@ impl App {
             _ => return,
         };
         self.send(item, note, async move {
-            let t = api::say(&pr, &what).await?;
-            self.heard(&pr, t);
+            match api::say(&pr, &what).await? {
+                Some(t) => self.heard(&pr, t),
+                None => self.listen(pr, String::new()),
+            }
             if matches!(what, Say::Lines { .. }) {
                 self.review.chosen.set(None);
             }
@@ -832,7 +852,14 @@ impl App {
             (_, Some(sha), Some((a, b))) => {
                 let text = self.review.texts.with_untracked(|t| t.get(sha).cloned());
                 let Some(text) = text else {
-                    return self.say("the file isn't here yet");
+                    // The old side isn't read for a file that only gained lines.
+                    let on = |l: &&DiffLine| (a..=b).any(|n| code::is_at(l, side, n));
+                    let lines = f.hunks.iter().flat_map(|h| &h.lines).filter(on);
+                    let all: Vec<&str> = lines.map(|l| l.text.as_str()).collect();
+                    return match all.len() == (b + 1 - a) as usize {
+                        true => self.copy(all.join("\n")),
+                        false => self.say("the file isn't here yet"),
+                    };
                 };
                 let all: Vec<String> = (text.iter().skip(a as usize - 1))
                     .take((b + 1 - a) as usize)
@@ -845,8 +872,17 @@ impl App {
     }
 
     fn open_editor(self, s: &Sheet, at: At) {
-        let Some((f, _, lines)) = self.lines_at(s, at) else {
+        let Some((f, side, lines)) = self.lines_at(s, at) else {
             return;
+        };
+        // The checkout has the new side: from an old line on, the first that is there.
+        let there = |n: u32| {
+            let mut from = (f.hunks.iter().flat_map(|h| &h.lines)).skip_while(|l| l.old != Some(n));
+            from.find_map(|l| l.new)
+        };
+        let lines = match side {
+            Side::New => lines,
+            Side::Old => lines.and_then(|(n, _)| there(n)).map(|n| (n, n)),
         };
         let id = s.opened.pr.id();
         let place = EditAt {

@@ -38,6 +38,8 @@ pub struct AppState {
     /// Wakes the sender: something was queued.
     wake: Arc<Notify>,
     pages: Arc<AtomicUsize>,
+    /// Nothing is read from or sent to other hosts.
+    offline: bool,
 }
 
 impl AppState {
@@ -47,6 +49,7 @@ impl AppState {
             changes,
             wake: Arc::default(),
             pages: Arc::default(),
+            offline: false,
         }
     }
 }
@@ -165,7 +168,10 @@ fn foreign(path: &str, headers: &header::HeaderMap) -> Option<String> {
 pub async fn serve(store: Store, port: u16, open: bool, offline: bool) -> anyhow::Result<()> {
     let store = Arc::new(Mutex::new(store));
     let (tx, rx) = watch::channel(store.lock().expect("store lock").pulse()?);
-    let state = AppState::new(store.clone(), rx);
+    let state = AppState {
+        offline,
+        ..AppState::new(store.clone(), rx)
+    };
     let polled = store.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -255,7 +261,7 @@ async fn reader(st: AppState) {
 /// Keeps count of what is left to review as PRs are pushed to. Apart from the reader, which
 /// a slow fetch would hold up.
 async fn follower(st: AppState) {
-    let mut failed = vec![];
+    let mut failed = HashMap::new();
     loop {
         let store = st.store.clone();
         let done = tokio::task::spawn_blocking(move || {
@@ -596,12 +602,20 @@ fn pr_at((owner, repo, number): (String, String, u64)) -> Result<PrId, ApiError>
     })
 }
 
+fn online(st: &AppState) -> Result<(), ApiError> {
+    match st.offline {
+        true => Err(ApiError(StatusCode::CONFLICT, "brd is offline".into())),
+        false => Ok(()),
+    }
+}
+
 async fn open_pr(
     State(st): State<AppState>,
     Path(at): PrPath,
     Query(q): Flags,
 ) -> ApiResult<Opened> {
     let id = pr_at(at)?;
+    online(&st)?;
     let looking = !flag(&q, "ahead");
     let store = st.store.clone();
     Ok(Json(
@@ -618,15 +632,21 @@ async fn mark_lines(
     run(&st, move |s| s.mark_lines(&id, &m)).await
 }
 
-async fn talk(Path(at): PrPath) -> ApiResult<Talk> {
+async fn talk(State(st): State<AppState>, Path(at): PrPath) -> ApiResult<Talk> {
     let id = pr_at(at)?;
+    online(&st)?;
     let read = blocking(move || review::talk::read(&id)).await?;
     Ok(Json(read.map_err(store::Error::BadRequest)?))
 }
 
-/// Say something on GitHub. Gives what is said there after it.
-async fn say(Path(at): PrPath, Body(what): Body<Say>) -> ApiResult<Talk> {
+/// Say something on GitHub. Gives what is said there after it, if that can be read.
+async fn say(
+    State(st): State<AppState>,
+    Path(at): PrPath,
+    Body(what): Body<Say>,
+) -> ApiResult<Option<Talk>> {
     let id = pr_at(at)?;
+    online(&st)?;
     let said = blocking(move || review::talk::say(&id, &what)).await?;
     Ok(Json(said.map_err(store::Error::BadRequest)?))
 }

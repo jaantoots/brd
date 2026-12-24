@@ -6,14 +6,18 @@ pub mod editor;
 pub mod repo;
 pub mod talk;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use brd_model::PrId;
 use brd_model::review::Opened;
 
 use crate::sources::github::Github;
 use crate::store::{self, Store};
+
+const AGAIN: Duration = Duration::from_secs(600);
 
 /// Read a PR as it is now. `looking`: you do, so what is pushed later is new to you.
 pub fn open(store: &Mutex<Store>, id: &PrId, looking: bool) -> store::Result<Opened> {
@@ -37,16 +41,17 @@ pub fn open(store: &Mutex<Store>, id: &PrId, looking: bool) -> store::Result<Ope
 }
 
 /// Count again what is left of the PRs you have begun and that were pushed to since. `failed`
-/// holds the heads that could not be read, so as not to ask for them each time.
-pub fn follow(store: &Mutex<Store>, failed: &mut Vec<String>) -> store::Result<()> {
+/// holds the heads that could not be read, and when; they are asked for again after a while.
+pub fn follow(store: &Mutex<Store>, failed: &mut HashMap<String, Instant>) -> store::Result<()> {
+    failed.retain(|_, at| at.elapsed() < AGAIN);
     let moved = store.lock().expect("store lock").moved()?;
     for (id, head) in moved {
-        if failed.contains(&head) {
+        if failed.contains_key(&head) {
             continue;
         }
         if let Err(e) = open(store, &id, false) {
             eprintln!("brd: {}: {e}", id.short());
-            failed.push(head);
+            failed.insert(head, Instant::now());
         }
     }
     Ok(())

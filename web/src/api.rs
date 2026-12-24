@@ -172,7 +172,8 @@ pub async fn talk(id: &PrId) -> Result<Talk> {
     get(format!("{}/talk", pr_path(id))).await
 }
 
-pub async fn say(id: &PrId, what: &Say) -> Result<Talk> {
+/// Gives the talk after it, unless only reading that failed.
+pub async fn say(id: &PrId, what: &Say) -> Result<Option<Talk>> {
     post(format!("{}/talk", pr_path(id)), what).await
 }
 

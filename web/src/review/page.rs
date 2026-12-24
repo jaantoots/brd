@@ -974,6 +974,17 @@ fn scrolled(app: App) {
         };
         let Ok(file) = file.parse() else { return };
         let at = At { file, hunk };
+        // A thread that is out of sight isn't what the keys mean.
+        if let Some(id) = app.review.thread.get_untracked() {
+            let view = code.get_bounding_client_rect();
+            let seen = by_id(&format!("t-{id}")).is_some_and(|t| {
+                let t = t.get_bounding_client_rect();
+                t.bottom() > view.top() && t.top() < view.bottom()
+            });
+            if !seen {
+                app.review.thread.set(None);
+            }
+        }
         if app.review.at.get_untracked() != at {
             app.review.at.set(at);
         }

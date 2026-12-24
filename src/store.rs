@@ -241,6 +241,13 @@ impl Store {
                     marks
                 ],
             )?;
+            // Newer than the last sync brought: else it would be counted again until the next.
+            if let Some(Remote::Pr(mut old)) = remote(&tx.tx, &key)?
+                && old.head_sha != pr.head_sha
+            {
+                old.head_sha.clone_from(&pr.head_sha);
+                save_remote(&tx.tx, &Remote::Pr(old), false)?;
+            }
             let ids = marks.split(' ').filter(|i| !i.is_empty()).map(String::from);
             let before = (!seen.is_empty() && seen != pr.head_sha).then_some(seen);
             Ok((ids.collect(), before))
