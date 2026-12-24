@@ -4,6 +4,7 @@ mod creds;
 mod herdr;
 mod links;
 mod ops;
+mod review;
 mod server;
 mod sources;
 mod store;

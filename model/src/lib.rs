@@ -4,6 +4,7 @@
 pub mod derive;
 mod link;
 mod remote;
+pub mod review;
 pub mod rules;
 pub mod words;
 
