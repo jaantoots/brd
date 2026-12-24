@@ -324,7 +324,9 @@ impl Store {
 
     /// Open PRs that you have begun, whose head isn't the one last counted, with that head.
     pub fn moved(&self) -> Result<Vec<(PrId, String)>> {
-        let mut stmt = self.conn.prepare("SELECT pr, head FROM reviews")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT pr, head FROM reviews WHERE seen <> '' OR marks <> ''")?;
         let counted = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<HashMap<_, _>>>()?;
@@ -2132,8 +2134,10 @@ fn save_remote(c: &Connection, r: &Remote, news: bool) -> Result<()> {
 
 /// How far you are with each PR you have begun, by its key.
 fn progress(c: &Connection) -> Result<HashMap<String, Progress>> {
-    let mut stmt =
-        c.prepare("SELECT pr, total, left_, seen NOT IN ('', head) FROM reviews WHERE head <> ''")?;
+    let mut stmt = c.prepare(
+        "SELECT pr, total, left_, seen NOT IN ('', head) FROM reviews
+         WHERE head <> '' AND (seen <> '' OR marks <> '')",
+    )?;
     let rows = stmt.query_map([], |r| {
         let p = Progress {
             total: r.get(1)?,

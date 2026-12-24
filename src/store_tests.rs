@@ -1265,3 +1265,17 @@ fn marks_from_elsewhere_are_added_once() {
     assert_eq!(s.add_reviews(&[marks(&["a", "z"])]).unwrap(), (0, 0));
     assert_eq!(s.opened(&p, &["a", "b"], true).unwrap().0, ["a", "z"]);
 }
+
+#[test]
+fn a_pr_read_ahead_isnt_begun() {
+    let mut s = store();
+    let mut p = pr(7, "x");
+    p.head_sha = "one".into();
+    s.opened(&p, &["a"], false).unwrap();
+    p.head_sha = "two".into();
+    s.write(|tx| save_remote(&tx.tx, &Remote::Pr(p.clone()), true))
+        .unwrap();
+    assert!(super::progress(&s.conn).unwrap().is_empty() && s.moved().unwrap().is_empty());
+    s.opened(&p, &["a"], true).unwrap();
+    assert_eq!(super::progress(&s.conn).unwrap().len(), 1);
+}

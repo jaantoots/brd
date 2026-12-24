@@ -19,20 +19,67 @@ pub fn html(src: &str, breaks: bool) -> String {
     )
 }
 
-/// Comments on GitHub: they have tags for layout, and notes to machines, which only go.
+/// Comments on GitHub, which may use tags for layout: those go, and what is in them stays.
 pub fn github(src: &str) -> String {
-    let mut o = Options::default();
-    o.extension.table = true;
-    o.extension.strikethrough = true;
-    o.extension.autolink = true;
-    o.extension.tasklist = true;
-    o.render.hardbreaks = true;
-    markdown_to_html(src, &o)
-        .replace("<!-- raw HTML omitted -->", "")
-        .replace(
-            "<a href=",
-            r#"<a tabindex="-1" target="_blank" rel="noopener noreferrer" href="#,
-        )
+    html(&untagged(src), true)
+}
+
+fn untagged(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(i) = rest.find(['<', '`']) {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        // Code is as it was written, up to as many backticks as it began with.
+        if rest.starts_with('`') {
+            let ticks = &rest[..rest.len() - rest.trim_start_matches('`').len()];
+            let end = rest[ticks.len()..].find(ticks);
+            let end = end.map_or(ticks.len(), |e| e + 2 * ticks.len());
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        if let Some(note) = rest.strip_prefix("<!--") {
+            rest = note.split_once("-->").map_or("", |(_, after)| after);
+            continue;
+        }
+        let tag = rest.find('>').map(|end| (&rest[1..end], &rest[end + 1..]));
+        let put = tag.and_then(|(tag, _)| instead(tag));
+        match (put, tag) {
+            (Some(put), Some((_, after))) => {
+                out.push_str(put);
+                rest = after;
+            }
+            // Not a tag, or not one we know: a type, say.
+            _ => {
+                out.push('<');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What stands for one of the tags that GitHub allows.
+fn instead(tag: &str) -> Option<&'static str> {
+    let name = tag.trim_start_matches('/');
+    let end = name.find(|c: char| !c.is_ascii_alphanumeric());
+    Some(
+        match name[..end.unwrap_or(name.len())].to_lowercase().as_str() {
+            "summary" if tag.starts_with('/') => "**\n\n",
+            "summary" => "\n\n**",
+            "details" | "p" | "div" | "table" | "thead" | "tbody" | "tr" | "ul" | "ol"
+            | "blockquote" | "h1" | "h2" | "h3" | "h4" | "hr" | "pre" | "picture" => "\n\n",
+            "li" if !tag.starts_with('/') => "\n- ",
+            "br" => "\n",
+            "td" | "th" => " ",
+            "img" => "(image)",
+            "li" | "a" | "sub" | "sup" | "b" | "i" | "em" | "strong" | "code" | "kbd" | "span"
+            | "source" | "ins" | "del" | "s" | "q" | "samp" | "var" => "",
+            _ => return None,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -41,12 +88,25 @@ mod tests {
 
     #[test]
     fn githubs_tags_go_and_their_text_stays() {
-        let h = github("<!-- bot -->\n\n<sub>small</sub> <script>x</script>\n\n[a](javascript:x)");
+        let h = github("<!-- bot -->\n<sub>small</sub> <script>x</script>\n\n[a](javascript:x)");
         assert!(
             h.contains("small") && !h.contains("<s") && !h.contains("bot"),
             "{h}"
         );
-        assert!(!h.contains("javascript"), "{h}");
+        assert!(!h.contains("javascript:"), "{h}");
+        let h = github("<div>Blocking</div>\n<details><summary>Why</summary>hidden</details>");
+        assert!(
+            h.contains("Blocking") && h.contains("<strong>Why</strong>"),
+            "{h}"
+        );
+        assert!(h.contains("hidden"), "{h}");
+        assert!(github("<p>one</p>\n\ntwo").contains("one"));
+        let h = github("a `<div>` and Vec<T>\n\n```\n<p>x</p>\n```\n<img src=x onerror=y>");
+        assert!(
+            h.contains("&lt;div&gt;") && h.contains("Vec&lt;T&gt;"),
+            "{h}"
+        );
+        assert!(h.contains("&lt;p&gt;x") && !h.contains("onerror"), "{h}");
     }
 
     #[test]

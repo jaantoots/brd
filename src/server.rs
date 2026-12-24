@@ -590,7 +590,7 @@ fn pr_at((owner, repo, number): (String, String, u64)) -> Result<PrId, ApiError>
     // They become part of a path on disk.
     let plain = |s: &str| {
         let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-        s.chars().all(ok) && !s.starts_with('.')
+        !s.is_empty() && s.chars().all(ok) && !matches!(s, "." | "..")
     };
     if !plain(&owner) || !plain(&repo) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "not a repo".into()));

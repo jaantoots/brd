@@ -82,10 +82,10 @@ pub enum To {
     Pr,
     /// On lines; with how many comments a review of yours is begun.
     Lines(Lines, Option<u32>),
-    /// To a thread.
-    Thread(String),
+    /// To a thread, with how it begins.
+    Thread(String, String),
     /// Resolve a thread, or open it again.
-    Resolve(String, bool),
+    Resolve(String, bool, String),
     /// A verdict at this head. Your own PR takes only a comment.
     Verdict {
         head: String,
@@ -192,7 +192,7 @@ impl Mode {
             Self::Prompt(id) => Some(format!("prompt {id}")),
             Self::Reply(_, ask) => Some(format!("reply {ask}")),
             Self::Say(_, pr, to) => Some(match to {
-                To::Thread(id) => format!("thread {id}"),
+                To::Thread(id, _) => format!("thread {id}"),
                 // The lines chosen can move; the words are for the same thing.
                 To::Lines(..) => format!("lines {}", pr.key()),
                 To::Verdict { .. } => format!("verdict {}", pr.key()),
@@ -294,8 +294,8 @@ impl Mode {
                 To::Pr => format!("comment on {}; shift ⏎ for a new line", pr.short()),
                 To::Lines(l, _) if l.from == l.to => format!("comment on line {}", l.to),
                 To::Lines(l, _) => format!("comment on lines {} to {}", l.from, l.to),
-                To::Thread(_) => "answer; shift ⏎ for a new line".into(),
-                To::Resolve(..) => String::new(),
+                To::Thread(_, gist) => format!("answer {gist}"),
+                To::Resolve(_, _, gist) => gist.clone(),
                 To::Verdict { pending, .. } => match pending {
                     Some(n) => format!("review of {}, with {n} comments; tab chooses", pr.short()),
                     None => format!("review of {}; tab chooses", pr.short()),
@@ -491,7 +491,7 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
             })
             .collect(),
         Mode::Say(_, _, to) => match to {
-            To::Pr | To::Thread(_) => vec![],
+            To::Pr | To::Thread(..) => vec![],
             // With a review begun, GitHub takes them only as part of it.
             To::Lines(_, Some(_)) => vec![Choice::new(
                 "",
@@ -508,7 +508,7 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
                     Pick::InReview(true),
                 ),
             ],
-            To::Resolve(_, on) => {
+            To::Resolve(_, on, _) => {
                 let (icon, says) = match on {
                     true => (icons::PASS, "Resolve"),
                     false => (icons::UNDO, "Open again"),

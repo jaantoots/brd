@@ -840,6 +840,9 @@ fn clicked(app: App, e: &MouseEvent) {
     let Some(f) = s.opened.files.get(file) else {
         return;
     };
+    if up(".thread").is_none() {
+        app.review.thread.set(None);
+    }
     if let Some(h) = hunk {
         app.review.at.set(At {
             file,

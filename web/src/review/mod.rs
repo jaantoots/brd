@@ -465,8 +465,8 @@ impl App {
             }
             Do::NextThread | Do::PrevThread => self.next_thread(&s, act == Do::NextThread),
             Do::Answer | Do::Resolve => match self.thread_here(&s, at) {
-                Some(t) if act == Do::Answer => self.ask_there(To::Thread(t.id)),
-                Some(t) => self.ask_there(To::Resolve(t.id, !t.resolved)),
+                Some(t) if act == Do::Answer => self.ask_there(To::Thread(t.id.clone(), gist(&t))),
+                Some(t) => self.ask_there(To::Resolve(t.id.clone(), !t.resolved, gist(&t))),
                 None => self.say("no thread here"),
             },
             Do::Comment => match self.lines_to_say(&s) {
@@ -592,9 +592,8 @@ impl App {
         Some(on)
     }
 
-    fn mark_lines(self, id: PrId, m: Marking) {
-        let rv = self.review;
-        rv.marks.update(|all| {
+    fn show_marks(self, id: &PrId, m: &Marking) {
+        self.review.marks.update(|all| {
             let marks = Arc::make_mut(all.entry(id.key()).or_default());
             for i in &m.ids {
                 if m.on {
@@ -604,6 +603,11 @@ impl App {
                 }
             }
         });
+    }
+
+    fn mark_lines(self, id: PrId, m: Marking) {
+        let rv = self.review;
+        self.show_marks(&id, &m);
         rv.made.update_value(|n| *n += 1);
         rv.unsaved.update_value(|u| u.push((id, m)));
         spawn_local(self.saved());
@@ -620,18 +624,40 @@ impl App {
         }
         rv.saving.set_value(true);
         while let Some((id, m)) = rv.unsaved.with_value(|u| u.first().cloned()) {
-            let got = api::mark_lines(&id, &m).await;
-            rv.unsaved.update_value(|u| _ = u.remove(0));
-            if let Err(e) = got {
-                // What the page shows is no longer what is kept: go by that.
-                rv.unsaved
-                    .update_value(|u| u.retain(|(other, _)| *other != id));
-                rv.undo.update_value(|u| _ = u.remove(&id.key()));
-                self.complain(format!("not marked: {e}"));
-                self.read(id, true);
+            match api::mark_lines(&id, &m).await {
+                Ok(()) => rv.unsaved.update_value(|u| _ = u.remove(0)),
+                // They wait for it: brd is being restarted, say.
+                Err(e) if e.unreachable() => {
+                    self.complain(format!("not saved yet: {e}"));
+                    gloo_timers::future::TimeoutFuture::new(2000).await;
+                }
+                Err(e) => {
+                    self.unmark(&id);
+                    self.complain(format!("not marked: {e}"));
+                }
             }
         }
         rv.saving.set_value(false);
+    }
+
+    /// Take back what wasn't saved of a PR, the last first.
+    fn unmark(self, id: &PrId) {
+        let rv = self.review;
+        let mut refused = vec![];
+        rv.unsaved.update_value(|u| {
+            let (theirs, rest) = u.drain(..).partition(|(of, _)| of == id);
+            (refused, *u) = (theirs, rest);
+        });
+        rv.undo.update_value(|u| _ = u.remove(&id.key()));
+        for (_, m) in refused.iter().rev() {
+            self.show_marks(
+                id,
+                &Marking {
+                    on: !m.on,
+                    ..m.clone()
+                },
+            );
+        }
     }
 
     pub fn fold_file(self, file: usize) {
@@ -738,7 +764,7 @@ impl App {
     pub fn say_there(self, item: i64, pr: PrId, to: To, pick: Option<Pick>, body: String) {
         let bare = |v| v == Verdict::Approve;
         let (what, note) = match (to, pick) {
-            (To::Resolve(thread, on), _) => {
+            (To::Resolve(thread, on, _), _) => {
                 let (icon, says) = match on {
                     true => (icons::PASS, "resolved"),
                     false => (icons::UNDO, "opened again"),
@@ -775,7 +801,7 @@ impl App {
                 Say::Comment { body },
                 Note::new(icons::THREAD, "commented", ""),
             ),
-            (To::Thread(thread), _) => {
+            (To::Thread(thread, _), _) => {
                 let note = Note::new(icons::ANSWER, "answered", "");
                 (Say::Reply { thread, body }, note)
             }
@@ -896,6 +922,17 @@ impl App {
             }
         });
     }
+}
+
+/// Whose thread it is and how it begins, to tell it from others.
+fn gist(t: &Thread) -> String {
+    let Some(c) = t.comments.first() else {
+        return String::new();
+    };
+    let says: String = c.body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = says.chars().take(60).collect();
+    let more = if short.len() < says.len() { "…" } else { "" };
+    format!("{}: {short}{more}", c.by)
 }
 
 /// An open PR as it is shown.

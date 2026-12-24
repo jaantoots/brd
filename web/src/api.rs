@@ -14,6 +14,15 @@ use web_sys::{EventSource, MessageEvent};
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApiError(pub String);
 
+const SILENT: &str = "brd isn't answering";
+
+impl ApiError {
+    /// Nothing answered, so it may be tried again.
+    pub fn unreachable(&self) -> bool {
+        self.0 == SILENT
+    }
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -33,7 +42,7 @@ async fn send<T: DeserializeOwned>(
         None => req.build(),
     }
     .map_err(|e| ApiError(e.to_string()))?;
-    let unreachable = |_| ApiError("brd isn't answering".into());
+    let unreachable = |_| ApiError(SILENT.into());
     let res = req.send().await.map_err(unreachable)?;
     let text = res.text().await.map_err(unreachable)?;
     if !res.ok() {
