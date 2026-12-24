@@ -66,6 +66,14 @@ enum Cmd {
     },
     /// Open an item's ticket, doc or PR in the browser
     Open { reference: String },
+    /// Review a PR's code in the browser; `brd serve` has to be running
+    Review {
+        /// Its address, repo#n, an item, or `.` for the current branch's
+        #[arg(default_value = ".")]
+        reference: String,
+        #[arg(long, default_value_t = 7777)]
+        port: u16,
+    },
     /// Add a local item: work with no ticket or doc
     Add {
         /// The problem or the ask, in a few words
@@ -304,6 +312,16 @@ struct App {
     session: String,
 }
 
+fn browse(url: &str) -> Result<()> {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    Command::new(opener).arg(url).status()?;
+    Ok(())
+}
+
 pub fn run(cli: Cli) -> Result<()> {
     let db = db_path(cli.db)?;
     if let Some(Cmd::Serve {
@@ -337,6 +355,31 @@ pub fn run(cli: Cli) -> Result<()> {
 impl App {
     fn s(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().expect("store lock")
+    }
+
+    /// The PR someone means: any by its name, else that of a branch or an item.
+    fn pr(&self, reference: &str) -> Result<PrId> {
+        if reference == "." {
+            let out = Command::new("gh")
+                .args(["pr", "view", "--json", "url", "--jq", ".url"])
+                .output()
+                .context("cannot run gh")?;
+            let url = String::from_utf8_lossy(&out.stdout);
+            return PrId::parse(&url, None).context("this branch has no PR");
+        }
+        // Of the board chosen, else of any.
+        let here = self.slug().ok();
+        let mut boards = self.s().list_boards(false)?;
+        boards.sort_by_key(|b| here.as_ref() != Some(&b.slug));
+        let org = boards.into_iter().find_map(|b| Some(b.sources.github?.org));
+        if let Some(pr) = PrId::parse(reference, org.as_deref()) {
+            return Ok(pr);
+        }
+        let id = self.item(reference)?;
+        let row = self.s().row(id)?;
+        let live = row.prs.iter().find(|p| p.pr.state.live());
+        (live.or(row.prs.first()).map(|p| p.pr.id()))
+            .with_context(|| format!("{} has no PR", row.name()))
     }
 
     fn slug(&self) -> Result<String> {
@@ -496,12 +539,15 @@ impl App {
                 let url = (row.url.clone())
                     .or_else(|| row.links.first().map(|l| l.url.clone()))
                     .with_context(|| format!("{} has nothing to open", row.name()))?;
-                let opener = if cfg!(target_os = "macos") {
-                    "open"
-                } else {
-                    "xdg-open"
-                };
-                Command::new(opener).arg(url).status()?;
+                browse(&url)?;
+            }
+            Cmd::Review { reference, port } => {
+                let pr = self.pr(&reference)?;
+                let at = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                std::net::TcpStream::connect_timeout(&at, Duration::from_secs(1))
+                    .with_context(|| format!("`brd serve` isn't running on port {port}"))?;
+                let (owner, repo) = (pr.owner, pr.repo);
+                browse(&format!("http://{at}/pr/{owner}/{repo}/{}", pr.number))?;
             }
             Cmd::Add {
                 title,

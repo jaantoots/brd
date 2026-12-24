@@ -75,6 +75,7 @@ impl App {
             Act::New => self.ask(Mode::New(self.unfinished.get_value())),
             Act::Undo => self.undo(),
             Act::Sync => self.sync(),
+            Act::AnyPr => self.ask(Mode::AnyPr),
             _ => {
                 if let Some(r) = self.row_now() {
                     self.run_on(act, key, &r);
@@ -682,7 +683,7 @@ impl App {
     }
 
     /// Close the prompt with its text used.
-    fn finish(self) {
+    pub fn finish(self) {
         self.text.set(String::new());
         self.leave();
     }
@@ -911,6 +912,7 @@ impl App {
                 self.mode.set(None);
                 self.focus_back();
             }
+            Mode::AnyPr => self.review_any(&typed),
             Mode::Comment(_) | Mode::Prompt(_) | Mode::Reply(..) | Mode::Link(_)
                 if typed.is_empty() => {}
             Mode::Prompt(id) => {

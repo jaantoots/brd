@@ -122,6 +122,7 @@ pub fn app(state: AppState) -> Router {
         .route("/prs/{owner}/{repo}/{number}/marks", post(mark_lines))
         .route("/prs/{owner}/{repo}/{number}/edit", post(edit))
         .route("/prs/{owner}/{repo}/{number}/talk", get(talk).post(say))
+        .route("/prs/{owner}/{repo}/{number}/item", get(item_of))
         .route("/blobs/{owner}/{repo}/{sha}", get(blob))
         .route("/links/{id}", axum::routing::delete(remove_link))
         .route("/asks/{id}/answer", post(answer))
@@ -621,6 +622,11 @@ async fn open_pr(
     Ok(Json(
         blocking(move || review::open(&store, &id, looking)).await??,
     ))
+}
+
+async fn item_of(State(st): State<AppState>, Path(at): PrPath) -> ApiResult<Option<(String, i64)>> {
+    let id = pr_at(at)?;
+    run(&st, move |s| s.item_of(&id)).await
 }
 
 async fn mark_lines(

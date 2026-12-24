@@ -11,6 +11,10 @@ type Result<T> = std::result::Result<T, String>;
 const TALK: &str = "id headRefOid body author{login} \
     comments(last:100){nodes{author{login} body createdAt url}} \
     reviews(last:100){nodes{id author{login} state body submittedAt url comments{totalCount}}} \
+    commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename \
+    ...on CheckRun{name status conclusion detailsUrl isRequired(pullRequestNumber:$n) \
+    checkSuite{workflowRun{workflow{name}}}} \
+    ...on StatusContext{context state targetUrl isRequired(pullRequestNumber:$n)}}}}}}} \
     reviewThreads(first:100){...T}";
 const THREADS: &str = "fragment T on PullRequestReviewThreadConnection{pageInfo{hasNextPage endCursor} \
     nodes{id path line diffSide isResolved \
@@ -19,11 +23,12 @@ const THREADS: &str = "fragment T on PullRequestReviewThreadConnection{pageInfo{
 /// The PR as GitHub has it, and your login.
 fn fetch(api: &Github, id: &PrId, what: &str) -> Result<(Value, String)> {
     let mut v = api.query(&format!(
-        "query{{viewer{{login}} repository(owner:{},name:{}){{pullRequest(number:{}){{{what}}}}}}} {}",
+        "query{{viewer{{login}} repository(owner:{},name:{}){{pullRequest(number:{}){{{what}}}}}}} {fragment}",
         json!(id.owner),
         json!(id.repo),
         id.number,
-        if what.contains("...T") { THREADS } else { "" }
+        what = what.replace("$n", &id.number.to_string()),
+        fragment = if what.contains("...T") { THREADS } else { "" }
     ))?;
     let me = text(&v["viewer"]["login"]);
     match v["repository"]["pullRequest"].take() {
@@ -97,9 +102,38 @@ fn talk(pr: &Value, me: &str) -> Talk {
         body: text(&pr["body"]),
         said,
         threads: threads.collect(),
+        checks: checks(&pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]),
         pending: pending(pr, me)
             .map(|r| r["comments"]["totalCount"].as_u64().unwrap_or_default() as u32),
     }
+}
+
+fn checks(all: &Value) -> Vec<Check> {
+    let mut out: Vec<Check> = nodes(all)
+        .map(|c| {
+            let s = |k: &str| c[k].as_str().unwrap_or_default();
+            let run = c["__typename"] == "CheckRun";
+            let state = match (s("status"), s("conclusion"), s("state")) {
+                ("COMPLETED", "SUCCESS", _) | (_, _, "SUCCESS") => CheckState::Passed,
+                ("COMPLETED", "SKIPPED" | "NEUTRAL" | "STALE", _) => CheckState::Skipped,
+                ("COMPLETED", "CANCELLED", _) => CheckState::Cancelled,
+                ("COMPLETED", ..) | (_, _, "FAILURE" | "ERROR") => CheckState::Failed,
+                _ => CheckState::Running,
+            };
+            let workflow = c["checkSuite"]["workflowRun"]["workflow"]["name"].as_str();
+            Check {
+                name: match workflow {
+                    Some(w) => format!("{w} / {}", s("name")),
+                    None => s(if run { "name" } else { "context" }).into(),
+                },
+                state,
+                url: s(if run { "detailsUrl" } else { "targetUrl" }).into(),
+                required: c["isRequired"] == true,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| (a.state, !a.required, &a.name).cmp(&(b.state, !b.required, &b.name)));
+    out
 }
 
 pub fn read(id: &PrId) -> Result<Talk> {
@@ -259,6 +293,26 @@ mod tests {
         assert_eq!(said, [("ana", Some(Verdict::Approve)), ("ghost", None)]);
         assert!(t.mine && t.pending == Some(2) && t.threads[0].comments[0].pending);
         assert_eq!((t.threads[0].side, t.threads[0].line), (Side::Old, Some(4)));
+    }
+
+    #[test]
+    fn what_failed_comes_first() {
+        let all = json!({"nodes": [
+            {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS", "isRequired": true},
+            {"__typename": "CheckRun", "name": "e2e", "status": "IN_PROGRESS", "conclusion": null},
+            {"__typename": "StatusContext", "context": "deploy", "state": "ERROR", "targetUrl": "u"},
+            {"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "TIMED_OUT", "isRequired": true,
+                "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}}]});
+        let got: Vec<_> = (checks(&all).into_iter())
+            .map(|c| (c.name, c.state))
+            .collect();
+        let want = [
+            ("CI / unit", CheckState::Failed),
+            ("deploy", CheckState::Failed),
+            ("e2e", CheckState::Running),
+            ("lint", CheckState::Passed),
+        ];
+        assert_eq!(got, want.map(|(n, s)| (n.to_string(), s)));
     }
 
     #[test]

@@ -92,7 +92,8 @@ pub enum End {
     Ticket,
 }
 
-/// `/b/:slug`, `/b/:slug/i/:id` and, for the code of one of its PRs, `…/pr/:owner/:repo/:n`.
+/// `/b/:slug`, `/b/:slug/i/:id` and, for the code of a PR, either with `…/pr/:owner/:repo/:n`. `/pr/…`
+/// alone is on the board used last.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Place {
     pub slug: String,
@@ -103,6 +104,18 @@ pub struct Place {
 impl Place {
     pub fn parse(path: &str) -> Self {
         let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        if let [before @ .., "pr", owner, repo, n] = &parts[..]
+            && let Ok(number) = n.parse()
+        {
+            return Self {
+                pr: Some(PrId {
+                    owner: (*owner).into(),
+                    repo: (*repo).into(),
+                    number,
+                }),
+                ..Self::parse(&before.join("/"))
+            };
+        }
         match parts[..] {
             ["b", slug] => Self {
                 slug: slug.into(),
@@ -112,15 +125,6 @@ impl Place {
                 slug: slug.into(),
                 item: id.parse().ok(),
                 pr: None,
-            },
-            ["b", slug, "i", id, "pr", owner, repo, n] => Self {
-                slug: slug.into(),
-                item: id.parse().ok(),
-                pr: n.parse().ok().map(|number| PrId {
-                    owner: owner.into(),
-                    repo: repo.into(),
-                    number,
-                }),
             },
             _ => Self::default(),
         }
@@ -332,13 +336,7 @@ impl App {
                         .with(|b| b.first().map(|b| b.board.slug.clone()))
                 };
                 if let Some(slug) = last.filter(known).or_else(first) {
-                    self.navigate(
-                        &Place {
-                            slug,
-                            ..Place::default()
-                        },
-                        true,
-                    );
+                    self.navigate(&Place { slug, ..at.clone() }, true);
                 }
                 return at;
             }
@@ -873,10 +871,16 @@ mod tests {
 
     #[test]
     fn places_round_trip() {
-        for path in ["/b/on-call", "/b/on-call/i/86", "/b/on-call/i/86/pr/o/r/7"] {
+        for path in [
+            "/b/on-call",
+            "/b/on-call/i/86",
+            "/b/on-call/i/86/pr/o/r/7",
+            "/b/on-call/pr/o/r/7",
+        ] {
             assert_eq!(Place::parse(path).path(), path);
         }
         assert_eq!(Place::parse("/"), Place::default());
+        assert!(Place::parse("/pr/o/r/7").pr.is_some_and(|p| p.number == 7));
         assert_eq!(Place::parse("/b/x/i/what").item, None);
     }
 }

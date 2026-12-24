@@ -113,6 +113,31 @@ pub struct PrId {
 }
 
 impl PrId {
+    /// Its address, `owner/repo#n`, or `repo#n` in `org`.
+    pub fn parse(text: &str, org: Option<&str>) -> Option<Self> {
+        let text = text.trim();
+        let (repo, number) = match text.strip_prefix("https://github.com/") {
+            Some(path) => {
+                let (repo, rest) = path.split_once("/pull/")?;
+                (repo, rest.split(['/', '?', '#']).next()?)
+            }
+            None => text.split_once('#')?,
+        };
+        let (owner, repo) = match repo.split_once('/') {
+            Some(at) => at,
+            None => (org?, repo),
+        };
+        let plain = |s: &str| {
+            let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+            !s.is_empty() && s.chars().all(ok)
+        };
+        (plain(owner) && plain(repo)).then_some(())?;
+        Some(Self {
+            owner: owner.into(),
+            repo: repo.into(),
+            number: number.parse().ok()?,
+        })
+    }
     pub fn key(&self) -> String {
         format!("pr:{}/{}#{}", self.owner, self.repo, self.number).to_lowercase()
     }
@@ -404,6 +429,26 @@ pub struct Signal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pr_goes_by_its_address_or_name() {
+        let is = |t: &str, org: Option<&str>| PrId::parse(t, org).map(|p| p.key());
+        let it = Some("pr:acme/api#7".to_string());
+        let url = "https://github.com/acme/api/pull/7";
+        assert_eq!(is(url, None), it);
+        assert_eq!(is(&format!("{url}/files#diff-1"), None), it);
+        assert_eq!(is(" acme/api#7 ", None), it);
+        assert_eq!(is("api#7", Some("acme")), it);
+        for no in [
+            "api#7",
+            "https://github.com/acme/api",
+            "a b/api#7",
+            "#7",
+            "acme/api#x",
+        ] {
+            assert_eq!(is(no, None), None, "{no}");
+        }
+    }
 
     #[test]
     fn ticket_keys() {

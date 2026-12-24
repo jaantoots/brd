@@ -173,6 +173,11 @@ pub async fn open_pr(id: &PrId, looking: bool) -> Result<Opened> {
     get(format!("{}{ahead}", pr_path(id))).await
 }
 
+/// The board and item that show a PR.
+pub async fn item_of(id: &PrId) -> Result<Option<(String, i64)>> {
+    get(format!("{}/item", pr_path(id))).await
+}
+
 pub async fn mark_lines(id: &PrId, m: &Marking) -> Result<()> {
     post(format!("{}/marks", pr_path(id)), m).await
 }

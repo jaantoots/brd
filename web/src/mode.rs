@@ -1,6 +1,6 @@
 //! What the command line is asking, and the answers it offers.
 
-use brd_model::review::{Lines, Verdict};
+use brd_model::review::{Check, Lines, Verdict};
 use brd_model::*;
 
 use crate::icons::{self, Icon};
@@ -99,6 +99,10 @@ pub enum Mode {
     Filter,
     /// Of the PR under review.
     Files,
+    /// Any PR, to review it.
+    AnyPr,
+    /// Which failed check.
+    Checks(Vec<Check>),
     Command,
     Board,
     Status(i64),
@@ -143,6 +147,7 @@ impl Mode {
                 | Self::Retry(_)
                 | Self::Mark(_)
                 | Self::Prs(_)
+                | Self::Checks(_)
                 | Self::Say(_, _, To::Resolve(..))
         )
     }
@@ -179,9 +184,16 @@ impl Mode {
             | Self::Mark(id)
             | Self::Prs(id)
             | Self::Link(id)
-            | Self::Say(id, ..)
             | Self::Edit(id, ..) => Some(*id),
-            Self::Filter | Self::Files | Self::Command | Self::Board | Self::New(_) => None,
+            // A PR can be on no board.
+            Self::Say(id, ..) => Some(*id).filter(|id| *id > 0),
+            Self::Filter
+            | Self::Files
+            | Self::AnyPr
+            | Self::Checks(_)
+            | Self::Command
+            | Self::Board
+            | Self::New(_) => None,
         }
     }
 
@@ -244,6 +256,8 @@ impl Mode {
     pub fn icon(&self) -> Icon {
         match self {
             Self::Filter | Self::Files => icons::FIND,
+            Self::AnyPr => icons::CODE,
+            Self::Checks(_) => icons::FAIL,
             Self::Command => icons::WORKING,
             Self::Board => icons::BOARD,
             Self::Status(_) => icons::PROGRESS,
@@ -272,6 +286,8 @@ impl Mode {
         match self {
             Self::Filter => "words, status:review, is:ci-failing, who:name, repo:name".into(),
             Self::Files => "files: words, *.ts, is:todo, is:generated, !test".into(),
+            Self::AnyPr => "review a PR: its URL, owner/repo#n or repo#n".into(),
+            Self::Checks(_) => "open which".into(),
             Self::Command => "command".into(),
             Self::Board => "board".into(),
             Self::Status(_) => "status".into(),
@@ -326,7 +342,7 @@ pub enum Pick {
     Until(Option<String>),
     Resume,
     Board(String),
-    /// A PR, by its address.
+    /// A PR or a check, by its address.
     Pr(String),
     Again,
     Drop,
@@ -525,6 +541,12 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
             .map(|(i, says, v)| Choice::new("", Some(i), says, Pick::Verdict(v)))
             .collect(),
         },
+        Mode::Checks(all) => (all.iter().enumerate())
+            .map(|(i, c)| {
+                let pick = Pick::Pr(c.url.clone());
+                Choice::new(digit(i), Some(icons::FAIL), &c.name, pick)
+            })
+            .collect(),
         Mode::Retry(_) => vec![
             Choice::new("r", Some(icons::RETRY), "Try again", Pick::Again),
             Choice::new("d", Some(icons::FAIL), "Drop it", Pick::Drop),

@@ -168,10 +168,10 @@ impl App {
             rv.gaps.update(HashMap::clear);
             if let Some(id) = &now {
                 self.arrive(id.clone());
+                self.find_item(id.clone());
             }
             now
         });
-        // Something was said, resolved or pushed: the sync tells when a PR last changed.
         // The keys act on what is on screen.
         Effect::new(move |before: Option<String>| {
             let filter = rv.filter.get();
@@ -194,11 +194,24 @@ impl App {
             }
             filter
         });
+        // Something was said, resolved or pushed: the sync tells when a PR last changed. It doesn't
+        // read one that is on no board, nor tell of each check, so those are asked for by the minute.
+        let minute = Memo::new(move |_| (self.now.get() / 60_000.0).floor());
+        let running = Memo::new(move |_| {
+            let key = pr.get()?.key();
+            let on = |t: &Arc<Talk>| t.checks.iter().any(|c| c.state == CheckState::Running);
+            rv.talks.with(|all| all.get(&key).map(on))
+        });
         let changed = Memo::new(move |_| {
             let id = pr.get()?;
-            let row = self.row()?;
-            let p = row.prs.iter().find(|p| p.pr.id() == id)?;
-            Some((id, p.pr.updated_at.clone()))
+            let row = self.review_row();
+            let p = row
+                .as_ref()
+                .and_then(|r| r.prs.iter().find(|p| p.pr.id() == id));
+            let at = p.map(|p| format!("{} {:?}", p.pr.updated_at, p.pr.ci));
+            let by_minute = p.is_none() || running.get() == Some(true);
+            let minute = by_minute.then(|| minute.get());
+            Some((id, format!("{at:?} {minute:?}")))
         });
         Effect::new(move || {
             let Some((id, at)) = changed.get() else {
@@ -209,6 +222,45 @@ impl App {
                 self.listen(id, at);
             }
         });
+    }
+
+    /// With only a PR in the URL: the item it is part of, for the others beside it.
+    fn find_item(self, id: PrId) {
+        if self.opened().is_some() {
+            return;
+        }
+        spawn_local(async move {
+            let Ok(Some((slug, item))) = api::item_of(&id).await else {
+                return;
+            };
+            let at = self.place.get_untracked();
+            if at.pr.as_ref() == Some(&id) && at.item.is_none() {
+                let item = Some(item);
+                self.navigate(&Place { slug, item, ..at }, true);
+            }
+        });
+    }
+
+    pub fn review_any(self, text: &str) {
+        let org = self.view.with_untracked(|v| {
+            let sources = &v.as_ref()?.board.sources;
+            Some(sources.github.as_ref()?.org.clone())
+        });
+        let Some(pr) = PrId::parse(text, org.as_deref()) else {
+            return self.complain("a PR's URL, owner/repo#n or repo#n");
+        };
+        self.finish();
+        let to = Place {
+            slug: self.slug(),
+            item: None,
+            pr: Some(pr),
+        };
+        self.navigate(&to, false);
+    }
+
+    /// The item whose PRs are reviewed, if it is one's. The list's cursor can be on another. Tracks.
+    pub fn review_row(self) -> Option<Arc<Row>> {
+        self.row_of(self.place.with(|p| p.item)?)
     }
 
     fn listen(self, id: PrId, at: String) {
@@ -345,7 +397,7 @@ impl App {
     }
 
     fn beside_pr(self, id: &PrId, by: isize) -> Option<PrId> {
-        let row = self.row_now()?;
+        let row = untrack(|| self.review_row())?;
         let all = prs(&row);
         let at = all.iter().position(|p| p.pr.id() == *id)?;
         Some(all.get(at.checked_add_signed(by)?)?.pr.id())
@@ -399,6 +451,16 @@ impl App {
                 return page::scroll_to(None);
             }
             Do::CommentPr => return self.ask_there(To::Pr),
+            Do::AnyPr => return self.ask(Mode::AnyPr),
+            Do::Failed => {
+                let talk = rv.talks.with_untracked(|t| t.get(&id.key()).cloned());
+                let failed = talk.map_or(vec![], |t| failed(&t));
+                return match &failed[..] {
+                    [] => self.say("no check failed"),
+                    [one] => dom::open_url(&one.url),
+                    _ => self.ask(Mode::Checks(failed)),
+                };
+            }
             Do::Browse => {
                 return dom::open_url(&format!(
                     "https://github.com/{}/{}/pull/{}",
@@ -710,7 +772,8 @@ impl App {
     }
 
     fn ask_there(self, to: To) {
-        if let (Some(item), Some(pr)) = (self.opened(), untrack(|| self.pr())) {
+        if let Some(pr) = untrack(|| self.pr()) {
+            let item = self.opened().unwrap_or_default();
             self.ask(Mode::Say(item, pr, to));
         }
     }
@@ -821,6 +884,7 @@ impl App {
             }
             _ => return,
         };
+        let note = note.on(pr.short());
         self.send(item, note, async move {
             match api::say(&pr, &what).await? {
                 Some(t) => self.heard(&pr, t),
@@ -936,6 +1000,11 @@ impl App {
             }
         });
     }
+}
+
+pub fn failed(t: &Talk) -> Vec<Check> {
+    let bad = |c: &&Check| matches!(c.state, CheckState::Failed | CheckState::Cancelled);
+    t.checks.iter().filter(bad).cloned().collect()
 }
 
 /// Whose thread it is and how it begins, to tell it from others.

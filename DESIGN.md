@@ -119,7 +119,9 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
 - **Threads and comments go to GitHub at once**, not as ops: they can't be recognised after a lost answer, so nothing is sent
   again without you, and the text stays in the prompt until it is there. A comment on lines and a verdict carry the head
   you looked at, and are refused once the PR has moved on.
-- **Threads are read again when the sync sees the PR change**, so an open page asks GitHub nothing by itself.
+- **Threads and checks are read again when the sync sees the PR change.** Only while checks run, or for a PR on no
+  board, does an open page ask GitHub by itself, once a minute.
+- **Any PR can be opened**, by its address. One that an item has opens with the item's others.
 
 ## Local state
 
@@ -229,7 +231,8 @@ Sources are set only from the CLI, since an exec source is a command.
 | POST | `/api/ops/:id/{retry,drop,undo}` | |
 | GET | `/api/prs/:owner/:repo/:n` | a PR's diff and what you have reviewed of it; `?ahead=1` doesn't count as looking |
 | POST | `/api/prs/:owner/:repo/:n/marks` | `{ids, on}`: lines reviewed, or no longer |
-| GET, POST | `/api/prs/:owner/:repo/:n/talk` | description, conversation and threads; say something there |
+| GET, POST | `/api/prs/:owner/:repo/:n/talk` | description, conversation, threads and checks; say something there |
+| GET | `/api/prs/:owner/:repo/:n/item` | the board and item that show it |
 | POST | `/api/prs/:owner/:repo/:n/edit` | `{path, line}`: open it in your editor |
 | GET | `/api/blobs/:owner/:repo/:sha?path=` | a file's text in colour |
 | GET | `/api/events` | SSE `change` |
@@ -255,6 +258,7 @@ brd comment <ref> <text>                 brd ticket <ref>      create the ticket
 brd ready <ref|repo#n> [--off]          label its PRs ready for approval
 brd push [<ref>…] [--description] [--dry-run]
 brd drift                                exit 1 when docs, tickets and PRs disagree
+brd review [<ref>|<url>|.]                its PR's code, in the browser
 brd import-phunk [dir]                   take over what was reviewed in phunk
 brd sync                                 brd brief             context for an agent session
 brd board new|ls|show|sources|rename     brd serve

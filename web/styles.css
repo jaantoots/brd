@@ -1676,6 +1676,9 @@ details.thread {
 .does button:hover {
   color: var(--ink);
 }
+#code .facts .done {
+  color: var(--done);
+}
 #code .facts .warn {
   color: var(--warn);
 }

@@ -18,6 +18,8 @@ pub enum Do {
     Filter,
     Editor,
     Browse,
+    Failed,
+    AnyPr,
     CopyRef,
     CopyLink,
     CopyCode,
@@ -74,6 +76,8 @@ pub const KEYS: &[Key] = keys! {
     ["/"] Filter "files" "filter files: words, *.ts, is:todo, !test";
     ["o"] Editor "editor" "open the line in your editor";
     ["b"] Browse "browse" "open the PR on GitHub";
+    ["f"] Failed "failed" "open the check that failed, or choose which";
+    ["O"] AnyPr "any PR" "review any PR, by its URL or repo#n";
     ["y"] CopyRef "copy" "copy the path and lines";
     ["Y"] CopyLink "copy url" "copy a link to the lines";
     ["c"] CopyCode "code" "copy the lines";
@@ -116,7 +120,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("y", "Y"),
         ("u", ""),
         ("i", ""),
-        ("o", ""),
+        ("o", "O"),
         ("", ""),
         ("[", ""),
         ("]", ""),
@@ -126,7 +130,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("a", ""),
         ("", ""),
         ("", ""),
-        ("", ""),
+        ("f", ""),
         ("g", ""),
         ("h", ""),
         ("j", "J"),

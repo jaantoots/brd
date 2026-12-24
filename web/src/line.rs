@@ -397,7 +397,7 @@ fn Choices() -> impl IntoView {
     let command = move || app.mode.with(|m| *m == Some(Mode::Command));
     let by_line = move || {
         app.mode
-            .with(|m| matches!(m, Some(Mode::Prs(_) | Mode::Mark(_))))
+            .with(|m| matches!(m, Some(Mode::Prs(_) | Mode::Mark(_) | Mode::Checks(_))))
     };
     let list = move || {
         (all.get().into_iter().enumerate())

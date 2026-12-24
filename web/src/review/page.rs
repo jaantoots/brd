@@ -89,10 +89,20 @@ fn Waiting() -> impl IntoView {
 #[component]
 fn Items() -> impl IntoView {
     let app = use_app();
-    let row = Memo::new(move |_| app.row());
+    let row = Memo::new(move |_| app.review_row());
     let back = move |_| app.review_do(Do::Back);
     move || {
-        row.get().map(|r| {
+        let Some(r) = row.get() else {
+            // On no board, or not known yet.
+            return view! {
+                <button class="ln of" title=tip(Do::Back) on:click=back>
+                    <span class="gutter">{ic(icons::PR, "PR")}</span>
+                    <b>{app.pr().map(|p| p.short())}</b>
+                </button>
+            }
+            .into_any();
+        };
+        {
             let place = Place {
                 slug: app.slug(),
                 item: Some(r.id),
@@ -111,7 +121,8 @@ fn Items() -> impl IntoView {
                 </a>
                 {item::prs(app, &r)}
             }
-        })
+            .into_any()
+        }
     }
 }
 
@@ -208,8 +219,12 @@ fn Code(o: Arc<Opened>) -> impl IntoView {
     let (id, head) = (pr.id(), pr.head_sha.clone());
     // The list says when it is pushed to; the code changes only when you say so.
     let pushed = Memo::new(move |_| {
-        let row = app.row()?;
-        let now = row.prs.iter().find(|p| p.pr.id() == id)?;
+        let row = app.review_row();
+        let Some(now) = row.iter().flat_map(|r| &r.prs).find(|p| p.pr.id() == id) else {
+            // Nothing syncs it: what is said comes with its head.
+            let talk = app.review.talks.with(|t| t.get(&id.key()).cloned())?;
+            return (talk.head_sha != head).then_some(());
+        };
         let new = !now.pr.head_sha.is_empty() && now.pr.head_sha != head;
         (new && now.pr.state != PrState::Merged).then_some(())
     });
@@ -247,6 +262,39 @@ fn Code(o: Arc<Opened>) -> impl IntoView {
         let body = sheet.with(|s| Some(s.as_ref()?.talk.as_ref()?.body.clone()));
         body.filter(|_| shows.get())
             .map(|body| view! { <About body=body /> })
+    };
+    let checks = move || {
+        let talk = sheet.with(|s| s.as_ref()?.talk.clone())?;
+        let count = |s: CheckState| talk.checks.iter().filter(|c| c.state == s).count();
+        let (passed, running) = (count(CheckState::Passed), count(CheckState::Running));
+        let failed = super::failed(&talk);
+        let ok = failed.is_empty() && running == 0 && passed > 0;
+        Some(view! {
+            {ok.then(|| view! { <span class="done" title=format!("{passed} checks passed")>{ic(icons::PASS, "checks passed")}</span> })}
+            {(running > 0).then(|| view! { <span title="checks running">{ic(icons::RUNNING, "checks running")} {running}</span> })}
+        })
+    };
+    // By name, as that says what to do.
+    let failed = move || {
+        let talk = sheet.with(|s| s.as_ref()?.talk.clone())?;
+        let all = super::failed(&talk);
+        let list: Vec<_> = (all.iter())
+            .map(|c| {
+                let class = if c.required { "bad" } else { "" };
+                let title = match (c.state, c.required) {
+                    (CheckState::Cancelled, _) => "cancelled",
+                    (_, true) => "failed, and required",
+                    _ => "failed, not required",
+                };
+                view! {
+                    <a class=class href=c.url.clone() target="_blank" rel="noopener" tabindex="-1" title=title>
+                        {ic(icons::FAIL, title)} {c.name.clone()}
+                    </a>
+                }
+            })
+            .collect();
+        (!list.is_empty())
+            .then(|| view! { <div class="facts failed" title=tip(Do::Failed)>{list}</div> })
     };
     let open = move || {
         let n = sheet.with(|s| {
@@ -311,8 +359,9 @@ fn Code(o: Arc<Opened>) -> impl IntoView {
                     <button tabindex="-1" class:off=move || !hide() title=tip(Do::Hide) on:click=move |_| app.review_do(Do::Hide)>
                         {move || if hide() { "reviewed hidden" } else { "reviewed shown" }}
                     </button>
-                    {open} {since} {pushed} {reading}
+                    {checks} {open} {since} {pushed} {reading}
                 </div>
+                {failed}
             </div>
         </header>
         {about}

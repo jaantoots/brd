@@ -255,6 +255,22 @@ impl Store {
         })
     }
 
+    /// The item that shows a PR, and its board. One that is still going, if there is.
+    pub fn item_of(&self, id: &PrId) -> Result<Option<(String, i64)>> {
+        let mut found = None;
+        for b in self.list_boards(false)? {
+            for r in self.rows(&b)? {
+                if r.prs.iter().any(|p| p.pr.id().key() == id.key()) {
+                    if r.status != Status::Closed {
+                        return Ok(Some((b.slug, r.id)));
+                    }
+                    found = Some((b.slug.clone(), r.id));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// Mark lines of a PR as reviewed, or no longer.
     pub fn mark_lines(&mut self, id: &PrId, m: &Marking) -> Result<()> {
         if m.ids

@@ -229,9 +229,32 @@ pub struct Talk {
     pub body: String,
     pub said: Vec<Said>,
     pub threads: Vec<Thread>,
+    /// Of the head, those that failed first.
+    #[serde(default)]
+    pub checks: Vec<Check>,
     /// How many comments your review holds that you haven't submitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Check {
+    /// With its workflow: `CI / lint`.
+    pub name: String,
+    pub state: CheckState,
+    pub url: String,
+    /// The PR can't be merged without it.
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Failed,
+    Cancelled,
+    Running,
+    Passed,
+    Skipped,
 }
 
 /// A comment on the PR, or a review of it.
