@@ -92,6 +92,7 @@ fn pr(number: u64, title: &str) -> Pr {
         conflict: false,
         base: "main".into(),
         head: format!("b{number}"),
+        head_sha: String::new(),
         on_default: true,
         reviewers: vec![],
         requested: vec![],

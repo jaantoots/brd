@@ -100,6 +100,7 @@ fn pr(number: u64, title: &str) -> Pr {
         conflict: false,
         base: "main".into(),
         head: format!("b{number}"),
+        head_sha: String::new(),
         on_default: true,
         reviewers: vec![],
         requested: vec![],
@@ -1206,4 +1207,61 @@ fn a_description_is_pushed_from_a_doc_the_host_has_and_over_no_ones_words() {
     assert_eq!(written(&push(&mut s, false, false).unwrap()), ["title"]);
     let ops = push(&mut s, true, true).unwrap();
     assert!(written(&ops).contains(&"description"));
+}
+
+#[test]
+fn a_review_outlives_a_push() {
+    let mut s = store();
+    let mut p = pr(7, "PA-1: x");
+    p.head_sha = "one".into();
+    let id = p.id();
+    let mark = |ids: &[&str], on| Marking {
+        ids: ids.iter().map(|i| i.to_string()).collect(),
+        on,
+    };
+    let progress = |s: &Store| super::progress(&s.conn).unwrap().remove(&id.key()).unwrap();
+    assert!(s.mark_lines(&id, &mark(&["a"], true)).is_err());
+
+    assert_eq!(
+        s.opened(&p, &["a", "b", "c"], true).unwrap(),
+        (vec![], None)
+    );
+    s.mark_lines(&id, &mark(&["a", "b", "c"], true)).unwrap();
+    s.mark_lines(&id, &mark(&["c"], false)).unwrap();
+    let is = progress(&s);
+    assert_eq!((is.total, is.left, is.moved), (3, 1, false));
+
+    // Pushed to while you were away: only what is new is left.
+    p.head_sha = "two".into();
+    s.write(|tx| save_remote(&tx.tx, &Remote::Pr(p.clone()), true))
+        .unwrap();
+    assert_eq!(s.moved().unwrap(), [(id.clone(), "two".to_string())]);
+    s.opened(&p, &["a", "b", "d"], false).unwrap();
+    assert_eq!(s.moved().unwrap(), []);
+    let is = progress(&s);
+    assert_eq!((is.total, is.left, is.moved), (3, 1, true));
+
+    let (marks, before) = s.opened(&p, &["a", "b", "d"], true).unwrap();
+    assert_eq!((marks.len(), before.as_deref()), (2, Some("one")));
+    assert!(!progress(&s).moved);
+    // Opening it again changes nothing, so no page reads anything again.
+    let pulse = s.pulse().unwrap();
+    s.opened(&p, &["a", "b", "d"], true).unwrap();
+    assert_eq!(s.pulse().unwrap(), pulse);
+}
+
+#[test]
+fn marks_from_elsewhere_are_added_once() {
+    let mut s = store();
+    let p = pr(7, "x");
+    s.opened(&p, &["a", "b"], true).unwrap();
+    let marks = |ids: &[&str]| Begun {
+        id: p.id(),
+        seen: "one".into(),
+        marks: ids.iter().map(|i| i.to_string()).collect(),
+    };
+    assert_eq!(s.add_reviews(&[marks(&["a"])]).unwrap(), (1, 1));
+    assert_eq!(s.add_reviews(&[marks(&["a", "z"])]).unwrap(), (1, 1));
+    assert_eq!(s.add_reviews(&[marks(&["a", "z"])]).unwrap(), (0, 0));
+    assert_eq!(s.opened(&p, &["a", "b"], true).unwrap().0, ["a", "z"]);
 }

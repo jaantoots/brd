@@ -300,6 +300,9 @@ pub struct Pr {
     pub conflict: bool,
     pub base: String,
     pub head: String,
+    /// The commit it is at.
+    #[serde(default)]
+    pub head_sha: String,
     /// The base is the repo's default branch.
     pub on_default: bool,
     pub reviewers: Vec<String>,

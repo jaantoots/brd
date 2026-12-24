@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
-use crate::{ops, server, sync};
+use crate::{ops, review, server, sync};
 use brd_model::*;
 
 #[derive(Parser)]
@@ -209,6 +209,11 @@ enum Cmd {
     Drift,
     /// Read the sources now
     Sync,
+    /// Take over what was marked as reviewed in phunk; safe to run again
+    ImportPhunk {
+        /// Its state directory [default: ~/.local/state/phunk]
+        from: Option<PathBuf>,
+    },
     /// List Slack channels in use, or name one (links carry only the channel ID)
     Channel {
         #[arg(requires = "name")]
@@ -761,6 +766,14 @@ impl App {
                 if n > 0 {
                     std::process::exit(1);
                 }
+            }
+            Cmd::ImportPhunk { from } => {
+                let home = || PathBuf::from(env("HOME").unwrap_or_default());
+                let from = from.unwrap_or_else(|| home().join(".local/state/phunk"));
+                let begun = review::phunk(&from)
+                    .with_context(|| format!("cannot read {}", from.display()))?;
+                let (prs, lines) = self.s().add_reviews(&begun)?;
+                println!("{lines} reviewed lines in {prs} PRs");
             }
             Cmd::Sync => {
                 let slug = self.slug()?;

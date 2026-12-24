@@ -291,6 +291,7 @@ pub fn legend() -> Vec<(String, &'static str)> {
             conflict: false,
             base: String::new(),
             head: String::new(),
+            head_sha: String::new(),
             on_default: true,
             reviewers: vec![],
             requested: vec![],
@@ -302,6 +303,7 @@ pub fn legend() -> Vec<(String, &'static str)> {
         },
         stacked_on: None,
         is: vec![Is::Out],
+        progress: None,
         mark: None,
     };
     let with = |change: &dyn Fn(&mut RowPr)| {
@@ -535,6 +537,7 @@ pub mod tests {
                 conflict: false,
                 base: "main".into(),
                 head: "h".into(),
+                head_sha: String::new(),
                 on_default: on.is_none(),
                 reviewers: vec![],
                 requested: vec![],
@@ -546,6 +549,7 @@ pub mod tests {
             },
             stacked_on: on,
             is: vec![],
+            progress: None,
             mark: None,
         }
     }

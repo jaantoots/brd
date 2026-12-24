@@ -23,7 +23,8 @@ use tokio_stream::wrappers::WatchStream;
 use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
-use crate::{herdr, ops, sync};
+use crate::{herdr, ops, review, sync};
+use brd_model::review::{Marking, Opened};
 use brd_model::*;
 
 /// How often sources are read while a page is open, and while none is.
@@ -114,6 +115,9 @@ pub fn app(state: AppState) -> Router {
         .route("/items/{id}", get(detail).patch(patch_item))
         .route("/items/{id}/prompt", get(offer).post(prompt))
         .route("/items/{id}/{act}", post(item_act))
+        .route("/prs/{owner}/{repo}/{number}", get(open_pr))
+        .route("/prs/{owner}/{repo}/{number}/marks", post(mark_lines))
+        .route("/blobs/{owner}/{repo}/{sha}", get(blob))
         .route("/links/{id}", axum::routing::delete(remove_link))
         .route("/asks/{id}/answer", post(answer))
         .route("/ops/{id}/{act}", post(op_act))
@@ -176,6 +180,7 @@ pub async fn serve(store: Store, port: u16, open: bool, offline: bool) -> anyhow
     if !offline {
         tokio::spawn(sender(state.clone()));
         tokio::spawn(reader(state.clone()));
+        tokio::spawn(follower(state.clone()));
     }
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
@@ -242,6 +247,26 @@ async fn reader(st: AppState) {
             .await;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// Keeps count of what is left to review as PRs are pushed to. Apart from the reader, which
+/// a slow fetch would hold up.
+async fn follower(st: AppState) {
+    let mut failed = vec![];
+    loop {
+        let store = st.store.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let done = review::follow(&store, &mut failed);
+            (done, failed)
+        })
+        .await;
+        let Ok((done, still)) = done else { return };
+        failed = still;
+        if let Err(e) = done {
+            eprintln!("brd: reviews: {e}");
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 
@@ -549,6 +574,58 @@ pub fn set_priority(s: &mut Store, id: i64, p: Priority) -> store::Result<(Optio
         ));
     }
     Ok((s.enqueue(id, Write::Priority(p))?, in_doc))
+}
+
+type PrPath = Path<(String, String, u64)>;
+
+fn pr_at((owner, repo, number): (String, String, u64)) -> Result<PrId, ApiError> {
+    // They become part of a path on disk.
+    let plain = |s: &str| {
+        let ok = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        s.chars().all(ok) && !s.starts_with('.')
+    };
+    if !plain(&owner) || !plain(&repo) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "not a repo".into()));
+    }
+    Ok(PrId {
+        owner,
+        repo,
+        number,
+    })
+}
+
+async fn open_pr(State(st): State<AppState>, Path(at): PrPath) -> ApiResult<Opened> {
+    let id = pr_at(at)?;
+    let store = st.store.clone();
+    Ok(Json(
+        blocking(move || review::open(&store, &id, true)).await??,
+    ))
+}
+
+async fn mark_lines(
+    State(st): State<AppState>,
+    Path(at): PrPath,
+    Body(m): Body<Marking>,
+) -> ApiResult<()> {
+    let id = pr_at(at)?;
+    run(&st, move |s| s.mark_lines(&id, &m)).await
+}
+
+/// A file's text in colour. What a blob's hash names never changes.
+async fn blob(
+    Path((owner, repo, sha)): Path<(String, String, String)>,
+    Query(q): Flags,
+) -> Result<Response, ApiError> {
+    let id = pr_at((owner, repo, 0))?;
+    let path = q.get("path").cloned().unwrap_or_default();
+    let text = blocking(move || {
+        let bytes = review::repo::blob(&review::repo::dir(&id), &sha)?;
+        Ok(review::colour::text(&bytes, &path))
+    })
+    .await?
+    .map_err(|e: String| ApiError(StatusCode::NOT_FOUND, e))?;
+    let cache = [(header::CACHE_CONTROL, "private, max-age=604800")];
+    Ok((cache, Json(text)).into_response())
 }
 
 async fn remove_link(State(st): State<AppState>, Path(id): Path<i64>) -> ApiResult<Link> {

@@ -278,7 +278,7 @@ pub fn against(d: &Drift) -> AnyView {
 pub fn weight(is: Is) -> &'static str {
     match is {
         Is::Refused | Is::Recurred => "bad",
-        Is::Question | Is::Due | Is::Differs | Is::Moved => "warn",
+        Is::Question | Is::Due | Is::Differs | Is::Moved | Is::Pushed => "warn",
         _ => "",
     }
 }
@@ -295,7 +295,7 @@ fn notes(app: App, r: &Row) -> impl IntoView + use<> {
     let text =
         |t: String| view! { <span class="text" title=t.clone()>{t.clone()}</span> }.into_any();
     let all: Vec<_> = (r.facts.iter())
-        .filter(|f| !f.is.of_pr() || f.is == Is::Moved)
+        .filter(|f| !f.is.of_pr() || matches!(f.is, Is::Moved | Is::Pushed))
         .map(|f| {
             let what = match f.is {
                 Is::Question => {

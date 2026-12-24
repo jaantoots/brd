@@ -92,6 +92,7 @@ icons! {
     RIGHT r#"<path d="M5.700 3.500L10 8l-4.300 4.500"/>"#
     DOWN r#"<path d="M3.500 5.700L8 10l4.500-4.300"/>"#
     OFFLINE r#"<path d="M1.500 6.300C5 3 11 3 14.500 6.300M4 9.200c2.300-2 5.700-2 8 0M2.500 14l11-12"/><path class="f" d="M7.200 11.500h1.600v1.600H7.200z"/>"#
+    CODE r#"<path d="M5.300 4L1.500 8l3.800 4M10.700 4l3.800 4-3.800 4M9.200 2.500l-2.400 11"/>"#
     HIDDEN r#"<path d="M1.300 8S3.800 3.700 8 3.700 14.700 8 14.700 8 12.200 12.300 8 12.300 1.300 8 1.300 8M3 13.500l10-11"/>"#
     CLOCK r#"<circle cx="8" cy="8" r="5.700"/><path d="M8 4.700V8l2.500 1.500"/>"#
 }
@@ -112,6 +113,7 @@ pub fn fact(is: Is) -> Icon {
         Is::Approved => APPROVED,
         Is::Ready => REVIEW,
         Is::Moved => REFRESH,
+        Is::Pushed => CODE,
         Is::ReviewAsked => REVIEW_PR,
         Is::Out => PR,
         Is::Draft => FINISH,

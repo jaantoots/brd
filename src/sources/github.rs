@@ -19,7 +19,7 @@ pub struct Github {
 /// A search finds PRs; it is too slow to also read them.
 const FOUND: &str = "...on PullRequest{number updatedAt state repository{name owner{login}}}";
 const PR: &str = "fragment P on PullRequest{number title url state isDraft updatedAt mergeable \
-    reviewDecision baseRefName headRefName additions deletions author{login} \
+    reviewDecision baseRefName headRefName headRefOid additions deletions author{login} \
     repository{name owner{login} defaultBranchRef{name}} \
     commits(last:1){nodes{commit{authoredDate statusCheckRollup{state}}}} labels(first:100){nodes{name}} \
     labelled:timelineItems(last:50,itemTypes:[LABELED_EVENT]){nodes{...on LabeledEvent{ \
@@ -156,6 +156,39 @@ impl Github {
         (found.map(|(p, _)| p)).ok_or_else(|| format!("GitHub has no {}", id.short()))
     }
 
+    /// A PR as it is now, and the commit that GitHub compares its head with.
+    pub fn open(&self, id: &PrId) -> Result<(Pr, String)> {
+        let v = self.query(&format!(
+            "query{{repository(owner:{},name:{}){{pullRequest(number:{}){{...P baseRefOid}}}}}} {PR}",
+            json!(id.owner),
+            json!(id.repo),
+            id.number
+        ))?;
+        let n = &v["repository"]["pullRequest"];
+        let pr = pr(n).ok_or_else(|| format!("GitHub has no {}", id.short()))?;
+        let base = n["baseRefOid"].as_str().unwrap_or_default();
+        let mut res = (self.http)
+            .get(format!(
+                "{}/repos/{}/{}/compare/{base}...{}?per_page=1",
+                self.api, id.owner, id.repo, pr.head_sha
+            ))
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("User-Agent", "brd")
+            .call()
+            .map_err(|e| format!("GitHub: {e}"))?;
+        let status = res.status().as_u16();
+        let v: Value = res.body_mut().read_json().unwrap_or_default();
+        match v["merge_base_commit"]["sha"].as_str() {
+            Some(sha) => Ok((pr, sha.into())),
+            None => Err(format!(
+                "GitHub: {status} {}",
+                v["message"]
+                    .as_str()
+                    .unwrap_or("cannot compare it with its base")
+            )),
+        }
+    }
+
     /// Put a label on a PR or take it off.
     pub fn label(&self, id: &PrId, l: &Labelling) -> std::result::Result<(), Failed> {
         let at = format!(
@@ -288,6 +321,7 @@ fn pr(n: &Value) -> Option<Pr> {
         on_default: n["repository"]["defaultBranchRef"]["name"].as_str() == Some(&base),
         base,
         head: s(&n["headRefName"]),
+        head_sha: s(&n["headRefOid"]),
         reviewers: logins(&n["latestReviews"], "author"),
         requested: logins(&n["reviewRequests"], "requestedReviewer"),
         additions: n["additions"].as_u64().unwrap_or(0) as u32,

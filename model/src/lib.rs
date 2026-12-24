@@ -455,6 +455,8 @@ pub enum Is {
     Threads,
     /// Committed to since it was marked ready for approval.
     Moved,
+    /// Pushed to since you last had its code open, with lines you haven't reviewed.
+    Pushed,
     Approved,
     /// Its author has settled the intent, and it waits for an approval.
     Ready,
@@ -499,6 +501,9 @@ pub struct RowPr {
     pub stacked_on: Option<u64>,
     /// What is true of it.
     pub is: Vec<Is>,
+    /// How far you are with its code, once you have begun.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<review::Progress>,
     /// The label brd can put on it, or take off, to say it is ready for approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<String>,
@@ -733,6 +738,7 @@ impl Is {
             Self::Changes => "changes requested",
             Self::Threads => "threads open",
             Self::Moved => "changed since marked",
+            Self::Pushed => "new code to review",
             Self::Approved => "approved",
             Self::Ready => "ready for approval",
             Self::ReviewAsked => "your review asked",

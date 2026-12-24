@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Pr, PrId};
+use crate::Pr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -209,10 +209,3 @@ impl Token {
 /// A file's text by line, each cut where the colour changes: the token's place in `Token::ALL`,
 /// and the text.
 pub type Text = Vec<Vec<(u8, String)>>;
-
-impl PrId {
-    /// `owner/repo/n`, as in a path.
-    pub fn path(&self) -> String {
-        format!("{}/{}/{}", self.owner, self.repo, self.number)
-    }
-}

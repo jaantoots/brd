@@ -308,7 +308,7 @@ fn name_lines(path: &str, hunks: &mut [Hunk]) {
     let id = |c: &Changed, r: usize| {
         let side = &sides[c.side];
         let near = |i: Option<usize>| i.and_then(|i| side.get(i)).map_or("-", |s| s.as_str());
-        let sign = if c.side % 2 == 0 { "-" } else { "+" };
+        let sign = if c.side.is_multiple_of(2) { "-" } else { "+" };
         let mut parts = vec![path, sign, near(Some(c.i))];
         for d in 1..=r {
             parts.push(near(c.i.checked_sub(d)));

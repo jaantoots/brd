@@ -9,9 +9,11 @@ use rusqlite::{Connection, OptionalExtension, Row as SqlRow, TransactionBehavior
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::review::Begun;
 use crate::sources::docs::{self, Tracks};
 use crate::{adf, links};
 use brd_model::derive::{Local, Me, Pushed, World, hash, project};
+use brd_model::review::{Marking, Progress};
 use brd_model::rules::Rules;
 use brd_model::*;
 
@@ -29,7 +31,7 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 pub struct Store {
     conn: Connection,
@@ -198,6 +200,135 @@ impl Store {
         Ok(self
             .conn
             .query_row("SELECT n FROM pulse", [], |r| r.get(0))?)
+    }
+
+    // ---- reviews ----
+
+    /// Note what a PR changes at its head. Gives the ids you have marked, and the head you saw
+    /// before when it was another. `looking` is as in `review::open`.
+    pub fn opened(
+        &mut self,
+        pr: &Pr,
+        lines: &[&str],
+        looking: bool,
+    ) -> Result<(Vec<String>, Option<String>)> {
+        let key = pr.id().key();
+        self.write(|tx| {
+            let (marks, seen) = (tx.tx)
+                .query_row(
+                    "SELECT marks, seen FROM reviews WHERE pr = ?1",
+                    [&key],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .unwrap_or_default();
+            let marked: HashSet<&str> = marks.split(' ').collect();
+            let left = lines.iter().filter(|l| !marked.contains(*l)).count() as u32;
+            let now_seen = if looking { &pr.head_sha } else { &seen };
+            tx.tx.execute(
+                "INSERT INTO reviews (pr, seen, head, total, left_, lines, marks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (pr) DO UPDATE SET seen = excluded.seen, head = excluded.head,
+                   total = excluded.total, left_ = excluded.left_, lines = excluded.lines
+                 WHERE (seen, head, lines) IS NOT (excluded.seen, excluded.head, excluded.lines)",
+                params![
+                    key,
+                    now_seen,
+                    pr.head_sha,
+                    lines.len() as u32,
+                    left,
+                    lines.join(" "),
+                    marks
+                ],
+            )?;
+            let ids = marks.split(' ').filter(|i| !i.is_empty()).map(String::from);
+            let before = (!seen.is_empty() && seen != pr.head_sha).then_some(seen);
+            Ok((ids.collect(), before))
+        })
+    }
+
+    /// Mark lines of a PR as reviewed, or no longer.
+    pub fn mark_lines(&mut self, id: &PrId, m: &Marking) -> Result<()> {
+        if m.ids
+            .iter()
+            .any(|i| i.is_empty() || i.contains(char::is_whitespace))
+        {
+            return Err(Error::BadRequest("not the id of a line".into()));
+        }
+        let key = id.key();
+        self.write(|tx| {
+            let (marks, lines) = (tx.tx)
+                .query_row(
+                    "SELECT marks, lines FROM reviews WHERE pr = ?1",
+                    [&key],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| Error::NotFound(format!("{} hasn't been opened", id.short())))?;
+            let mut all: Vec<&str> = marks.split(' ').filter(|i| !i.is_empty()).collect();
+            let given: HashSet<&str> = m.ids.iter().map(String::as_str).collect();
+            all.retain(|i| !given.contains(i));
+            if m.on {
+                all.extend(m.ids.iter().map(String::as_str));
+            }
+            let marked: HashSet<&str> = all.iter().copied().collect();
+            let lines = lines.split(' ').filter(|l| !l.is_empty());
+            let left = lines.filter(|l| !marked.contains(l)).count() as u32;
+            tx.tx.execute(
+                "UPDATE reviews SET marks = ?2, left_ = ?3 WHERE pr = ?1",
+                params![key, all.join(" "), left],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Add marks made elsewhere to those here. Gives how many PRs and lines were new.
+    pub fn add_reviews(&mut self, all: &[Begun]) -> Result<(usize, usize)> {
+        self.write(|tx| {
+            let (mut prs, mut lines) = (0, 0);
+            for b in all {
+                let key = b.id.key();
+                let marks: Option<String> = (tx.tx)
+                    .query_row("SELECT marks FROM reviews WHERE pr = ?1", [&key], |r| {
+                        r.get(0)
+                    })
+                    .optional()?;
+                let old: HashSet<&str> = marks.iter().flat_map(|m| m.split(' ')).collect();
+                let new: Vec<&str> = (b.marks.iter().map(String::as_str))
+                    .filter(|m| !old.contains(m))
+                    .collect();
+                if new.is_empty() {
+                    continue;
+                }
+                (prs, lines) = (prs + 1, lines + new.len());
+                let marks = marks.as_deref().unwrap_or_default();
+                let marks = format!("{marks} {}", new.join(" "));
+                // Without a head it is counted again.
+                tx.tx.execute(
+                    "INSERT INTO reviews (pr, seen, head, total, left_, lines, marks)
+                     VALUES (?1, ?2, '', 0, 0, '', ?3)
+                     ON CONFLICT (pr) DO UPDATE SET marks = excluded.marks, head = ''",
+                    params![key, b.seen, marks.trim_start()],
+                )?;
+            }
+            Ok((prs, lines))
+        })
+    }
+
+    /// Open PRs that you have begun, whose head isn't the one last counted, with that head.
+    pub fn moved(&self) -> Result<Vec<(PrId, String)>> {
+        let mut stmt = self.conn.prepare("SELECT pr, head FROM reviews")?;
+        let counted = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        Ok((remotes(&self.conn)?.into_values())
+            .filter_map(|r| match r {
+                Remote::Pr(p) if p.state.live() && !p.head_sha.is_empty() => Some(p),
+                _ => None,
+            })
+            .filter(|p| counted.get(&p.id().key()).is_some_and(|h| *h != p.head_sha))
+            .map(|p| (p.id(), p.head_sha))
+            .collect())
     }
 
     // ---- boards ----
@@ -1539,6 +1670,7 @@ fn with_world<T>(c: &Connection, board: &Board, f: impl FnOnce(&World) -> Result
     let mut world = World::new(&me, synced, ours, &now);
     world.rules = rules(c, board)?;
     world.news = news(c)?;
+    world.progress = progress(c)?;
     world.jira_read = c.query_row(
         "SELECT EXISTS (SELECT 1 FROM source_state
                             WHERE board_id = ?1 AND source = 'jira' AND at IS NOT NULL)",
@@ -1667,6 +1799,7 @@ impl Tx<'_> {
             (3, include_str!("schema_v3.sql")),
             (4, include_str!("schema_v4.sql")),
             (5, include_str!("schema_v5.sql")),
+            (6, include_str!("schema_v6.sql")),
         ] {
             if version < n {
                 self.tx
@@ -1988,6 +2121,21 @@ fn save_remote(c: &Connection, r: &Remote, news: bool) -> Result<()> {
         params![key, json!(r).to_string(), now()],
     )?;
     Ok(())
+}
+
+/// How far you are with each PR you have begun, by its key.
+fn progress(c: &Connection) -> Result<HashMap<String, Progress>> {
+    let mut stmt =
+        c.prepare("SELECT pr, total, left_, seen <> head FROM reviews WHERE head <> ''")?;
+    let rows = stmt.query_map([], |r| {
+        let p = Progress {
+            total: r.get(1)?,
+            left: r.get(2)?,
+            moved: r.get(3)?,
+        };
+        Ok((r.get(0)?, p))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn me(c: &Connection) -> Result<Me> {

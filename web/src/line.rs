@@ -485,6 +485,7 @@ fn Map() -> impl IntoView {
         Is::Question,
         Is::Differs,
         Is::Moved,
+        Is::Pushed,
         Is::Refused,
         Is::Recurred,
         Is::Waiting,

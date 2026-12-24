@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::review::Progress;
 use crate::rules::{Check, Rules, Shows, TicketFrom};
 use crate::*;
 
@@ -57,6 +58,8 @@ pub struct World<'a> {
     pub signals: Vec<&'a Signal>,
     /// When each remote, by key, last changed in a way worth telling.
     pub news: HashMap<String, String>,
+    /// How far you are with the code of each PR, by key.
+    pub progress: HashMap<String, Progress>,
     /// Jira has answered at least once, so a ticket that isn't here isn't there.
     pub jira_read: bool,
     /// RFC 3339, UTC.
@@ -81,6 +84,7 @@ impl<'a> World<'a> {
             sentry: HashMap::new(),
             signals: vec![],
             news: HashMap::new(),
+            progress: HashMap::new(),
             jira_read: false,
             now,
         };
@@ -226,6 +230,7 @@ impl<'a> World<'a> {
                 _ => false,
             };
         let moved = label.is_some_and(|l| l.at.as_ref().is_some_and(|at| p.written_at > *at));
+        let pushed = (self.progress.get(&p.id().key())).is_some_and(|r| r.moved && !r.done());
         let asked = !self.mine(p)
             && self
                 .me
@@ -238,6 +243,7 @@ impl<'a> World<'a> {
             (p.review == Review::Changes, Is::Changes),
             (p.threads > 0, Is::Threads),
             (ready && moved, Is::Moved),
+            (pushed, Is::Pushed),
             (p.review == Review::Approved, Is::Approved),
             (ready && p.review != Review::Approved, Is::Ready),
             (asked && !draft, Is::ReviewAsked),
@@ -383,6 +389,7 @@ impl<'a> World<'a> {
                     pr: (*p).clone(),
                     stacked_on: self.below(p).map(|b| b.number),
                     is: self.pr_facts(p),
+                    progress: self.progress.get(&p.id().key()).cloned(),
                     mark: (self.rules.approval.as_ref())
                         .filter(|_| p.state == PrState::Open && self.mine(p))
                         .filter(|_| self.rules.shows(&p.repo) == Some(Shows::Label))
