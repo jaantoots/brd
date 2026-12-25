@@ -833,7 +833,11 @@ a.path:focus {
 }
 .prose h1,
 .prose h2,
-.prose h3 {
+.prose h3,
+.prose h4,
+.prose h5,
+.prose h6 {
+  font-weight: 600;
   font-size: 13.5px;
   line-height: 22px;
   color: var(--ink);
@@ -1666,12 +1670,62 @@ details.thread {
 }
 .prose img {
   max-width: 100%;
+  max-height: 70vh;
+}
+.prose details,
+.prose blockquote {
+  margin: 0 0 7px;
+}
+.prose summary,
+.remark > summary {
+  cursor: pointer;
+}
+.prose details > :not(summary) {
+  margin-left: 14px;
+}
+.prose blockquote {
+  padding-left: 10px;
+  border-left: 2px solid var(--rule);
+}
+.remark > summary {
+  font-size: 12.5px;
+  line-height: 22px;
+  color: var(--dim);
+}
+.remark > summary > * {
+  margin-right: 8px;
+}
+.none.done {
+  color: var(--done);
+}
+.pl-c {
+  color: light-dark(#6a7378, #8b959a);
+}
+.pl-s {
+  color: light-dark(#1b5e8c, #9ccbf0);
+}
+.pl-c1 {
+  color: light-dark(#0b6bcb, #79b8ff);
+}
+.pl-k {
+  color: light-dark(#b3243b, #ff8b8f);
+}
+.pl-en,
+.pl-e {
+  color: light-dark(#6a3fb0, #cbb0f7);
+}
+.pl-ent {
+  color: light-dark(#1b7037, #86d69d);
 }
 .does {
   display: flex;
   gap: 14px;
   font-size: 12.5px;
   color: var(--dim);
+}
+.does .i {
+  width: 13px;
+  height: 13px;
 }
 .does button:hover {
   color: var(--ink);

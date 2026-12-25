@@ -4,13 +4,15 @@ use brd_model::PrId;
 use brd_model::review::*;
 use serde_json::{Value, json};
 
+use super::html;
 use crate::sources::github::Github;
 
 type Result<T> = std::result::Result<T, String>;
 
-const TALK: &str = "id headRefOid body author{login} \
-    comments(last:100){nodes{author{login} body createdAt url}} \
-    reviews(last:100){nodes{id author{login} state body submittedAt url comments{totalCount}}} \
+const TALK: &str = "id headRefOid bodyHTML author{login} \
+    comments(last:100){nodes{author{login} bodyHTML createdAt url isMinimized minimizedReason}} \
+    reviews(last:100){nodes{id author{login} state bodyHTML submittedAt url isMinimized \
+    minimizedReason comments{totalCount}}} \
     commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename \
     ...on CheckRun{name status conclusion detailsUrl isRequired(pullRequestNumber:$n) \
     checkSuite{workflowRun{workflow{name}}}} \
@@ -18,7 +20,8 @@ const TALK: &str = "id headRefOid body author{login} \
     reviewThreads(first:100){...T}";
 const THREADS: &str = "fragment T on PullRequestReviewThreadConnection{pageInfo{hasNextPage endCursor} \
     nodes{id path line diffSide isResolved \
-    comments(first:100){nodes{author{login} body createdAt url state}}}}";
+    comments(first:100){nodes{author{login} bodyHTML bodyText createdAt url state isMinimized \
+    minimizedReason}}}}";
 
 /// The PR as GitHub has it, and your login.
 fn fetch(api: &Github, id: &PrId, what: &str) -> Result<(Value, String)> {
@@ -52,31 +55,39 @@ fn pending<'a>(pr: &'a Value, me: &str) -> Option<&'a Value> {
 
 fn talk(pr: &Value, me: &str) -> Talk {
     let by = |v: &Value| v["author"]["login"].as_str().unwrap_or("ghost").to_string();
+    let body = |v: &Value| html::clean(v["bodyHTML"].as_str().unwrap_or_default());
+    let minimized = |v: &Value| {
+        let why = v["minimizedReason"].as_str().unwrap_or("minimized");
+        (v["isMinimized"] == true).then(|| why.to_lowercase().replace('_', " "))
+    };
     let comments = nodes(&pr["comments"]).map(|c| Said {
         by: by(c),
         at: text(&c["createdAt"]),
         url: text(&c["url"]),
-        body: text(&c["body"]),
+        body: body(c),
         verdict: None,
+        minimized: minimized(c),
     });
     let reviews = nodes(&pr["reviews"]).filter_map(|r| {
         let verdict = match r["state"].as_str()? {
             "APPROVED" => Verdict::Approve,
             "CHANGES_REQUESTED" => Verdict::Changes,
             // One without words only holds the threads.
-            "COMMENTED" if r["body"] != "" => Verdict::Comment,
+            "COMMENTED" if r["bodyHTML"] != "" => Verdict::Comment,
             _ => return None,
         };
         Some(Said {
             by: by(r),
             at: text(&r["submittedAt"]),
             url: text(&r["url"]),
-            body: text(&r["body"]),
+            body: body(r),
             verdict: Some(verdict),
+            minimized: minimized(r),
         })
     });
     let mut said: Vec<Said> = comments.chain(reviews).collect();
-    said.sort_by(|a, b| a.at.cmp(&b.at));
+    // The newest is what you came for. A thread is read from its start.
+    said.sort_by(|a, b| b.at.cmp(&a.at));
     let threads = nodes(&pr["reviewThreads"]).map(|t| Thread {
         id: text(&t["id"]),
         path: text(&t["path"]),
@@ -86,12 +97,14 @@ fn talk(pr: &Value, me: &str) -> Talk {
         },
         line: t["line"].as_u64().map(|n| n as u32),
         resolved: t["isResolved"] == true,
+        gist: gist(&t["comments"]["nodes"][0]["bodyText"]),
         comments: nodes(&t["comments"])
             .map(|c| Remark {
                 by: by(c),
                 at: text(&c["createdAt"]),
                 url: text(&c["url"]),
-                body: text(&c["body"]),
+                body: body(c),
+                minimized: minimized(c),
                 pending: c["state"] == "PENDING",
             })
             .collect(),
@@ -99,12 +112,26 @@ fn talk(pr: &Value, me: &str) -> Talk {
     Talk {
         head_sha: text(&pr["headRefOid"]),
         mine: by(pr) == me,
-        body: text(&pr["body"]),
+        body: body(pr),
         said,
         threads: threads.collect(),
         checks: checks(&pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]),
         pending: pending(pr, me)
             .map(|r| r["comments"]["totalCount"].as_u64().unwrap_or_default() as u32),
+    }
+}
+
+/// How it begins, in a line.
+fn gist(words: &Value) -> String {
+    let says: Vec<&str> = words
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    let says = says.join(" ");
+    match says.char_indices().nth(120) {
+        Some((i, _)) => format!("{}…", &says[..i]),
+        None => says,
     }
 }
 
@@ -276,21 +303,26 @@ mod tests {
     use super::*;
 
     fn pr() -> Value {
-        json!({"id": "PR", "headRefOid": "abc", "body": "Why", "author": {"login": "me"},
-            "comments": {"nodes": [{"author": null, "body": "late", "createdAt": "2", "url": "u"}]},
+        json!({"id": "PR", "headRefOid": "abc", "bodyHTML": "<p>Why</p>", "author": {"login": "me"},
+            "comments": {"nodes": [{"author": null, "bodyHTML": "late", "createdAt": "2", "url": "u", "isMinimized": true, "minimizedReason": "OUTDATED"}]},
             "reviews": {"nodes": [
-                {"id": "R1", "author": {"login": "ana"}, "state": "APPROVED", "body": "", "submittedAt": "1", "url": "u"},
-                {"id": "R2", "author": {"login": "ana"}, "state": "COMMENTED", "body": "", "submittedAt": "1", "url": "u"},
-                {"id": "R3", "author": {"login": "me"}, "state": "PENDING", "body": "", "comments": {"totalCount": 2}}]},
+                {"id": "R1", "author": {"login": "ana"}, "state": "APPROVED", "bodyHTML": "", "submittedAt": "1", "url": "u"},
+                {"id": "R2", "author": {"login": "ana"}, "state": "COMMENTED", "bodyHTML": "", "submittedAt": "1", "url": "u"},
+                {"id": "R3", "author": {"login": "me"}, "state": "PENDING", "bodyHTML": "", "comments": {"totalCount": 2}}]},
             "reviewThreads": {"nodes": [{"id": "T", "path": "a.rs", "line": 4, "diffSide": "LEFT", "isResolved": false,
-                "comments": {"nodes": [{"author": {"login": "me"}, "body": "hm", "createdAt": "1", "url": "u", "state": "PENDING"}]}}]}})
+                "comments": {"nodes": [{"author": {"login": "me"}, "bodyHTML": "<p>hm</p>", "bodyText": "hm\n so", "createdAt": "1", "url": "u", "state": "PENDING"}]}}]}})
     }
 
     #[test]
-    fn talk_is_in_order_and_leaves_out_empty_reviews() {
+    fn talk_is_newest_first_and_leaves_out_empty_reviews() {
         let t = talk(&pr(), "me");
         let said: Vec<_> = t.said.iter().map(|s| (s.by.as_str(), s.verdict)).collect();
-        assert_eq!(said, [("ana", Some(Verdict::Approve)), ("ghost", None)]);
+        assert_eq!(said, [("ghost", None), ("ana", Some(Verdict::Approve))]);
+        assert_eq!(t.said[0].minimized.as_deref(), Some("outdated"));
+        assert_eq!(
+            (t.body.as_str(), t.threads[0].gist.as_str()),
+            ("<p>Why</p>", "hm so")
+        );
         assert!(t.mine && t.pending == Some(2) && t.threads[0].comments[0].pending);
         assert_eq!((t.threads[0].side, t.threads[0].line), (Side::Old, Some(4)));
     }

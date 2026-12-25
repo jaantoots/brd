@@ -15,13 +15,15 @@ use super::diff;
 
 type Result<T> = std::result::Result<T, String>;
 
+/// What can be fetched again.
+pub fn cache() -> PathBuf {
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+    let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    cache.unwrap_or_else(|| home().join(".cache")).join("brd")
+}
+
 pub fn dir(id: &PrId) -> PathBuf {
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
-        });
-    (cache.join("brd/repos").join(id.owner.to_lowercase()))
+    (cache().join("repos").join(id.owner.to_lowercase()))
         .join(format!("{}.git", id.repo.to_lowercase()))
 }
 

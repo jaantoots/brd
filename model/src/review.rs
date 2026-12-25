@@ -219,7 +219,8 @@ pub type Text = Vec<Vec<(u8, String)>>;
 
 // ---- what is said about it ----
 
-/// What is said on a PR: its description, the conversation, and threads on its lines.
+/// What is said on a PR: its description, the conversation, and threads on its lines. Each `body` is
+/// HTML, safe to insert.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Talk {
     /// The head that the threads' lines are of.
@@ -227,6 +228,7 @@ pub struct Talk {
     /// It is yours, so its verdict isn't.
     pub mine: bool,
     pub body: String,
+    /// The newest first.
     pub said: Vec<Said>,
     pub threads: Vec<Thread>,
     /// Of the head, those that failed first.
@@ -266,6 +268,9 @@ pub struct Said {
     pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
+    /// Why it is folded on GitHub: `outdated`, `resolved` and the like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimized: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,6 +307,8 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
     pub resolved: bool,
+    /// How it begins, as plain text.
+    pub gist: String,
     pub comments: Vec<Remark>,
 }
 
@@ -314,6 +321,9 @@ pub struct Remark {
     /// In your review, which isn't submitted yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// Why it is folded on GitHub: `outdated`, `resolved` and the like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimized: Option<String>,
 }
 
 /// Something to say or do on GitHub.

@@ -106,7 +106,7 @@ fn Says() -> impl IntoView {
     let app = use_app();
     let next = move || {
         let none = app.no_match().then(|| {
-            view! { <span class="words idle">"no match · esc clears"</span> }
+            view! { <span class="words idle">"no match"</span> }
         });
         view! { <span class="turn"></span> {none} }
     };
@@ -327,7 +327,7 @@ fn Prompt() -> impl IntoView {
     let nothing = move || {
         let searched = |q: &str| app.found.with(|(asked, _)| asked == q);
         let none = match mode.get()? {
-            Mode::Filter => app.no_match().then_some("no match · esc clears"),
+            Mode::Filter => app.no_match().then_some("no match"),
             Mode::Assign(_) => app.text.with(|t| {
                 (searched(t) && !t.trim().is_empty() && app.choices().is_empty())
                     .then_some("nobody by that name")

@@ -307,15 +307,12 @@ impl Mode {
             Self::Prs(_) => "open which".into(),
             Self::Link(_) => "link: a URL, or a ticket key".into(),
             Self::Say(_, pr, to) => match to {
-                To::Pr => format!("comment on {}; shift ⏎ for a new line", pr.short()),
+                To::Pr => format!("comment on {}", pr.short()),
                 To::Lines(l, _) if l.from == l.to => format!("comment on line {}", l.to),
                 To::Lines(l, _) => format!("comment on lines {} to {}", l.from, l.to),
                 To::Thread(_, gist) => format!("answer {gist}"),
                 To::Resolve(_, _, gist) => gist.clone(),
-                To::Verdict { pending, .. } => match pending {
-                    Some(n) => format!("review of {}, with {n} comments; tab chooses", pr.short()),
-                    None => format!("review of {}; tab chooses", pr.short()),
-                },
+                To::Verdict { .. } => format!("review of {}", pr.short()),
             },
             Self::New(s) | Self::Edit(_, _, s) if s.at == 0 => "title".into(),
             Self::New(_) => "a link, or what happens in a line or two; ⏎ to add it".into(),

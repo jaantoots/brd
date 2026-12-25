@@ -3,6 +3,7 @@
 pub mod colour;
 pub mod diff;
 pub mod editor;
+pub mod html;
 pub mod repo;
 pub mod talk;
 

@@ -539,7 +539,7 @@ impl App {
             Do::Answer | Do::Resolve => match self.thread_here(&s, at) {
                 Some(t) if act == Do::Answer => self.ask_there(To::Thread(t.id.clone(), gist(&t))),
                 Some(t) => self.ask_there(To::Resolve(t.id.clone(), !t.resolved, gist(&t))),
-                None => self.say("choose a thread first: t goes to the next"),
+                None => self.say("choose a thread"),
             },
             Do::Comment => match self.lines_to_say(&s) {
                 Ok(lines) => {
@@ -818,8 +818,7 @@ impl App {
 
     /// GitHub takes a comment only on lines of the diff.
     fn lines_to_say(self, s: &Sheet) -> Result<Lines, &'static str> {
-        let c =
-            (self.review.chosen.get_untracked()).ok_or("choose lines first, by their numbers")?;
+        let c = (self.review.chosen.get_untracked()).ok_or("choose lines")?;
         let f = s.opened.files.iter().find(|f| f.path == c.path);
         let on = |n: u32| {
             let mut lines = f.iter().flat_map(|f| &f.hunks).flat_map(|h| &h.lines);
@@ -971,7 +970,7 @@ impl App {
                     .collect();
                 self.copy(all.join("\n"));
             }
-            _ => self.say("choose lines first"),
+            _ => self.say("choose lines"),
         }
     }
 
@@ -1009,13 +1008,14 @@ pub fn failed(t: &Talk) -> Vec<Check> {
 
 /// Whose thread it is and how it begins, to tell it from others.
 fn gist(t: &Thread) -> String {
-    let Some(c) = t.comments.first() else {
-        return String::new();
+    let by = t.comments.first().map_or("", |c| &c.by);
+    let short: String = t.gist.chars().take(60).collect();
+    let more = if short.len() < t.gist.len() {
+        "…"
+    } else {
+        ""
     };
-    let says: String = c.body.split_whitespace().collect::<Vec<_>>().join(" ");
-    let short: String = says.chars().take(60).collect();
-    let more = if short.len() < says.len() { "…" } else { "" };
-    format!("{}: {short}{more}", c.by)
+    format!("{by}: {short}{more}")
 }
 
 /// An open PR as it is shown.

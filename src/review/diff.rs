@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use brd_model::review::*;
 use sha1::{Digest, Sha1};
 
-fn sha1(s: &str) -> String {
+pub fn sha1(s: &str) -> String {
     let mut out = String::with_capacity(40);
     for b in Sha1::digest(s.as_bytes()) {
         out.push_str(&format!("{b:02x}"));

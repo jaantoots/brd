@@ -314,7 +314,7 @@ pub fn draw(d: &Drawing, words: &[Ranges], range: std::ops::Range<usize>) -> Str
         if *n > 0 {
             let _ = write!(
                 out,
-                r#"<div class="l cut" data-unfold><code>{n} reviewed</code></div>"#
+                r#"<div class="l cut" data-unfold title="lines reviewed; show them"><code>✓ {n}</code></div>"#
             );
             *n = 0;
         }

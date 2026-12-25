@@ -124,6 +124,7 @@ pub fn app(state: AppState) -> Router {
         .route("/prs/{owner}/{repo}/{number}/talk", get(talk).post(say))
         .route("/prs/{owner}/{repo}/{number}/item", get(item_of))
         .route("/blobs/{owner}/{repo}/{sha}", get(blob))
+        .route("/images/{name}", get(image))
         .route("/links/{id}", axum::routing::delete(remove_link))
         .route("/asks/{id}/answer", post(answer))
         .route("/ops/{id}/{act}", post(op_act))
@@ -670,6 +671,19 @@ async fn edit(
     .await?;
     let done = blocking(move || review::editor::open(&pr, &to)).await?;
     Ok(Json(done.map_err(store::Error::BadRequest)?))
+}
+
+async fn image(State(st): State<AppState>, Path(name): Path<String>) -> Result<Response, ApiError> {
+    let mime = mime_guess::from_path(&name).first_or_octet_stream();
+    let bytes = blocking(move || review::html::image(&name, !st.offline))
+        .await?
+        .map_err(|e| ApiError(StatusCode::NOT_FOUND, e))?;
+    let headers = [
+        (header::CONTENT_TYPE, mime.as_ref().to_string()),
+        (header::CACHE_CONTROL, "private, max-age=604800".into()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+    ];
+    Ok((headers, bytes).into_response())
 }
 
 /// A file's text in colour. What a blob's hash names never changes.

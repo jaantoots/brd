@@ -20,7 +20,7 @@ use super::keys::{Do, tip};
 use super::{At, Sheet};
 use crate::app::{App, Place, use_app};
 use crate::icons::{self, ic};
-use crate::{api, dom, item, md, time};
+use crate::{api, dom, item, time};
 
 /// Lines that one press shows of a gap.
 const MORE: u32 = 20;
@@ -232,7 +232,7 @@ fn Code(o: Arc<Opened>) -> impl IntoView {
         pushed.get().map(|()| {
             view! {
                 <button class="warn" tabindex="-1" title=tip(Do::Refresh) on:click=move |_| app.review_do(Do::Refresh)>
-                    {ic(icons::UP, "pushed to")} "new code " <kbd>"g"</kbd>
+                    {ic(icons::UP, "pushed to")} "new code"
                 </button>
             }
         })
@@ -317,7 +317,7 @@ fn Code(o: Arc<Opened>) -> impl IntoView {
                 </button>
                 {pending.map(|n| view! {
                     <button class="warn" tabindex="-1" title=tip(Do::Verdict) on:click=move |_| app.review_do(Do::Verdict)>
-                        {ic(icons::REVIEW_PR, "your review, not submitted")} {n} " not submitted"
+                        {ic(icons::REVIEW_PR, "your review, not submitted")} {n}
                     </button>
                 })}
             }
@@ -333,12 +333,11 @@ fn Code(o: Arc<Opened>) -> impl IntoView {
         }
     };
     let none = move || {
-        shown.with(Vec::is_empty).then(|| {
-            let says = match left.get() {
-                Some(0) if hide() => "all reviewed · h shows it",
-                _ => "no match · esc clears",
-            };
-            view! { <p class="none">{says}</p> }
+        shown.with(Vec::is_empty).then(|| match left.get() {
+            Some(0) if hide() => {
+                view! { <p class="none done">{ic(icons::PASS, "all reviewed")}</p> }.into_any()
+            }
+            _ => view! { <p class="none">"no match"</p> }.into_any(),
         })
     };
     view! {
@@ -355,9 +354,9 @@ fn Code(o: Arc<Opened>) -> impl IntoView {
                     <span>{pr.author.clone()}</span>
                     <span title="branch and base">{pr.head.clone()} " → " {pr.base.clone()}</span>
                     <span>{format!("+{} −{}", pr.additions, pr.deletions)}</span>
-                    <span class="far">{move || left.get().map(|n| format!("{} / {total} lines reviewed", total - n.min(total)))}</span>
+                    <span class="far" title="lines reviewed">{move || left.get().map(|n| format!("{} / {total}", total - n.min(total)))}</span>
                     <button tabindex="-1" class:off=move || !hide() title=tip(Do::Hide) on:click=move |_| app.review_do(Do::Hide)>
-                        {move || if hide() { "reviewed hidden" } else { "reviewed shown" }}
+                        {move || if hide() { ic(icons::HIDDEN, "reviewed hidden") } else { ic(icons::EYE, "reviewed shown") }}
                     </button>
                     {checks} {open} {since} {pushed} {reading}
                 </div>
@@ -477,27 +476,35 @@ fn File(o: Arc<Opened>, i: usize) -> impl IntoView {
     }
 }
 
-fn remark(
-    app: App,
-    by: &str,
-    at: &str,
-    url: &str,
-    body: &str,
-    sign: AnyView,
-) -> impl IntoView + use<> {
-    let when = at.to_string();
-    view! {
-        <div class="remark">
-            <p>
-                <b>{by.to_string()}</b>
-                {sign}
-                <a href=url.to_string() target="_blank" rel="noopener" tabindex="-1" title=time::stamp_of(at)>
-                    {move || time::ago(app.now.get(), &when)}
-                </a>
-            </p>
-            <div class="prose" inner_html=md::github(body)></div>
-        </div>
+/// A comment. One that is minimized on GitHub is folded here too.
+fn remark(app: App, c: Comment, sign: AnyView) -> AnyView {
+    let when = c.at.to_string();
+    let who = view! {
+        <b>{c.by.to_string()}</b>
+        {sign}
+        <a href=c.url.to_string() target="_blank" rel="noopener" tabindex="-1" title=time::stamp_of(c.at)>
+            {move || time::ago(app.now.get(), &when)}
+        </a>
+    };
+    let body = view! { <div class="prose" inner_html=c.body.to_string()></div> };
+    match c.minimized {
+        Some(why) => view! {
+            <details class="remark">
+                <summary>{who} <span>{why.clone()}</span></summary>
+                {body}
+            </details>
+        }
+        .into_any(),
+        None => view! { <div class="remark"><p>{who}</p> {body}</div> }.into_any(),
     }
+}
+
+struct Comment<'a> {
+    by: &'a str,
+    at: &'a str,
+    url: &'a str,
+    body: &'a str,
+    minimized: Option<&'a String>,
 }
 
 fn thread(app: App, t: &Thread) -> AnyView {
@@ -505,10 +512,17 @@ fn thread(app: App, t: &Thread) -> AnyView {
     let on = move || app.review.thread.with(|now| now.as_ref() == Some(&id));
     let comments: Vec<_> = (t.comments.iter())
         .map(|c| {
-            let sign = c
-                .pending
-                .then(|| view! { <span class="warn">"in your review, not submitted"</span> });
-            remark(app, &c.by, &c.at, &c.url, &c.body, sign.into_any())
+            let sign = c.pending.then(
+                || view! { <span class="warn">{ic(icons::REVIEW_PR, "not submitted")}</span> },
+            );
+            let of = Comment {
+                by: &c.by,
+                at: &c.at,
+                url: &c.url,
+                body: &c.body,
+                minimized: c.minimized.as_ref(),
+            };
+            remark(app, of, sign.into_any())
         })
         .collect();
     let to = |act: Do| {
@@ -522,11 +536,11 @@ fn thread(app: App, t: &Thread) -> AnyView {
         <div class="does">
             <button tabindex="-1" title=tip(Do::Answer) on:click=to(Do::Answer)>
                 <kbd>"a"</kbd>
-                " answer"
+                {ic(icons::ANSWER, "answer")}
             </button>
             <button tabindex="-1" title=tip(Do::Resolve) on:click=to(Do::Resolve)>
                 <kbd>"x"</kbd>
-                {if t.resolved { " open again" } else { " resolve" }}
+                {if t.resolved { ic(icons::UNDO, "open again") } else { ic(icons::PASS, "resolve") }}
             </button>
         </div>
     };
@@ -537,7 +551,7 @@ fn thread(app: App, t: &Thread) -> AnyView {
     }
     let first = t.comments.first();
     let by = first.map(|c| c.by.clone());
-    let says = first.map(|c| c.body.chars().take(120).collect::<String>());
+    let says = t.gist.clone();
     view! {
         <details class="thread" class:on=on id=dom_id>
             <summary>{ic(icons::PASS, "resolved")} <b>{by}</b> <span class="text">{says}</span></summary>
@@ -553,25 +567,37 @@ fn thread(app: App, t: &Thread) -> AnyView {
 fn About(body: String) -> impl IntoView {
     let app = use_app();
     let sheet: Shown = expect_context();
-    let talk =
-        Memo::new(move |_| sheet.with(|s| s.as_ref().map(|s| (s.talk.clone(), s.elsewhere()))));
+    // Not the checks, which change by the minute: what you unfolded would fold again.
+    let talk = Memo::new(move |_| {
+        sheet.with(|s| {
+            let s = s.as_ref()?;
+            Some((s.talk.as_ref()?.said.clone(), s.elsewhere()))
+        })
+    });
     let said = move || {
-        let (talk, elsewhere) = talk.get()?;
-        let said: Vec<_> = (talk.iter().flat_map(|t| &t.said))
+        let (said, elsewhere) = talk.get()?;
+        let said: Vec<_> = (said.iter())
             .map(|c| {
                 let sign = c.verdict.map(|v| match v {
                     Verdict::Approve => view! { <span class="done">{ic(icons::APPROVED, "approved")}</span> }.into_any(),
                     Verdict::Changes => view! { <span class="warn">{ic(icons::CHANGES, "changes requested")}</span> }.into_any(),
                     Verdict::Comment => ic(icons::REVIEW_PR, "reviewed"),
                 });
-                remark(app, &c.by, &c.at, &c.url, &c.body, sign.into_any())
+                let of = Comment {
+                    by: &c.by,
+                    at: &c.at,
+                    url: &c.url,
+                    body: &c.body,
+                    minimized: c.minimized.as_ref(),
+                };
+                remark(app, of, sign.into_any())
             })
             .collect();
         let elsewhere: Vec<_> = elsewhere.iter().map(|t| thread(app, t)).collect();
-        Some(view! { {said} {elsewhere} })
+        Some(view! { {elsewhere} {said} })
     };
-    let body = (!body.trim().is_empty())
-        .then(|| view! { <div class="prose" inner_html=md::github(&body)></div> });
+    let body =
+        (!body.trim().is_empty()).then(move || view! { <div class="prose" inner_html=body></div> });
     view! { <div class="about">{body} {said}</div> }
 }
 
@@ -582,7 +608,7 @@ fn note(f: &FileDiff) -> impl IntoView + use<> {
         _ if f.meta_id.is_empty() => return None,
         _ if f.binary => format!("binary, {}", f.status.name()),
         Some((a, b)) => format!("mode {a} → {b}"),
-        None if f.status == FileStatus::Renamed => "renamed, nothing else".into(),
+        None if f.status == FileStatus::Renamed => "renamed".into(),
         None => format!("empty, {}", f.status.name()),
     };
     Some(view! { <p class="meta">{says}</p> })
@@ -649,7 +675,7 @@ fn more(app: App, path: &str, i: usize, gap: Gap, last: bool) -> Option<AnyView>
         <span class="more">
             {(some && i > 0).then(|| view! { <button tabindex="-1" title="more below the lines above" on:click=set(above + MORE, below)>{ic(icons::DOWN, "down")}</button> })}
             {(some && !last).then(|| view! { <button tabindex="-1" title="more above the lines below" on:click=set(above, below + MORE)>{ic(icons::HIGH, "up")}</button> })}
-            <button tabindex="-1" title="show them all" on:click=set(gap.len(), 0)>{hidden} {if hidden == 1 { " line" } else { " lines" }}</button>
+            <button tabindex="-1" title="lines hidden; show them all" on:click=set(gap.len(), 0)>{hidden}</button>
         </span>
     }
     .into_any())
@@ -821,7 +847,7 @@ fn Lines(o: Arc<Opened>, i: usize, h: usize) -> impl IntoView {
     let unfold = move |_| (app.review.whole).update(|w| _ = w.insert((path.clone(), h)));
     let stub = move || {
         show.with(Option::is_none).then(|| {
-            view! { <button class="unfold" tabindex="-1" title="show them" on:click=unfold.clone()>{lines} " reviewed lines"</button> }
+            view! { <button class="unfold" tabindex="-1" title="lines reviewed; show them" on:click=unfold.clone()>{ic(icons::PASS, "reviewed")} {lines}</button> }
         })
     };
     view! {

@@ -121,6 +121,9 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
   you looked at, and are refused once the PR has moved on.
 - **Threads and checks are read again when the sync sees the PR change.** Only while checks run, or for a PR on no
   board, does an open page ask GitHub by itself, once a minute.
+- **What is written there looks as on GitHub**: it is GitHub's own rendering, cleaned on the server. The newest comment comes
+  first and a thread runs from its start; what is minimized is folded. Images of a private repo have addresses that last
+  minutes, so they go through `/api/images` and are kept in the cache.
 - **Any PR can be opened**, by its address. One that an item has opens with the item's others.
 
 ## Local state
@@ -234,6 +237,7 @@ Sources are set only from the CLI, since an exec source is a command.
 | GET, POST | `/api/prs/:owner/:repo/:n/talk` | description, conversation, threads and checks; say something there |
 | GET | `/api/prs/:owner/:repo/:n/item` | the board and item that show it |
 | POST | `/api/prs/:owner/:repo/:n/edit` | `{path, line}`: open it in your editor |
+| GET | `/api/images/:name` | an image from a private repo, by its name in a comment |
 | GET | `/api/blobs/:owner/:repo/:sha?path=` | a file's text in colour |
 | GET | `/api/events` | SSE `change` |
 
