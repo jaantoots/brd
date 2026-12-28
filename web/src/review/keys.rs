@@ -10,6 +10,7 @@ pub enum Do {
     PrevLeft,
     Toggle,
     ToggleFile,
+    ToggleAll,
     Undo,
     Hide,
     Fold,
@@ -68,6 +69,7 @@ pub const KEYS: &[Key] = keys! {
     ["N"] PrevLeft "prev left" "previous hunk with lines to review";
     ["r"] Toggle "reviewed" "mark the chosen lines or the hunk as reviewed, or no longer";
     ["R"] ToggleFile "file" "mark the file as reviewed, or no longer";
+    ["A"] ToggleAll "all" "mark all files the filter leaves as reviewed, or no longer";
     ["u" "z"] Undo "undo" "take the last mark back";
     ["h"] Hide "hide" "hide what is reviewed, or show it";
     ["e"] Fold "fold" "fold the file, or unfold it";
@@ -127,7 +129,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
     ],
     &[
         ("", ""),
-        ("a", ""),
+        ("a", "A"),
         ("", ""),
         ("", ""),
         ("f", ""),

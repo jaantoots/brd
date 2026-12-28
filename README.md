@@ -33,8 +33,8 @@ Tokens come from where they already are: `~/.netrc` for Jira, `gh auth token`, `
 
 ## Reviewing PRs
 
-`C` on an item, or Enter on one of its PRs, opens the code. `r` marks a hunk as reviewed and goes to the next, `]` and `[` go to
-the item's next and previous PR, and `?` has the rest. It needs git 2.44 and `gh`, signed in.
+`C` on an item, or Enter on one of its PRs, opens the code. `r` marks a hunk as reviewed and goes to the next, `R` a file and
+`A` all of them, `]` and `[` go to the item's next and previous PR, and `?` has the rest. It needs git 2.44 and `gh`, signed in.
 
 `O` opens any PR by its URL or `repo#n`, also one on no board, and so does `brd review <url>` in a shell; without
 an argument it is that of the current branch.

@@ -354,7 +354,9 @@ fn Code(o: Arc<Opened>) -> impl IntoView {
                     <span>{pr.author.clone()}</span>
                     <span title="branch and base">{pr.head.clone()} " → " {pr.base.clone()}</span>
                     <span>{format!("+{} −{}", pr.additions, pr.deletions)}</span>
-                    <span class="far" title="lines reviewed">{move || left.get().map(|n| format!("{} / {total}", total - n.min(total)))}</span>
+                    <button class="far" tabindex="-1" title=tip(Do::ToggleAll) on:click=move |_| app.review_do(Do::ToggleAll)>
+                        {ic(icons::PASS, "lines reviewed")} {move || left.get().map(|n| format!("{} / {total}", total - n.min(total)))}
+                    </button>
                     <button tabindex="-1" class:off=move || !hide() title=tip(Do::Hide) on:click=move |_| app.review_do(Do::Hide)>
                         {move || if hide() { ic(icons::HIDDEN, "reviewed hidden") } else { ic(icons::EYE, "reviewed shown") }}
                     </button>

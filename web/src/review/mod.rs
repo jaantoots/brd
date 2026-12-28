@@ -505,6 +505,20 @@ impl App {
                     }
                 }
             }
+            Do::ToggleAll => match self.toggle(s.listed_ids()) {
+                Some(true) => {
+                    rv.kept.set(None);
+                    self.say("marked as reviewed; u takes it back");
+                }
+                Some(false) => {
+                    let first = self
+                        .sheet_now()
+                        .and_then(|s| s.stops(true).first().copied());
+                    self.go_to(first.unwrap_or(at));
+                    self.say("no longer reviewed; u takes it back");
+                }
+                None => self.say("no files here"),
+            },
             Do::Undo => match rv
                 .undo
                 .try_update_value(|u| u.get_mut(&id.key())?.pop())
@@ -1129,6 +1143,13 @@ impl Sheet {
             .map(|(i, _)| i)
     }
 
+    /// The lines of those files, on screen or not.
+    fn listed_ids(&self) -> Vec<String> {
+        self.listed()
+            .flat_map(|i| self.opened.files[i].ids().map(String::from))
+            .collect()
+    }
+
     /// Of those, the ones that what is reviewed leaves.
     pub fn shown(&self) -> Vec<usize> {
         let on = |f: &FileDiff| !self.hide || self.left(f) > 0 || self.is_kept(f) || self.talked(f);
@@ -1257,5 +1278,13 @@ mod tests {
         assert_eq!(s.beside_file(head(2), true), Some(2));
         s.filter = "b".into();
         assert_eq!(s.beside_file(head(2), true), Some(1));
+    }
+
+    #[test]
+    fn all_is_what_the_filter_leaves_also_out_of_the_way() {
+        let mut s = sheet();
+        assert_eq!(s.listed_ids(), ["a0", "a1", "b0", "b1", "c0", "c1"]);
+        s.filter = "a".into();
+        assert_eq!(s.listed_ids(), ["a0", "a1"]);
     }
 }
