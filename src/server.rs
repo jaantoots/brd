@@ -168,6 +168,8 @@ fn foreign(path: &str, headers: &header::HeaderMap) -> Option<String> {
 
 /// Serve on 127.0.0.1:`port`, pushing an SSE event whenever any writer (incl. the CLI) commits.
 pub async fn serve(store: Store, port: u16, open: bool, offline: bool) -> anyhow::Result<()> {
+    // Before anything is read or sent: the port being taken means another one does that.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let store = Arc::new(Mutex::new(store));
     let (tx, rx) = watch::channel(store.lock().expect("store lock").pulse()?);
     let state = AppState {
@@ -194,7 +196,6 @@ pub async fn serve(store: Store, port: u16, open: bool, offline: bool) -> anyhow
         tokio::spawn(teller(state.clone()));
     }
 
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let url = format!("http://{}", listener.local_addr()?);
     println!("brd serving {url}");
     if open {

@@ -1,4 +1,4 @@
-.PHONY: web build install dev dev-web test check
+.PHONY: web build install restart dev dev-web test check
 
 # rust-toolchain.toml needs rustup's cargo; Homebrew keeps it off PATH. macOS make ignores
 # this PATH when it runs simple commands without a shell, which a non-default SHELL prevents.
@@ -15,6 +15,13 @@ build: web
 # Builds the web UI first: the release binary embeds web/dist at compile time.
 install: web
 	cargo install --path . --locked
+	@if launchctl print $(AGENT) >/dev/null 2>&1; then $(MAKE) restart; fi
+
+# The server, where launchd runs it. It logs to ~/Library/Logs/brd.log.
+AGENT = gui/$(shell id -u)/com.jaan.brd
+
+restart:
+	launchctl kickstart -k $(AGENT)
 
 dev:
 	@echo "Run in two terminals, against a copy of the database (BRD_DB):"
