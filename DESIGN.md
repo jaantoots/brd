@@ -156,7 +156,7 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
 ## Telling the session on an item
 
 Work outlives the turn that did it: a PR waits for an approval, then a merge. The session that did it knows most about what comes
-next, so brd wakes that one, by its claim, rather than running a bot.
+next, so brd wakes that one, by its claim, rather than running a bot. A stale claim will do, until another session takes over.
 
 - **An event says whose doing it is.** `you marked api#3 ready for approval` and `you said: …` are your requests; `on GitHub, api#3 was
   approved` is news. brd says no more: what follows from it, such as a post in Slack, is in the repo's instructions.

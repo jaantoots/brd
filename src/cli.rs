@@ -353,9 +353,10 @@ pub fn run(cli: Cli) -> Result<()> {
         _ => "cli",
     };
     let actor = env("BRD_ACTOR").unwrap_or_else(|| agent.into());
-    let session = env("BRD_SESSION")
-        .or(codex)
+    // The agent's own id is what reaches it, so that goes before one made up for it.
+    let session = codex
         .or(claude)
+        .or_else(|| env("BRD_SESSION"))
         .unwrap_or_else(|| format!("{actor}@{}", place()));
     let mut store = Store::open(&db, actor)?;
     store.beat(&session)?;

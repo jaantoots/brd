@@ -915,9 +915,10 @@ impl Store {
                 &json!({"answer": answer}),
             )?;
             // Without a session on the item, the one that asked waits for it itself.
-            if is_you(tx.actor) && claims(&tx.tx)?.contains_key(&ask.item_id) {
+            let item = canonical(&tx.tx, ask.item_id)?;
+            if is_you(tx.actor) && claims(&tx.tx)?.contains_key(&item) {
                 let text = format!("answered \"{}\": {answer}", ask.question);
-                add_event(&tx.tx, ask.item_id, tx.actor, &text)?;
+                add_event(&tx.tx, item, tx.actor, &text)?;
             }
             ask_by_id(&tx.tx, ask_id)
         })
@@ -1182,12 +1183,18 @@ impl Store {
     /// Put back what a write replaced: unsent, it is dropped; sent, the reverse is queued.
     pub fn undo_op(&mut self, id: i64) -> Result<Option<Op>> {
         let op = self.op(id)?;
+        let undone = self.put_back(op.clone())?;
         if let (Write::Label(l), Some(pr)) = (&op.write, &op.target)
-            && matches!(op.state, OpState::Queued | OpState::Done)
+            && op.state != OpState::Failed
             && let Some(p) = self.pr(pr)?
         {
             self.did(op.item_id, &marked(&[p.id()], !l.on))?;
         }
+        Ok(undone)
+    }
+
+    fn put_back(&mut self, op: Op) -> Result<Option<Op>> {
+        let id = op.id;
         match op.state {
             OpState::Queued | OpState::Failed => {
                 self.drop_op(id)?;
@@ -1300,7 +1307,7 @@ impl Store {
     /// Store what a pass brought back, and bring the board's items in line with it.
     pub fn apply(&mut self, board: &Board, f: Fetched) -> Result<()> {
         self.write_as("sync", |tx| {
-            let before = claimed_rows(&tx.tx, board)?;
+            let before = claimed_rows(&tx.tx)?;
             let c = &tx.tx;
             for (source, error) in &f.states {
                 c.execute(
@@ -1381,7 +1388,7 @@ impl Store {
             if board.sources.synced() {
                 join(tx, board, &f)?;
             }
-            for after in claimed_rows(&tx.tx, board)? {
+            for after in claimed_rows(&tx.tx)? {
                 let was = before.iter().find(|r| r.id == after.id);
                 if let Some(text) = was.and_then(|was| events::news(was, &after)) {
                     add_event(&tx.tx, after.id, "github", &text)?;
@@ -2371,13 +2378,19 @@ pub fn marked(prs: &[PrId], on: bool) -> String {
     format!("marked {} {not}ready for approval", all.join(", "))
 }
 
-/// The board's items that a session is on.
-fn claimed_rows(c: &Connection, board: &Board) -> Result<Vec<Row>> {
+/// The items that a session is on, of any board: one board's sync reads PRs that another shows too.
+fn claimed_rows(c: &Connection) -> Result<Vec<Row>> {
     let claims = claims(c)?;
-    let any = (board_items(c, board.id)?.iter()).any(|i| claims.contains_key(&i.id));
-    let mut rows = if any { derive(c, board, None)? } else { vec![] };
-    rows.retain(|r| r.claim.is_some());
-    Ok(rows)
+    let mut boards = HashSet::new();
+    for id in claims.keys() {
+        boards.insert(item_by_id(c, *id)?.board_id);
+    }
+    let mut out = vec![];
+    for id in boards {
+        out.extend(derive(c, &board_by_id(c, id)?, None)?);
+    }
+    out.retain(|r| r.claim.is_some());
+    Ok(out)
 }
 
 fn stale_at(beat: &str) -> Option<String> {

@@ -391,9 +391,11 @@ fn joining_keeps_what_was_said_on_both() {
     assert_eq!(names(&s).len(), 1);
     let asks = s.row(ticket_item).unwrap().asks;
     assert_eq!(asks.len(), 2);
+    s.claim(ticket_item, "one", "w", false).unwrap();
     for a in asks {
         s.answer(a.id, "yes").unwrap();
     }
+    assert_eq!(lines(&s, "one").len(), 2);
     assert!(!s.row(ticket_item).unwrap().is(Is::Question));
 }
 
@@ -1396,4 +1398,49 @@ fn a_cleared_session_goes_on_with_its_claims_and_a_resumed_one_has_its_own() {
     assert_eq!(s.session_claims("two").unwrap(), [id]);
     s.enter(7, "three", false).unwrap();
     assert_eq!(s.session_claims("two").unwrap(), [id]);
+}
+
+#[test]
+fn a_session_hears_of_a_pr_that_another_board_read_first() {
+    let mut s = store();
+    let mut p = pr(1, "PA-1: a");
+    let id = add(&mut s, "It broke", &[&p.url]).id;
+    let read = |s: &mut Store, p: &Pr| {
+        let t = vec![ticket("PA-1", Phase::Progress)];
+        sync(s, vec![], t, vec![p.clone()]);
+    };
+    read(&mut s, &p);
+    s.claim(id, "one", "w", false).unwrap();
+    p.state = PrState::Merged;
+    read(&mut s, &p);
+    assert_eq!(
+        lines(&s, "one"),
+        ["#1: on GitHub, r#1 was merged; no PR is left open"]
+    );
+}
+
+#[test]
+fn an_undone_mark_is_told_only_when_there_was_one_to_undo() {
+    let mut s = store();
+    let p = pr(1, "PA-1: a");
+    let id = add(&mut s, "It broke", &[&p.url]).id;
+    let t = vec![ticket("PA-1", Phase::Progress)];
+    sync(&mut s, vec![], t, vec![p.clone()]);
+    s.claim(id, "one", "w", false).unwrap();
+    let mark = |s: &mut Store, ours| {
+        let l = Labelling {
+            name: "ready".into(),
+            on: true,
+        };
+        s.enqueue_label(id, &p.id().key(), l).unwrap();
+        let op = s.next_op().unwrap().unwrap();
+        s.finish_op(&op, Ok(OpDone::Labelled(p.clone(), ours)))
+            .unwrap();
+        s.undo_op(op.id).is_ok()
+    };
+    // It had the label already.
+    assert!(!mark(&mut s, false) && lines(&s, "one").is_empty());
+    assert!(mark(&mut s, true));
+    let told = ["#1: you marked r#1 no longer ready for approval"];
+    assert_eq!(lines(&s, "one"), told);
 }
