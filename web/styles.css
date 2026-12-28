@@ -1445,7 +1445,7 @@ section.file {
 .file-head {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
   height: var(--sticky);
   align-items: center;
   gap: 8px;
@@ -1516,6 +1516,12 @@ section.file.on > .file-head,
   color: var(--dim);
   background: var(--hover);
 }
+/* In sight for as long as its lines are. */
+.hunk > .hunk-head {
+  position: sticky;
+  top: var(--sticky);
+  z-index: 1;
+}
 .hunk-head .section {
   font: 12px/1.45 ui-monospace, Menlo, monospace;
   overflow: hidden;
@@ -1585,11 +1591,6 @@ section.file.on > .file-head,
 }
 .l.seen > code {
   opacity: 0.72;
-}
-/* What r marks, from its first line to its last. */
-.hunk.aim .l:not(.far) > b {
-  background: var(--cursor);
-  color: var(--dim);
 }
 .l.chosen > :not(i) {
   background: var(--cursor);
