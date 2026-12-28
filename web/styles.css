@@ -1104,6 +1104,9 @@ footer {
   white-space: pre-wrap;
   caret-color: var(--ink);
 }
+#prompt.sending {
+  color: var(--dim);
+}
 #prompt::placeholder {
   color: var(--dim);
   opacity: 1;

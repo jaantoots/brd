@@ -291,7 +291,7 @@ fn Prompt() -> impl IntoView {
         let away = m.item().is_some_and(|id| app.at() != Some(id));
         let on = row.map(|r| (r.name(), r.title.clone()));
         Some(view! {
-            <span class="turn">{ic(m.icon(), m.asks())}</span>
+            <span class="turn" class:pulse=move || app.sending.get()>{ic(m.icon(), m.asks())}</span>
             {on.map(|(k, t)| view! { <span class="key" class:away=away title=t>{k}</span> })}
             <span class="so-far" class:shown=matches!(m, Mode::Ticket(_) | Mode::Retry(_))>{so_far}</span>
         })
@@ -304,6 +304,8 @@ fn Prompt() -> impl IntoView {
             <textarea
                 id="prompt"
                 rows="1"
+                class:sending=move || app.sending.get()
+                aria-busy=move || app.sending.get().to_string()
                 spellcheck="false"
                 autocomplete="off"
                 aria-label=asks
@@ -337,7 +339,7 @@ fn Prompt() -> impl IntoView {
         none.map(|t| view! { <span class="words idle">{t}</span> })
     };
     let refused = move || {
-        let s = app.said.get().filter(|s| s.bad)?;
+        let s = app.said.get().filter(|s| s.bad && !app.sending.get())?;
         Some(view! { <span class="said bad">{note(&s.note)}</span> })
     };
     // What Enter would write, once another value is highlighted.

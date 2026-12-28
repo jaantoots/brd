@@ -121,7 +121,7 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
 - **Code comes over git.** GitHub says which commit a PR is compared with, and both are fetched without history into a bare
   repo for each on GitHub, in `$XDG_CACHE_HOME/brd`. Your checkouts are only read, to open a line in an editor.
 - **Threads and comments go to GitHub at once**, not as ops: they can't be recognised after a lost answer, so nothing is sent
-  again without you, and the text stays in the prompt until it is there. A comment on lines and a verdict carry the head
+  again without you, and the text stays in the prompt, dim, until it is there. A comment on lines and a verdict carry the head
   you looked at, and are refused once the PR has moved on.
 - **Threads and checks are read again when the sync sees the PR change.** Only while checks run, or for a PR on no
   board, does an open page ask GitHub by itself, once a minute.

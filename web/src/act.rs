@@ -364,8 +364,8 @@ impl App {
     /// The same for what the open prompt holds. It stays until that has worked, so a refusal
     /// loses nothing typed.
     pub fn send(self, id: i64, note: Note, f: impl Future<Output = api::Result<Back>> + 'static) {
-        if !self.sending.get_value() {
-            self.sending.set_value(true);
+        if !self.sending.get_untracked() {
+            self.sending.set(true);
             let from = (self.mode.get_untracked()).map(|m| (m, self.text.get_untracked()));
             self.perform(id, note, from, f);
         }
@@ -386,7 +386,7 @@ impl App {
         spawn_local(async move {
             let got = f.await;
             if let Some((m, text)) = from {
-                self.sending.set_value(false);
+                self.sending.set(false);
                 if got.is_ok() {
                     self.used(m, &text);
                 }
@@ -1073,15 +1073,15 @@ impl App {
     }
 
     fn create(self, s: Steps) {
-        if self.sending.get_value() {
+        if self.sending.get_untracked() {
             return;
         }
-        self.sending.set_value(true);
+        self.sending.set(true);
         let slug = self.slug();
         let from = self.mode.get_untracked();
         spawn_local(async move {
             let got = api::create(&slug, &mode::new_item(&s)).await;
-            self.sending.set_value(false);
+            self.sending.set(false);
             match got {
                 Ok(row) => {
                     if self.mode.get_untracked() == from {

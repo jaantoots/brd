@@ -192,7 +192,7 @@ pub struct App {
     /// A new item left half made.
     pub unfinished: StoredValue<Steps>,
     /// A prompt's text is being sent; it stays until that has worked.
-    pub sending: StoredValue<bool>,
+    pub sending: RwSignal<bool>,
     pub sent: StoredValue<Vec<Sent>>,
     cache: StoredValue<HashMap<String, Arc<Loaded>>>,
     cursors: StoredValue<HashMap<String, Sel>>,
@@ -261,7 +261,7 @@ impl App {
             diff_shown: StoredValue::default(),
             drafts: StoredValue::default(),
             unfinished: StoredValue::default(),
-            sending: StoredValue::new(false),
+            sending: RwSignal::new(false),
             sent: StoredValue::new(vec![]),
             cache: StoredValue::default(),
             cursors: StoredValue::default(),
