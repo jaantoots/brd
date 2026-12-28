@@ -1586,6 +1586,11 @@ section.file.on > .file-head,
 .l.seen > code {
   opacity: 0.72;
 }
+/* What r marks, from its first line to its last. */
+.hunk.aim .l:not(.far) > b {
+  background: var(--cursor);
+  color: var(--dim);
+}
 .l.chosen > :not(i) {
   background: var(--cursor);
 }

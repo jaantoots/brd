@@ -30,6 +30,18 @@ pub fn Page() -> impl IntoView {
     let app = use_app();
     let sheet = Memo::new_with_compare(move |_| app.sheet().map(Arc::new), |_, _| true);
     provide_context(sheet);
+    let aim: Aim = Memo::new(move |_| {
+        if app.review.chosen.with(Option::is_some) {
+            return None;
+        }
+        let at = app.review.at.get();
+        let hunk = sheet.with(|s| s.as_ref()?.hunk_at(at))?;
+        Some(At {
+            hunk: Some(hunk),
+            ..at
+        })
+    });
+    provide_context(aim);
     request_animation_frame(focus);
     Effect::new(move || {
         let title = sheet.with(|s| {
@@ -65,6 +77,9 @@ pub fn Page() -> impl IntoView {
 }
 
 type Shown = Memo<Option<Arc<Sheet>>>;
+
+/// The hunk that `r` marks; none while lines are chosen, as it marks those.
+type Aim = Memo<Option<At>>;
 
 /// The code has the keys that scroll.
 pub fn focus() {
@@ -699,6 +714,7 @@ fn gap_rows(app: App, f: &FileDiff, i: usize, gap: &Gap, text: &Text) -> (String
 fn Lines(o: Arc<Opened>, i: usize, h: usize) -> impl IntoView {
     let app = use_app();
     let sheet: Shown = expect_context();
+    let aim: Aim = expect_context();
     let key = o.pr.id().key();
     let of = {
         let o = o.clone();
@@ -855,6 +871,7 @@ fn Lines(o: Arc<Opened>, i: usize, h: usize) -> impl IntoView {
         <div
             class="hunk"
             class:on=move || app.review.at.get() == At { file: i, hunk: Some(h) }
+            class:aim=move || aim.get() == Some(At { file: i, hunk: Some(h) })
             id=format!("h-{i}-{h}")
             data-hunk=h.to_string()
             data-at=format!("{i}:{h}")

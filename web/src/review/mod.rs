@@ -646,9 +646,7 @@ impl App {
             self.toggle(ids);
             return self.review.chosen.set(None);
         }
-        // On a file's head: what of it is left first.
-        let left = |h: &Hunk| h.ids().any(|i| !s.marks.contains(i));
-        let hunk = at.hunk.or_else(|| f.hunks.iter().position(left));
+        let hunk = s.hunk_at(at);
         let ids: Vec<String> = match hunk.and_then(|h| f.hunks.get(h)) {
             Some(h) => h.ids().map(String::from).collect(),
             None => f.ids().map(String::from).collect(),
@@ -1047,6 +1045,13 @@ impl Sheet {
         f.ids().filter(|i| !self.marks.contains(*i)).count()
     }
 
+    /// The hunk that a mark is for: on a file's head, what of it is left first.
+    pub fn hunk_at(&self, at: At) -> Option<usize> {
+        let left = |h: &Hunk| h.ids().any(|i| !self.marks.contains(i));
+        let hunks = &self.opened.files.get(at.file)?.hunks;
+        at.hunk.or_else(|| hunks.iter().position(left))
+    }
+
     /// Whether the threads' lines are those of the code on screen.
     fn placed(&self) -> bool {
         (self.talk.as_ref()).is_some_and(|t| t.head_sha == self.opened.pr.head_sha)
@@ -1225,6 +1230,21 @@ mod tests {
             folds: HashMap::new(),
             kept: None,
         }
+    }
+
+    #[test]
+    fn a_mark_on_a_file_is_for_what_is_left_first() {
+        let mut s = sheet();
+        let head = |file| At { file, hunk: None };
+        assert_eq!(s.hunk_at(head(0)), None);
+        assert_eq!(s.hunk_at(head(1)), Some(0));
+        s.marks = Arc::new(["b0".to_string()].into());
+        assert_eq!(s.hunk_at(head(1)), Some(1));
+        let on = At {
+            file: 1,
+            hunk: Some(0),
+        };
+        assert_eq!(s.hunk_at(on), Some(0));
     }
 
     #[test]
