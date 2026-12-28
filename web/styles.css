@@ -1352,6 +1352,10 @@ button.cap:hover {
 }
 #files .of b {
   color: var(--ink);
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 #files .ln {
   padding-right: 12px;
