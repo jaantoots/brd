@@ -647,6 +647,11 @@ impl App {
             return self.review.chosen.set(None);
         }
         let hunk = s.hunk_at(at);
+        // What is folded is seen before it is marked.
+        if hunk.is_some() && s.folded(f) {
+            self.fold_file(at.file);
+            return self.go_to(At { hunk, ..at });
+        }
         let ids: Vec<String> = match hunk.and_then(|h| f.hunks.get(h)) {
             Some(h) => h.ids().map(String::from).collect(),
             None => f.ids().map(String::from).collect(),
