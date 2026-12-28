@@ -35,6 +35,13 @@ http-body-util = "0.1.5"
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
 
+# Debug info is most of target/: keep line numbers for our own backtraces, none for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # The web UI (wasm): size over speed.
 [profile.wasm]
 inherits = "release"
