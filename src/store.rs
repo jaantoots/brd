@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::review::Begun;
 use crate::sources::docs::{self, Tracks};
-use crate::{adf, links};
+use crate::{adf, events, links};
 use brd_model::derive::{Local, Me, Pushed, World, hash, project};
 use brd_model::review::{Marking, Progress};
 use brd_model::rules::Rules;
@@ -31,7 +31,7 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 pub struct Store {
     conn: Connection,
@@ -77,6 +77,16 @@ const YOURS: &str =
 
 pub fn is_you(actor: &str) -> bool {
     actor == "web" || actor == "cli" || actor.starts_with("cli:")
+}
+
+/// Something the session on an item is to be told.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub id: i64,
+    /// What the item goes by.
+    pub item: String,
+    pub actor: String,
+    pub text: String,
 }
 
 /// Everything one pass over a board's sources brought back. A source that failed is `None` and
@@ -673,6 +683,12 @@ impl Store {
                     c.beat
                 )));
             }
+            // It reads how things stand; the news was for the session before.
+            tx.tx.execute(
+                "UPDATE events SET told = '' WHERE item_id = ?1 AND told IS NULL AND actor = 'github'
+                 AND NOT EXISTS (SELECT 1 FROM claims WHERE item_id = ?1 AND session = ?2)",
+                params![item_id, session],
+            )?;
             let at = now();
             tx.tx.execute(
                 "INSERT INTO claims (item_id, actor, session, place, at, beat)
@@ -714,6 +730,109 @@ impl Store {
             .prepare("SELECT item_id FROM claims WHERE session = ?1 ORDER BY at")?;
         let rows = stmt.query_map([session], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- events ----
+
+    /// Say something to the session on an item, or to the next one that claims it.
+    pub fn say(&mut self, item_id: i64, text: &str) -> Result<()> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Error::BadRequest("there is nothing to say".into()));
+        }
+        self.note(item_id, &format!("said: {text}"))
+    }
+
+    /// Note what was done about an item, for the session on it. What an agent does isn't: it knows, or
+    /// says so.
+    pub fn did(&mut self, item_id: i64, what: &str) -> Result<()> {
+        match is_you(&self.actor) {
+            true => self.note(item_id, what),
+            false => Ok(()),
+        }
+    }
+
+    fn note(&mut self, item_id: i64, text: &str) -> Result<()> {
+        let item_id = canonical(&self.conn, item_id)?;
+        self.write(|tx| {
+            item_by_id(&tx.tx, item_id)?;
+            add_event(&tx.tx, item_id, tx.actor, text)
+        })
+    }
+
+    /// What sessions with a claim have yet to be told, or one of them, oldest first.
+    pub fn untold(&self, session: Option<&str>) -> Result<Vec<(String, Event)>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT c.session, e.id, e.item_id, e.actor, e.text
+             FROM events e JOIN claims c ON c.item_id = e.item_id
+             WHERE {UNTOLD} AND (?1 IS NULL OR c.session = ?1) ORDER BY e.id"
+        ))?;
+        let found = stmt
+            .query_map([session], |r| {
+                let e = Event {
+                    id: r.get(1)?,
+                    item: String::new(),
+                    actor: r.get(3)?,
+                    text: r.get(4)?,
+                };
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(2)?, e))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut names: HashMap<i64, String> = HashMap::new();
+        (found.into_iter())
+            .map(|(session, id, e)| {
+                let item = match names.get(&id) {
+                    Some(n) => n.clone(),
+                    None => self.row(id)?.name(),
+                };
+                names.insert(id, item.clone());
+                Ok((session, Event { item, ..e }))
+            })
+            .collect()
+    }
+
+    pub fn told(&mut self, ids: &[i64], session: &str) -> Result<()> {
+        self.write(|tx| {
+            for id in ids {
+                tx.tx.execute(
+                    "UPDATE events SET told = ?2 WHERE id = ?1",
+                    params![id, session],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The process is in this session now. `cleared`, it goes on with what the one before had claimed.
+    pub fn enter(&mut self, pid: u32, session: &str, cleared: bool) -> Result<()> {
+        let before = self.session_in(pid)?;
+        self.write(|tx| {
+            if let Some(before) = before.filter(|_| cleared) {
+                tx.tx.execute(
+                    "UPDATE claims SET session = ?2 WHERE session = ?1",
+                    [&before, session],
+                )?;
+            }
+            tx.tx.execute(
+                "INSERT INTO sessions (pid, id) VALUES (?1, ?2)
+                 ON CONFLICT (pid) DO UPDATE SET id = excluded.id",
+                params![pid, session],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn session_in(&self, pid: u32) -> Result<Option<String>> {
+        Ok((self.conn)
+            .query_row("SELECT id FROM sessions WHERE pid = ?1", [pid], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Whether a session is on any item.
+    pub fn claimed(&self) -> Result<bool> {
+        Ok(claims(&self.conn)?.values().any(|c| !c.stale))
     }
 
     /// Acknowledge an item, or with `None` forget that you did. Returns the previous mark, for undo.
@@ -795,6 +914,11 @@ impl Store {
                 Some(ask_id),
                 &json!({"answer": answer}),
             )?;
+            // Without a session on the item, the one that asked waits for it itself.
+            if is_you(tx.actor) && claims(&tx.tx)?.contains_key(&ask.item_id) {
+                let text = format!("answered \"{}\": {answer}", ask.question);
+                add_event(&tx.tx, ask.item_id, tx.actor, &text)?;
+            }
             ask_by_id(&tx.tx, ask_id)
         })
     }
@@ -1058,6 +1182,12 @@ impl Store {
     /// Put back what a write replaced: unsent, it is dropped; sent, the reverse is queued.
     pub fn undo_op(&mut self, id: i64) -> Result<Option<Op>> {
         let op = self.op(id)?;
+        if let (Write::Label(l), Some(pr)) = (&op.write, &op.target)
+            && matches!(op.state, OpState::Queued | OpState::Done)
+            && let Some(p) = self.pr(pr)?
+        {
+            self.did(op.item_id, &marked(&[p.id()], !l.on))?;
+        }
         match op.state {
             OpState::Queued | OpState::Failed => {
                 self.drop_op(id)?;
@@ -1170,6 +1300,7 @@ impl Store {
     /// Store what a pass brought back, and bring the board's items in line with it.
     pub fn apply(&mut self, board: &Board, f: Fetched) -> Result<()> {
         self.write_as("sync", |tx| {
+            let before = claimed_rows(&tx.tx, board)?;
             let c = &tx.tx;
             for (source, error) in &f.states {
                 c.execute(
@@ -1250,6 +1381,12 @@ impl Store {
             if board.sources.synced() {
                 join(tx, board, &f)?;
             }
+            for after in claimed_rows(&tx.tx, board)? {
+                let was = before.iter().find(|r| r.id == after.id);
+                if let Some(text) = was.and_then(|was| events::news(was, &after)) {
+                    add_event(&tx.tx, after.id, "github", &text)?;
+                }
+            }
             unhide_ended(tx, board)
         })
     }
@@ -1314,42 +1451,13 @@ impl Store {
         let id = canonical(&self.conn, id)?;
         let item = item_by_id(&self.conn, id)?;
         let board = board_by_id(&self.conn, item.board_id)?;
-        (self.derive(&board, Some(&item))?.pop())
+        (derive(&self.conn, &board, Some(&item))?.pop())
             .ok_or_else(|| Error::NotFound(format!("item #{id} not found")))
     }
 
     /// Every item of the board by status, the last changed first.
     pub fn rows(&self, board: &Board) -> Result<Vec<Row>> {
-        self.derive(board, None)
-    }
-
-    fn derive(&self, board: &Board, only: Option<&Item>) -> Result<Vec<Row>> {
-        let c = &self.conn;
-        with_world(c, board, |world| {
-            let started: HashSet<&str> = (world.tickets.values())
-                .filter(|t| !matches!(t.phase, Phase::Todo | Phase::Wont))
-                .filter_map(|t| t.parent.as_ref().map(|p| p.key.as_str()))
-                .collect();
-            let mut locals = locals(c)?;
-            let items = match only {
-                Some(i) => vec![i.clone()],
-                None => board_items(c, board.id)?,
-            };
-            let mut rows: Vec<Row> = items
-                .iter()
-                .map(|i| {
-                    let kids = i.ticket.as_deref().is_some_and(|k| started.contains(k));
-                    world.row(i, locals.remove(&i.id).unwrap_or_default(), kids)
-                })
-                .collect();
-            rows.sort_by(|a, b| {
-                let priority = |r: &Row| r.priority.unwrap_or(Priority::Medium);
-                (a.status.cmp(&b.status))
-                    .then_with(|| b.updated_at.cmp(&a.updated_at))
-                    .then_with(|| priority(a).cmp(&priority(b)))
-            });
-            Ok(rows)
-        })
+        derive(&self.conn, board, None)
     }
 
     pub fn detail(&self, id: i64) -> Result<Detail> {
@@ -1707,6 +1815,34 @@ fn with_world<T>(c: &Connection, board: &Board, f: impl FnOnce(&World) -> Result
     f(&world)
 }
 
+fn derive(c: &Connection, board: &Board, only: Option<&Item>) -> Result<Vec<Row>> {
+    with_world(c, board, |world| {
+        let started: HashSet<&str> = (world.tickets.values())
+            .filter(|t| !matches!(t.phase, Phase::Todo | Phase::Wont))
+            .filter_map(|t| t.parent.as_ref().map(|p| p.key.as_str()))
+            .collect();
+        let mut locals = locals(c)?;
+        let items = match only {
+            Some(i) => vec![i.clone()],
+            None => board_items(c, board.id)?,
+        };
+        let mut rows: Vec<Row> = items
+            .iter()
+            .map(|i| {
+                let kids = i.ticket.as_deref().is_some_and(|k| started.contains(k));
+                world.row(i, locals.remove(&i.id).unwrap_or_default(), kids)
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            let priority = |r: &Row| r.priority.unwrap_or(Priority::Medium);
+            (a.status.cmp(&b.status))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| priority(a).cmp(&priority(b)))
+        });
+        Ok(rows)
+    })
+}
+
 /// Hiding lasts until the item has ended, so that opened again it is back in sight.
 fn unhide_ended(tx: &mut Tx, board: &Board) -> Result<()> {
     let mut items = board_items(&tx.tx, board.id)?;
@@ -1757,10 +1893,12 @@ fn retire(tx: &mut Tx, from: i64, into: i64) -> Result<()> {
     }
     tx.tx
         .execute("DELETE FROM marks WHERE item_id = ?1", [from])?;
-    tx.tx.execute(
-        "UPDATE ops SET item_id = ?2 WHERE item_id = ?1",
-        [from, into],
-    )?;
+    for table in ["ops", "events"] {
+        tx.tx.execute(
+            &format!("UPDATE {table} SET item_id = ?2 WHERE item_id = ?1"),
+            [from, into],
+        )?;
+    }
     tx.tx.execute(
         "UPDATE aliases SET into_id = ?2 WHERE into_id = ?1",
         [from, into],
@@ -1827,6 +1965,7 @@ impl Tx<'_> {
             (4, include_str!("schema_v4.sql")),
             (5, include_str!("schema_v5.sql")),
             (6, include_str!("schema_v6.sql")),
+            (7, include_str!("schema_v7.sql")),
         ] {
             if version < n {
                 self.tx
@@ -2213,6 +2352,34 @@ fn claims(c: &Connection) -> Result<HashMap<i64, Claim>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// No session has it. Marking the item seen puts aside what you did, but not news.
+const UNTOLD: &str = "e.told IS NULL AND (e.actor = 'github'
+    OR e.at > COALESCE((SELECT m.at FROM marks m WHERE m.item_id = e.item_id), ''))";
+
+fn add_event(c: &Connection, item: i64, actor: &str, text: &str) -> Result<()> {
+    c.execute(
+        "INSERT INTO events (item_id, at, actor, text) VALUES (?1, ?2, ?3, ?4)",
+        params![item, now(), actor, text],
+    )?;
+    Ok(())
+}
+
+/// What was said of PRs' approval.
+pub fn marked(prs: &[PrId], on: bool) -> String {
+    let all: Vec<String> = prs.iter().map(PrId::short).collect();
+    let not = if on { "" } else { "no longer " };
+    format!("marked {} {not}ready for approval", all.join(", "))
+}
+
+/// The board's items that a session is on.
+fn claimed_rows(c: &Connection, board: &Board) -> Result<Vec<Row>> {
+    let claims = claims(c)?;
+    let any = (board_items(c, board.id)?.iter()).any(|i| claims.contains_key(&i.id));
+    let mut rows = if any { derive(c, board, None)? } else { vec![] };
+    rows.retain(|r| r.claim.is_some());
+    Ok(rows)
+}
+
 fn stale_at(beat: &str) -> Option<String> {
     let at = chrono::DateTime::parse_from_rfc3339(beat).ok()?.to_utc();
     let at = at + chrono::Duration::minutes(CLAIM_MINUTES);
@@ -2291,6 +2458,13 @@ fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
     }
     for op in ops_where(c, "state IN ('queued', 'sending', 'failed') AND ?1 > 0", 1)? {
         out.entry(op.item_id).or_default().ops.push(op);
+    }
+    let mut stmt = c.prepare(&format!(
+        "SELECT e.item_id, e.text FROM events e WHERE {UNTOLD} AND e.actor <> 'github' ORDER BY e.id"
+    ))?;
+    for r in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (id, text): (i64, String) = r?;
+        out.entry(id).or_default().untold.push(text);
     }
     for (id, pushed) in pushes(c)? {
         out.entry(id).or_default().pushed = Some(pushed);
@@ -2794,6 +2968,25 @@ fn item_history(c: &Connection, id: i64) -> Result<Vec<Activity>> {
                 field: kind,
                 from: Value::Null,
                 to,
+            }],
+        })
+    })? {
+        out.push(row?);
+    }
+    // What GitHub said is there as the changes to its PRs.
+    let mut stmt = c.prepare(
+        "SELECT at, actor, text FROM events WHERE item_id = ?1 AND actor <> 'github' AND text LIKE 'said: %'",
+    )?;
+    for row in stmt.query_map([id], |r| {
+        let text: String = r.get(2)?;
+        Ok(Activity {
+            at: r.get(0)?,
+            by: r.get(1)?,
+            on: "item".into(),
+            changes: vec![Change {
+                field: "said".into(),
+                from: Value::Null,
+                to: json!(text.trim_start_matches("said: ")),
             }],
         })
     })? {

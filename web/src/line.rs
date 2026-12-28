@@ -517,6 +517,7 @@ fn ListMap() -> impl IntoView {
         .collect();
     let signs = [
         Is::Question,
+        Is::Untold,
         Is::Differs,
         Is::Moved,
         Is::Pushed,

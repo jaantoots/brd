@@ -1,0 +1,19 @@
+{
+  "name": "brd",
+  "version": "0.1.0",
+  "description": "Tells a session what you do in brd, and what changes on GitHub, about the items it has claimed.",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "exec brd session-start", "timeout": 10 }] }
+    ]
+  },
+  "experimental": {
+    "monitors": [
+      {
+        "name": "events",
+        "command": "exec brd watch",
+        "description": "brd: what the user did there and what changed on GitHub; act on it as the brd skill says"
+      }
+    ]
+  }
+}

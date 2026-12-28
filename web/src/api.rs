@@ -153,6 +153,11 @@ pub async fn answer(ask: i64, text: &str) -> Result<Ask> {
     post(format!("/asks/{ask}/answer"), &json!({ "answer": text })).await
 }
 
+/// Say something to the agent on an item.
+pub async fn tell(id: i64, text: &str) -> Result<()> {
+    post(format!("/items/{id}/tell"), &json!({ "text": text })).await
+}
+
 /// The agents that can be started on an item, and where.
 pub async fn launch(id: i64) -> Result<Launch> {
     get(format!("/items/{id}/prompt")).await

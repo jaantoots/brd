@@ -67,6 +67,7 @@ pub fn misnamed(r: &Row) -> Option<&Drift> {
 pub fn key(r: &Row, is: Is) -> Option<Act> {
     Some(match is {
         Is::Question => Act::Reply,
+        Is::Untold => Act::Prompt,
         Is::Refused => Act::Retry,
         Is::Recurred => Act::GoSentry,
         Is::Due | Is::Waiting => Act::Hold,

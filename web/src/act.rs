@@ -95,11 +95,10 @@ impl App {
                     self.answer(id, a.id, option.clone());
                 }
             }
-            Act::Reply => {
-                if let Some(a) = facts::open_ask(r) {
-                    self.ask(Mode::Reply(id, a.id));
-                }
-            }
+            Act::Reply => self.ask(match facts::open_ask(r) {
+                Some(a) => Mode::Reply(id, a.id),
+                None => Mode::Tell(id),
+            }),
             Act::Link => self.ask(Mode::Link(id)),
             Act::Edit => {
                 let was = [r.title.clone(), r.brief.clone()];
@@ -913,7 +912,11 @@ impl App {
                 self.focus_back();
             }
             Mode::AnyPr => self.review_any(&typed),
-            Mode::Comment(_) | Mode::Prompt(_) | Mode::Reply(..) | Mode::Link(_)
+            Mode::Comment(_)
+            | Mode::Prompt(_)
+            | Mode::Reply(..)
+            | Mode::Tell(_)
+            | Mode::Link(_)
                 if typed.is_empty() => {}
             Mode::Prompt(id) => {
                 let all = untrack(|| self.choices());
@@ -942,6 +945,10 @@ impl App {
                     Ok(Back::No("the comment is on the ticket; delete it there"))
                 })
             }
+            Mode::Tell(id) => self.send(id, Note::new(icons::ANSWER, "said", &typed), async move {
+                api::tell(id, &typed).await?;
+                Ok(Back::No("say otherwise with i"))
+            }),
             Mode::Reply(id, ask) => {
                 let row = untrack(|| self.row_of(id));
                 match facts::to_answer(row.as_deref(), ask) {

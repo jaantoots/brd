@@ -85,6 +85,7 @@ to another group. `is:` filters by them.
 | fact | true when |
 |---|---|
 | `question` | an agent's ask is open |
+| `untold` | you said or did something for an agent, and no session has it |
 | `refused` | Jira refused a write |
 | `recurred` | a linked Sentry issue has fired since the item was closed or that was seen |
 | `waiting`, `due` | it waits on someone; the date it waited until has come |
@@ -132,7 +133,7 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
 ## Local state
 
 - **Claim.** `brd claim <ref>` says a session is on an item, with its worktree. It is a lease: any brd
-  command from that session renews it, and it goes stale after 30 minutes. One live claim per item;
+  command from that session renews it, as does `brd watch` for as long as the session is open, and it goes stale after 30 minutes. One live claim per item;
   taking over needs `--take`.
 - **Ask.** For what only you can settle: what the product should do, its scope or priority, or something an agent can't reach.
   Not for approving a design or an implementation choice, which belong in review. `brd ask <ref> "question" -o A -o B --default A` puts a question with options in front of
@@ -148,8 +149,26 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
   close says where the work went.
 - **Occurrence.** `brd seen <ref> [--at T] [--where eu]` adds a dated line, instead of a description
   that grows with each recurrence.
+- **Said.** `i` in the UI and `brd tell <ref>` say something to the session on an item; see below.
 - **Brief.** Only an item with no ticket or doc has one: what happens, in at most 280 characters. Evidence
   belongs on the ticket. Longer descriptions from before stay readable and can only be shortened.
+
+## Telling the session on an item
+
+Work outlives the turn that did it: a PR waits for an approval, then a merge. The session that did it knows most about what comes
+next, so brd wakes that one, by its claim, rather than running a bot.
+
+- **An event says whose doing it is.** `you marked api#3 ready for approval` and `you said: …` are your requests; `on GitHub, api#3 was
+  approved` is news. brd says no more: what follows from it, such as a post in Slack, is in the repo's instructions.
+- **"You" is the UI, or a shell that isn't an agent's.** An agent that runs `brd ready` isn't told of it.
+- **Few of them**, as each costs the session a turn. Of GitHub: approved, changes requested, more threads, failing CI, a conflict,
+  merged and closed, in one line for all that a sync brings. Nothing about drafts, which the session is still working on.
+- **Told once, and kept until then.** What you did without a session on the item shows as `no agent told`, and goes to the next one that
+  claims it; `e` puts it aside. News doesn't, as the next session reads how things stand.
+- **Claude Code** runs `brd watch` as a plugin's monitor, whose lines wake it. **Codex** gets a message from `brd serve`, by
+  `codex queue`, which arrives as if you had typed it. A closed session has it when it is resumed.
+- **A session that is cleared goes on** with what it had claimed. Its id changes and its monitor doesn't, so a hook notes which session
+  each process is in.
 
 ## Starting an agent
 
@@ -198,7 +217,7 @@ three times as long as the doc, so a long one ends at the last section that fits
 Append-only as before: `txns` groups revisions, `item_revs` and `board_revs` are full snapshots,
 `link_revs` and `entries` (occurrences, asks, answers) only grow. Triggers refuse updates. Not versioned,
 because they are caches or leases: `remotes` (last normalised fetch), `claims`, `marks` (seen),
-`ops`, `rules` (the last read `tracks.toml`), `pushes` (last projected description), `aliases` (items that turned out to be one), `slack_channels`. Each change of a remote's
+`ops`, `events` (what sessions are told), `sessions`, `rules` (the last read `tracks.toml`), `pushes` (last projected description), `aliases` (items that turned out to be one), `slack_channels`. Each change of a remote's
 normalised state is appended to `remote_revs`, which is the item's activity feed.
 
 DB path: `--db` > `$BRD_DB` > `$XDG_DATA_HOME/brd/brd.db`. A migration first writes
@@ -211,6 +230,8 @@ its note where the note says one; `waiting` items wait. Notes leave the current 
 **v4 → v5.** Items can be hidden.
 
 **v5 → v6.** `reviews` holds what you have reviewed of each PR. Not versioned, and never pruned.
+
+**v6 → v7.** `events` holds what sessions are told, and `sessions` which one a process is in.
 
 ## Credentials
 
@@ -230,7 +251,7 @@ Sources are set only from the CLI, since an exec source is a command.
 | POST | `/api/boards/:slug/sync` | fetch now |
 | GET | `/api/items/:id` | `Row` plus doc text, description, comments, activity |
 | PATCH | `/api/items/:id` | `{base_rev?, title?, brief?, waiting?, closed?, hidden?, deleted?}` |
-| POST | `/api/items/:id/{ack,unack,claim,release,seen,ask,links}` | |
+| POST | `/api/items/:id/{ack,unack,release,seen,ask,tell,links}` | |
 | POST | `/api/items/:id/{write,push,ticket,mark}` | a field, what the checks and doc say, a new ticket, PRs ready for approval |
 | GET, POST | `/api/items/:id/prompt` | the agents that can start on it and where; `{agent, workspace, text}` starts one |
 | POST | `/api/asks/:id/answer` | `{answer}` |
@@ -256,6 +277,7 @@ brd add <title> [--brief T] [-l url]     brd edit <ref> [--title T] [--brief T]
 brd link <ref> <url>                     brd unlink <link>
 brd claim|release <ref>                  brd ask <ref> <q> [-o A]… [--default A] [--wait]
 brd answer <ask> <text|n>                brd wait <ask>
+brd tell <ref> <text>                    brd watch             what happens on this session's items
 brd seen <ref> [text] [--at T] [--where W]
 brd hold <ref> <who> [--until DATE]      brd resume <ref>
 brd close <ref> <outcome> [KEY|url|who]  brd reopen <ref>      brd ack <ref>

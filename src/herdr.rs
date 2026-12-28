@@ -200,10 +200,7 @@ fn preface(r: &Row, prompt: &str) -> String {
 fn command(kind: &str) -> &'static str {
     match kind {
         "claude" => r#"claude "$BRD_PROMPT""#,
-        // Claude Code has a session id of its own for brd to tell claims apart by.
-        _ => {
-            r#"BRD_SESSION="herdr-$HERDR_PANE_ID" codex -c check_for_update_on_startup=false "$BRD_PROMPT""#
-        }
+        _ => r#"codex -c check_for_update_on_startup=false "$BRD_PROMPT""#,
     }
 }
 

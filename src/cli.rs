@@ -1,6 +1,7 @@
 //! Command-line interface. Works on the SQLite store directly; no server needed.
 
 use std::io::IsTerminal;
+use std::os::unix::process::parent_id;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
@@ -13,8 +14,11 @@ use serde_json::Value;
 use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
-use crate::{ops, review, server, sync};
+use crate::{events, ops, review, server, sync};
 use brd_model::*;
+
+/// How often a session that watches says that it is still there.
+const BEAT: Duration = Duration::from_secs(300);
 
 #[derive(Parser)]
 #[command(name = "brd", version, about = "Work across docs, Jira and GitHub, in one list", after_help = HELP)]
@@ -134,6 +138,10 @@ enum Cmd {
         #[arg(long)]
         timeout: Option<u64>,
     },
+    /// Say something to the agent on an item, or to the next one to claim it
+    Tell { reference: String, text: String },
+    /// Print what happens on the items this session claims, as it happens. The Claude Code plugin runs it
+    Watch,
     /// Record that it happened again
     Seen {
         reference: String,
@@ -243,6 +251,9 @@ enum Cmd {
         #[arg(long)]
         offline: bool,
     },
+    /// The Claude Code plugin's `SessionStart` hook
+    #[command(hide = true)]
+    SessionStart,
     #[command(hide = true)]
     Mv { _args: Vec<String> },
     #[command(hide = true)]
@@ -333,9 +344,18 @@ pub fn run(cli: Cli) -> Result<()> {
         let store = Store::open(&db, "web")?;
         return tokio::runtime::Runtime::new()?.block_on(server::serve(store, port, open, offline));
     }
-    let actor = env("BRD_ACTOR").unwrap_or_else(|| "cli".into());
+    // Codex first: one that Claude Code started has both.
+    let codex = env("CODEX_THREAD_ID").map(|t| format!("{}{t}", events::CODEX));
+    let claude = env("CLAUDE_CODE_SESSION_ID");
+    let agent = match (&codex, &claude) {
+        (Some(_), _) => "codex",
+        (_, Some(_)) => "claude",
+        _ => "cli",
+    };
+    let actor = env("BRD_ACTOR").unwrap_or_else(|| agent.into());
     let session = env("BRD_SESSION")
-        .or_else(|| env("CLAUDE_CODE_SESSION_ID"))
+        .or(codex)
+        .or(claude)
         .unwrap_or_else(|| format!("{actor}@{}", place()));
     let mut store = Store::open(&db, actor)?;
     store.beat(&session)?;
@@ -489,6 +509,48 @@ impl App {
         }
     }
 
+    /// Runs for as long as its session's process, and keeps the session's claims live.
+    fn watch(&self) -> Result<()> {
+        let pid = parent_id();
+        let (mut seen, mut beat) = (None, std::time::Instant::now());
+        // Whoever started it is gone, however that ended.
+        while parent_id() != 1 {
+            if let Err(e) = self.watch_once(pid, &mut seen, &mut beat) {
+                eprintln!("brd: {e}");
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        Ok(())
+    }
+
+    fn watch_once(
+        &self,
+        pid: u32,
+        seen: &mut Option<i64>,
+        beat: &mut std::time::Instant,
+    ) -> Result<()> {
+        let due = beat.elapsed() > BEAT;
+        let now = self.s().pulse()?;
+        if *seen == Some(now) && !due {
+            return Ok(());
+        }
+        let session = self.s().session_in(pid)?;
+        let session = session.unwrap_or_else(|| self.session.clone());
+        if due {
+            self.s().beat(&session)?;
+            *beat = std::time::Instant::now();
+        }
+        let all = self.s().untold(Some(&session))?;
+        if !all.is_empty() {
+            let lines: Vec<String> = all.iter().map(|(_, e)| events::line(e)).collect();
+            println!("{}", lines.join("\n"));
+            let ids: Vec<i64> = all.iter().map(|(_, e)| e.id).collect();
+            self.s().told(&ids, &session)?;
+        }
+        *seen = Some(now);
+        Ok(())
+    }
+
     fn run(&self, cmd: Cmd) -> Result<()> {
         let out = &self.out;
         match cmd {
@@ -522,7 +584,7 @@ impl App {
                 }
                 out.item(&d);
             }
-            Cmd::Brief => self.brief()?,
+            Cmd::Brief => self.brief(&self.session)?,
             Cmd::Log { reference, json } => {
                 let id = self.item(&reference)?;
                 let d = self.s().detail(id)?;
@@ -643,6 +705,24 @@ impl App {
                 println!("ask {ask}: {}", a.answer.unwrap_or_default());
             }
             Cmd::Wait { ask, timeout } => self.wait(ask, timeout)?,
+            Cmd::Tell { reference, text } => {
+                let id = self.item(&reference)?;
+                self.s().say(id, &text)?;
+                let row = self.s().row(id)?;
+                let to = row.claim.as_ref().map(|c| c.actor.clone());
+                let to = to.unwrap_or_else(|| "the next agent to claim it".into());
+                println!("{}: for {to}", row.name());
+            }
+            Cmd::Watch => self.watch()?,
+            Cmd::SessionStart => {
+                let text = std::io::read_to_string(std::io::stdin())?;
+                let start: Value = serde_json::from_str(&text).context("the hook's input")?;
+                let id = start["session_id"].as_str().context("no session_id")?;
+                let cleared = start["source"] == "clear";
+                self.s().enter(parent_id(), id, cleared)?;
+                // Not every directory has a board, which is nothing to tell.
+                let _ = self.brief(id);
+            }
             Cmd::Seen {
                 reference,
                 text,
@@ -1045,11 +1125,11 @@ impl App {
         self.send(queued)
     }
 
-    fn brief(&self) -> Result<()> {
+    fn brief(&self, session: &str) -> Result<()> {
         // Outside a board's directory there is still the branch, and what is claimed.
         let slug = self.slug();
         let here = branch().and_then(|b| self.s().find(None, &b).ok()?.first().copied());
-        let mine = self.s().session_claims(&self.session)?;
+        let mine = self.s().session_claims(session)?;
         let mut none = true;
         for (label, ids) in [
             ("This branch's item", here.into_iter().collect::<Vec<_>>()),

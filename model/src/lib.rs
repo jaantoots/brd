@@ -438,6 +438,8 @@ pub enum Status {
 pub enum Is {
     /// An agent's question is open.
     Question,
+    /// What you said or did is for an agent, and none has it yet.
+    Untold,
     /// Jira or GitHub refused a write.
     Refused,
     /// A linked Sentry issue has fired since the item was closed.
@@ -727,6 +729,7 @@ impl Is {
     pub fn words(self) -> &'static str {
         match self {
             Self::Question => "question",
+            Self::Untold => "no agent told",
             Self::Refused => "write refused",
             Self::Recurred => "fired again",
             Self::Due => "waited until",

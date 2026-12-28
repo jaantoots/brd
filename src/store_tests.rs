@@ -1279,3 +1279,121 @@ fn a_pr_read_ahead_isnt_begun() {
     s.opened(&p, &["a"], true).unwrap();
     assert_eq!(super::progress(&s.conn).unwrap().len(), 1);
 }
+
+fn lines(s: &Store, session: &str) -> Vec<String> {
+    let all = s.untold(Some(session)).unwrap();
+    all.iter().map(|(_, e)| events::line(e)).collect()
+}
+
+#[test]
+fn the_session_on_an_item_is_told_what_you_did_once() {
+    let mut s = store();
+    let id = add(&mut s, "It broke", &[]).id;
+    let other = add(&mut s, "Other", &[]).id;
+    s.say(id, " look at the logs first\n").unwrap();
+    s.say(other, "not for it").unwrap();
+    assert!(s.row(id).unwrap().is(Is::Untold));
+
+    // What nobody had goes to the one that claims it.
+    s.claim(id, "one", "w", false).unwrap();
+    assert_eq!(lines(&s, "one"), ["#1: you said: look at the logs first"]);
+    let ids: Vec<i64> = (s.untold(None).unwrap().iter())
+        .map(|(_, e)| e.id)
+        .collect();
+    s.told(&ids, "one").unwrap();
+    assert!(lines(&s, "one").is_empty() && !s.row(id).unwrap().is(Is::Untold));
+
+    let ask = |s: &mut Store, id| {
+        let a = NewAsk {
+            question: "Which?".into(),
+            ..Default::default()
+        };
+        s.ask(id, a).unwrap().id
+    };
+    let (a, b) = (ask(&mut s, id), ask(&mut s, other));
+    s.answer(a, "the first").unwrap();
+    assert_eq!(lines(&s, "one"), ["#1: you answered \"Which?\": the first"]);
+    // Nobody is on that one: its asker waits for the answer.
+    s.mark(other, Some(&now())).unwrap();
+    s.answer(b, "none").unwrap();
+    assert!(!s.row(other).unwrap().is(Is::Untold));
+
+    // An agent's words are its own, and what it does isn't told.
+    s.actor = "codex".into();
+    s.did(id, "marked r#1 ready for approval").unwrap();
+    s.say(id, "the schema changed").unwrap();
+    assert_eq!(
+        lines(&s, "one")[1..],
+        ["#1: codex said: the schema changed"]
+    );
+}
+
+#[test]
+fn seen_puts_aside_what_you_said_to_nobody() {
+    let mut s = store();
+    let id = add(&mut s, "It broke", &[]).id;
+    s.say(id, "never mind").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    s.mark(id, Some(&now())).unwrap();
+    assert!(!s.row(id).unwrap().is(Is::Untold));
+    s.claim(id, "one", "w", false).unwrap();
+    assert!(lines(&s, "one").is_empty());
+}
+
+#[test]
+fn the_session_on_an_item_is_told_what_changed_on_github() {
+    let mut s = store();
+    let t = || vec![ticket("PA-1", Phase::Progress)];
+    let (mut a, mut b) = (pr(1, "PA-1: a"), pr(2, "PA-1: b"));
+    let read = |s: &mut Store, a: &Pr, b: &Pr| {
+        sync(s, vec![], t(), vec![a.clone(), b.clone()]);
+    };
+    read(&mut s, &a, &b);
+    let id = s.find(None, "PA-1").unwrap()[0];
+
+    // Nobody to tell.
+    a.threads = 1;
+    read(&mut s, &a, &b);
+    s.claim(id, "one", "w", false).unwrap();
+    assert!(lines(&s, "one").is_empty());
+
+    // A draft is still being worked on.
+    b.state = PrState::Draft;
+    read(&mut s, &a, &b);
+    b.ci = Ci::Fail;
+    (a.review, a.threads) = (Review::Approved, 3);
+    read(&mut s, &a, &b);
+    assert_eq!(
+        lines(&s, "one"),
+        ["PA-1: on GitHub, r#1 was approved; r#1 has 3 open threads"]
+    );
+    // It isn't for you to do anything about, and the next session sees for itself.
+    assert!(!s.row(id).unwrap().is(Is::Untold));
+    s.claim(id, "two", "w", true).unwrap();
+    assert!(lines(&s, "two").is_empty());
+
+    a.state = PrState::Merged;
+    read(&mut s, &a, &b);
+    b.state = PrState::Merged;
+    read(&mut s, &a, &b);
+    assert_eq!(
+        lines(&s, "two"),
+        [
+            "PA-1: on GitHub, r#1 was merged",
+            "PA-1: on GitHub, r#2 was merged; no PR is left open"
+        ]
+    );
+}
+
+#[test]
+fn a_cleared_session_goes_on_with_its_claims_and_a_resumed_one_has_its_own() {
+    let mut s = store();
+    let id = add(&mut s, "It broke", &[]).id;
+    s.enter(7, "one", false).unwrap();
+    s.claim(id, "one", "w", false).unwrap();
+    s.enter(7, "two", true).unwrap();
+    assert_eq!(s.session_in(7).unwrap().as_deref(), Some("two"));
+    assert_eq!(s.session_claims("two").unwrap(), [id]);
+    s.enter(7, "three", false).unwrap();
+    assert_eq!(s.session_claims("two").unwrap(), [id]);
+}

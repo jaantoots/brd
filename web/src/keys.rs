@@ -123,7 +123,7 @@ pub const KEYS: &[Key] = keys! {
     ["."] Unread "next new" "next item that changed since you looked" always;
     ["1" "2" "3" "4" "5" "6" "7" "8" "9"] Choose "answer" "answer the question with an option"
         |c| row(c, |r| facts::open_ask(r).is_some_and(|a| !a.options.is_empty()));
-    ["i"] Reply "reply" "answer the question in words" |c| row(c, |r| facts::open_ask(r).is_some());
+    ["i"] Reply "say" "answer the question in words, or tell the agent something" item;
     ["s"] Status "status" "set the ticket's status" ticket;
     ["a"] Assign "assign" "assign the ticket" ticket;
     ["p"] Priority "priority" "set the priority, in the doc and on the ticket"
@@ -138,7 +138,7 @@ pub const KEYS: &[Key] = keys! {
     ["x"] Close "close" "close with an outcome, or reopen"
         |c| row(c, |_| c.local);
     ["H"] Hide "hide" "hide until it closes, or bring back" |c| row(c, |r| r.status != Status::Closed);
-    ["e"] Ack "seen" "mark seen, until something changes" |c| row(c, |r| r.unread || r.is(Is::Recurred));
+    ["e"] Ack "seen" "mark seen, until something changes" |c| row(c, |r| r.unread || r.is(Is::Recurred) || r.is(Is::Untold));
     ["="] Diff "diff" "what the doc changes in Jira; again to write it"
         |c| row(c, |r| r.key.is_some() && (r.stage.is_some() || r.drift.iter().any(|d| d.fix.is_some())));
     ["R"] Retry "retry" "try the refused write again; shown first" |c| row(c, |r| facts::failed(r).next().is_some());

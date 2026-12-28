@@ -279,7 +279,7 @@ pub fn against(d: &Drift) -> AnyView {
 pub fn weight(is: Is) -> &'static str {
     match is {
         Is::Refused | Is::Recurred => "bad",
-        Is::Question | Is::Due | Is::Differs | Is::Moved | Is::Pushed => "warn",
+        Is::Question | Is::Untold | Is::Due | Is::Differs | Is::Moved | Is::Pushed => "warn",
         _ => "",
     }
 }
@@ -309,7 +309,7 @@ fn notes(app: App, r: &Row) -> impl IntoView + use<> {
                     (move || time::ago(app.now.get(), &last)).into_any()
                 }
                 Is::Differs => r.drift.iter().map(against).collect::<Vec<_>>().into_any(),
-                Is::Waiting | Is::Due => text(f.target.clone().unwrap_or_default()),
+                Is::Untold | Is::Waiting | Is::Due => text(f.target.clone().unwrap_or_default()),
                 _ => ().into_any(),
             };
             view! {

@@ -1,6 +1,7 @@
 mod adf;
 mod cli;
 mod creds;
+mod events;
 mod herdr;
 mod links;
 mod ops;

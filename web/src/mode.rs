@@ -113,6 +113,8 @@ pub enum Mode {
     Prompt(i64),
     /// On an item, to one of its questions.
     Reply(i64, i64),
+    /// To the agent on an item, or the next one.
+    Tell(i64),
     HoldOn(i64),
     HoldUntil(i64, String),
     Outcome(i64),
@@ -162,8 +164,10 @@ impl Mode {
 
     /// Its text can have line breaks.
     pub fn lines(&self) -> bool {
-        matches!(self, Self::Comment(_) | Self::Prompt(_) | Self::Say(..))
-            || matches!(self, Self::Edit(_, _, s) if s.at == 1)
+        matches!(
+            self,
+            Self::Comment(_) | Self::Prompt(_) | Self::Tell(_) | Self::Say(..)
+        ) || matches!(self, Self::Edit(_, _, s) if s.at == 1)
     }
 
     /// The item it is about; the prompt stays on it wherever the cursor goes.
@@ -175,6 +179,7 @@ impl Mode {
             | Self::Comment(id)
             | Self::Prompt(id)
             | Self::Reply(id, _)
+            | Self::Tell(id)
             | Self::HoldOn(id)
             | Self::HoldUntil(id, _)
             | Self::Outcome(id)
@@ -203,6 +208,7 @@ impl Mode {
             Self::Comment(id) => Some(format!("comment {id}")),
             Self::Prompt(id) => Some(format!("prompt {id}")),
             Self::Reply(_, ask) => Some(format!("reply {ask}")),
+            Self::Tell(id) => Some(format!("tell {id}")),
             Self::Say(_, pr, to) => Some(match to {
                 To::Thread(id, _) => format!("thread {id}"),
                 // The lines chosen can move; the words are for the same thing.
@@ -265,7 +271,7 @@ impl Mode {
             Self::Assign(_) => icons::PERSON,
             Self::Comment(_) => icons::THREAD,
             Self::Prompt(_) => icons::WORKING,
-            Self::Reply(..) => icons::ANSWER,
+            Self::Reply(..) | Self::Tell(_) => icons::ANSWER,
             Self::HoldOn(_) | Self::HoldUntil(..) => icons::WAIT,
             Self::Outcome(_) | Self::Went(..) => icons::CLOSE_OUT,
             Self::Ticket(_) => icons::JIRA,
@@ -296,6 +302,7 @@ impl Mode {
             Self::Comment(_) => "comment, as markdown; shift ⏎ for a new line".into(),
             Self::Prompt(_) => "prompt a new agent; tab chooses which".into(),
             Self::Reply(..) => "answer".into(),
+            Self::Tell(_) => "tell the agent on it, or the next one".into(),
             Self::HoldOn(_) => "waiting on whom, or what".into(),
             Self::HoldUntil(..) => "until: 12-28, mon, +3 or nothing".into(),
             Self::Outcome(_) => "closed as".into(),
@@ -303,7 +310,7 @@ impl Mode {
             Self::Went(..) => "ticket key or URL".into(),
             Self::Ticket(_) => "⏎ creates this ticket".into(),
             Self::Retry(_) => String::new(),
-            Self::Mark(_) => "ready for approval".into(),
+            Self::Mark(_) => "ready for approval; its agent is told".into(),
             Self::Prs(_) => "open which".into(),
             Self::Link(_) => "link: a URL, or a ticket key".into(),
             Self::Say(_, pr, to) => match to {

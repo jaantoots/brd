@@ -23,11 +23,11 @@ use tokio_stream::wrappers::WatchStream;
 use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
-use crate::{herdr, ops, review, sync};
+use crate::{events, herdr, ops, review, sync};
 use brd_model::review::{EditAt, Marking, Opened, Say, Talk};
 use brd_model::*;
 
-/// How often sources are read while a page is open, and while none is.
+/// How often sources are read while a page is open or a session is on an item, and otherwise.
 const SYNC_WATCHED: Duration = Duration::from_secs(60);
 const SYNC_IDLE: Duration = Duration::from_secs(600);
 
@@ -191,6 +191,7 @@ pub async fn serve(store: Store, port: u16, open: bool, offline: bool) -> anyhow
         tokio::spawn(sender(state.clone()));
         tokio::spawn(reader(state.clone()));
         tokio::spawn(follower(state.clone()));
+        tokio::spawn(teller(state.clone()));
     }
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
@@ -223,11 +224,12 @@ async fn sender(st: AppState) {
     }
 }
 
-/// Reads the sources on a clock, faster while a page is open.
+/// Reads the sources on a clock, faster while someone wants to know.
 async fn reader(st: AppState) {
     let mut last: Option<tokio::time::Instant> = None;
     loop {
-        let every = if st.pages.load(Ordering::Relaxed) > 0 {
+        let claimed = || st.store.lock().expect("store lock").claimed();
+        let every = if st.pages.load(Ordering::Relaxed) > 0 || claimed().unwrap_or(false) {
             SYNC_WATCHED
         } else {
             SYNC_IDLE
@@ -277,6 +279,25 @@ async fn follower(st: AppState) {
             eprintln!("brd: reviews: {e}");
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Tells Codex sessions what happened. Claude Code runs `brd watch` for itself.
+async fn teller(st: AppState) {
+    let mut failed = HashMap::new();
+    loop {
+        let store = st.store.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let done = events::tell_codex(&store, &mut failed);
+            (done, failed)
+        })
+        .await;
+        let Ok((done, still)) = done else { return };
+        failed = still;
+        if let Err(e) = done {
+            eprintln!("brd: events: {e}");
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
@@ -398,6 +419,11 @@ async fn prompt(
     in_herdr(&st, id, move |r, b| herdr::launch(r, b, &p)).await
 }
 
+#[derive(Deserialize)]
+struct Tell {
+    text: String,
+}
+
 #[derive(Default, Deserialize)]
 struct Ack {
     /// The mark to put back; absent acknowledges now.
@@ -438,6 +464,10 @@ async fn item_act(
                     let a: Ack = read(body)?;
                     s.mark(id, a.at.as_deref())?;
                     Ok(Value::Null)
+                }
+                "tell" => {
+                    let t: Tell = read(body)?;
+                    s.say(id, &t.text).map(|()| Value::Null)
                 }
                 "release" => s.release(id).map(|()| Value::Null),
                 "seen" => s.add_occurrence(id, read(body)?).map(|()| Value::Null),
@@ -510,12 +540,14 @@ pub fn mark(s: &mut Store, id: i64, m: &MarkRequest) -> store::Result<Vec<Op>> {
             row.name()
         )));
     }
-    let mut ops = vec![];
+    let (mut ops, mut prs) = (vec![], vec![]);
     for p in chosen {
         let name = p.mark.clone().expect("only those with one are chosen");
         let l = Labelling { name, on: m.on };
         ops.extend(s.enqueue_label(id, &p.pr.id().key(), l)?);
+        prs.push(p.pr.id());
     }
+    s.did(id, &store::marked(&prs, m.on))?;
     Ok(ops)
 }
 

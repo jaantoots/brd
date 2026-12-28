@@ -19,6 +19,8 @@ pub struct Local {
     pub claim: Option<Claim>,
     pub asks: Vec<Ask>,
     pub ops: Vec<Op>,
+    /// What no session has been told.
+    pub untold: Vec<String>,
     pub seen: Vec<Occurrence>,
     /// When you last acknowledged it.
     pub acked_at: Option<String>,
@@ -480,6 +482,12 @@ impl<'a> World<'a> {
             asks.first().map(|a| a.by.clone()),
             None,
             asks.len(),
+        );
+        say(
+            Is::Untold,
+            local.untold.last().cloned(),
+            None,
+            local.untold.len(),
         );
         let failed: Vec<&Op> = (local.ops.iter())
             .filter(|o| o.state == OpState::Failed)

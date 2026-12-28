@@ -102,6 +102,7 @@ icons! {
 pub fn fact(is: Is) -> Icon {
     match is {
         Is::Question => ANSWER,
+        Is::Untold => WORKING,
         Is::Refused => RETRY,
         Is::Recurred => RECURRED,
         Is::Due => CHASE,
