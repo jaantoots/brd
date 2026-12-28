@@ -9,6 +9,15 @@ make install                 # needs rustup and trunk
 brd serve --open             # http://127.0.0.1:7777, `?` for the keys
 ```
 
+On macOS, `make agent` has launchd run the server instead: from login on, and again if it dies. Stop any `brd serve` of your own
+first, as it has the port. After that `make install` also restarts it, and `make restart` does only that. It logs to
+`~/Library/Logs/brd.log`. A tool that the server runs (`gh`, `codex`, `herdr`, an editor) has to be on the `PATH` in
+[com.jaan.brd.plist](com.jaan.brd.plist); run `make agent` again after a change there. To remove it:
+
+```
+launchctl bootout gui/$(id -u)/com.jaan.brd && rm ~/Library/LaunchAgents/com.jaan.brd.plist
+```
+
 ## Boards
 
 `echo '<json>' | brd board sources <slug> --set` says where a board's items come from. Run `brd sync` once to fill it.
