@@ -229,8 +229,11 @@ impl<'a> World<'a> {
                 Some(Shows::OutOfDraft) => true,
                 _ => false,
             };
-        let moved = label.is_some_and(|l| l.at.as_ref().is_some_and(|at| p.written_at > *at));
-        let pushed = (self.progress.get(&p.id().key())).is_some_and(|r| r.moved && !r.done());
+        let progress = self.progress.get(&p.id().key());
+        // Once you have reviewed all of it, what came after the label is no news.
+        let moved = label.is_some_and(|l| l.at.as_ref().is_some_and(|at| p.written_at > *at))
+            && !progress.is_some_and(|r| r.done());
+        let pushed = progress.is_some_and(|r| r.moved && !r.done());
         let asked = !self.mine(p)
             && self
                 .me

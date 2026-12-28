@@ -100,7 +100,8 @@ recorded where the approver and everyone's tools can see it, so brd holds nothin
 keeps a repo's PRs from holding up the rest of the item.
 
 `m` in the UI and `brd ready <ref>` put the label on your PRs that are out of draft. A commit written after the label shows as
-`moved`; the label stays, as an approver's comments lead to commits too, and a rebase doesn't count.
+`moved` until you have reviewed all of the PR's code; the label stays, as an approver's comments lead to commits too, and a
+rebase doesn't count.
 
 ## Reviewing code
 
@@ -111,6 +112,8 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
   rebase or a force push only what is new is left, an edited line comes back with its two neighbours, and a change that is
   reverted and made again is still reviewed. Another option to `git diff`, or another way to hash, would unmark
   everything, so neither changes.
+- **What is reviewed is out of the way, not out of reach.** `J` and `K` go through the files as listed. A reviewed one opens
+  while you are on it, and is put away when you go to another or press Escape.
 - **The code changes when you say so.** A push shows as `new code` on the page, and `g` reads it.
 - **What is left is counted on the server**, also for PRs that aren't open, once you have begun them. `Pushed` is
   true when one has moved since you last had it open and has lines you haven't reviewed.

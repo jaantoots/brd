@@ -82,6 +82,7 @@ icons! {
     CONFLICT r#"<path d="M8 2.200L14.500 13.500h-13zM8 6.500v3.500"/><path class="f" d="M7.250 11h1.500v1.300h-1.500z"/>"#
     SEEN r#"<path d="M2.500 13.500h11M5 11V4M9 11V7M13 11V2.500"/>"#
     UP r#"<path d="M8 13.500V3M4 7l4-4 4 4"/>"#
+    COMMIT r#"<circle cx="8" cy="8" r="3"/><path d="M1.500 8H5M11 8h3.500"/>"#
     REFRESH r#"<path d="M13.300 8a5.300 5.300 0 1 1-1.700-3.900M13.400 1.700v3h-3"/>"#
     UNDO r#"<path d="M3 6.500h6.500a3.600 3.600 0 0 1 0 7.200H6M6 3L2.700 6.500 6 10"/>"#
     FIND r#"<circle cx="6.800" cy="6.800" r="4.300"/><path d="M10 10l4 4"/>"#
@@ -113,7 +114,7 @@ pub fn fact(is: Is) -> Icon {
         Is::Threads => ADDRESS,
         Is::Approved => APPROVED,
         Is::Ready => REVIEW,
-        Is::Moved => REFRESH,
+        Is::Moved => COMMIT,
         Is::Pushed => CODE,
         Is::ReviewAsked => REVIEW_PR,
         Is::Out => PR,

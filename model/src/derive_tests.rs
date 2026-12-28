@@ -729,6 +729,23 @@ fn ready_for_approval_is_said_as_each_repo_says_it() {
         (r.status, facts(&r)),
         (Status::Approval, vec![Is::Moved, Is::Ready])
     );
+    // Until you have reviewed all of its code.
+    let (me, p) = (
+        me(),
+        of("storefront", 1, labelled(x(), "2026-12-18T00:00:00.000Z")),
+    );
+    let remotes = [Remote::Pr(p.clone())];
+    let mut w = World::new(&me, true, &remotes, NOW);
+    w.rules = rules();
+    for (left, is) in [(1, vec![Is::Moved, Is::Ready]), (0, vec![Is::Ready])] {
+        let progress = Progress {
+            total: 2,
+            left,
+            moved: false,
+        };
+        w.progress.insert(p.id().key(), progress);
+        assert_eq!(w.pr_facts(&p), is);
+    }
     // One PR that isn't holds the item back, wherever it is.
     assert_eq!(
         see(&[ready.clone(), of("admin", 2, x())]).status,

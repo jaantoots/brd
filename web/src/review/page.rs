@@ -715,8 +715,9 @@ fn Lines(o: Arc<Opened>, i: usize, h: usize) -> impl IntoView {
     };
     let at = (o.files[i].path.clone(), h);
     let whole = Memo::new(move |_| {
-        let hide = sheet.with(|s| s.as_ref().is_some_and(|s| s.hide));
-        !hide || app.review.whole.with(|w| w.contains(&at))
+        let all = |s: &Sheet| !s.hide || s.kept.as_ref() == Some(&at.0);
+        sheet.with(|s| s.as_ref().is_none_or(|s| all(s)))
+            || app.review.whole.with(|w| w.contains(&at))
     });
     let threads = {
         let of = of.clone();

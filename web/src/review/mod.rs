@@ -62,8 +62,8 @@ pub struct Review {
     chosen: RwSignal<Option<Chosen>>,
     /// Files you folded or unfolded yourself, by path.
     folds: RwSignal<HashMap<String, bool>>,
-    /// Files shown though reviewed.
-    kept: RwSignal<HashSet<String>>,
+    /// The file shown though reviewed, until you go to another.
+    kept: RwSignal<Option<String>>,
     /// Hunks shown whole though reviewed, and lines shown of the gaps, from above and from below.
     whole: RwSignal<HashSet<(String, usize)>>,
     gaps: RwSignal<HashMap<(String, usize), (u32, u32)>>,
@@ -163,7 +163,7 @@ impl App {
             rv.about.set(None);
             rv.filter.set(String::new());
             rv.folds.update(HashMap::clear);
-            rv.kept.update(HashSet::clear);
+            rv.kept.set(None);
             rv.whole.update(HashSet::clear);
             rv.gaps.update(HashMap::clear);
             if let Some(id) = &now {
@@ -486,11 +486,9 @@ impl App {
             Do::Next => self.step_to(&s.stops(false), at, true),
             Do::Prev => self.step_to(&s.stops(false), at, false),
             Do::NextFile | Do::PrevFile => {
-                let heads: Vec<At> = (s.shown().into_iter())
-                    .map(|file| At { file, hunk: None })
-                    .collect();
-                // From inside a file, up is to its own head.
-                self.step_to(&heads, at, act == Do::NextFile);
+                if let Some(file) = s.beside_file(at, act == Do::NextFile) {
+                    self.open_file(file);
+                }
             }
             Do::NextLeft | Do::PrevLeft => self.next_left(&s, at, act == Do::NextLeft),
             Do::Toggle | Do::ToggleFile
@@ -517,7 +515,7 @@ impl App {
             },
             Do::Hide => {
                 rv.hide.update(|h| *h = !*h);
-                rv.kept.update(HashSet::clear);
+                rv.kept.set(None);
                 rv.whole.update(HashSet::clear);
                 if let Some(st) = storage() {
                     let _ = match rv.hide.get_untracked() {
@@ -562,13 +560,15 @@ impl App {
         }
     }
 
-    /// The choice of lines, the filter, the map, then the page.
+    /// The choice of lines, the thread, a reviewed file, the filter, the map, then the page.
     fn leave_review(self) {
         let rv = self.review;
         if rv.chosen.get_untracked().is_some() {
             rv.chosen.set(None);
         } else if rv.thread.get_untracked().is_some() {
             rv.thread.set(None);
+        } else if rv.kept.with_untracked(Option::is_some) {
+            rv.kept.set(None);
         } else if !rv.filter.with_untracked(String::is_empty) {
             rv.filter.set(String::new());
         } else if self.map.get_untracked() {
@@ -581,8 +581,18 @@ impl App {
 
     pub fn go_to(self, at: At) {
         self.review.thread.set(None);
+        self.put_away(at.file);
         self.review.at.set(at);
         page::scroll_to(Some(at));
+    }
+
+    /// The reviewed file that was open, on the way to another.
+    fn put_away(self, to: usize) {
+        let kept = self.review.kept;
+        let path = (self.sheet_now()).and_then(|s| Some(s.opened.files.get(to)?.path.clone()));
+        if kept.with_untracked(|k| k.is_some() && *k != path) {
+            kept.set(None);
+        }
     }
 
     fn step_to(self, stops: &[At], at: At, down: bool) {
@@ -611,6 +621,9 @@ impl App {
     /// On from what was just reviewed, to what is left.
     fn after(self, file: usize, hunk: Option<usize>) {
         if let Some(s) = self.sheet_now() {
+            if s.opened.files.get(file).is_some_and(|f| s.left(f) == 0) {
+                self.review.kept.set(None);
+            }
             let hunk = hunk.or(Some(usize::MAX));
             self.next_left(&s, At { file, hunk }, true);
         }
@@ -747,9 +760,7 @@ impl App {
             return;
         };
         if s.hide && s.left(f) == 0 {
-            (self.review.kept).update(|k| _ = k.insert(f.path.clone()));
-            let all = (0..f.hunks.len()).map(|h| (f.path.clone(), h));
-            self.review.whole.update(|w| w.extend(all));
+            self.review.kept.set(Some(f.path.clone()));
         }
         self.go_to(At { file, hunk: None });
     }
@@ -812,6 +823,7 @@ impl App {
         let path = t.path.clone();
         self.review.folds.update(|f| _ = f.insert(path, false));
         self.review.thread.set(Some(t.id.clone()));
+        self.put_away(at.file);
         self.review.at.set(*at);
         page::scroll_to_thread(*at, t.id.clone());
     }
@@ -1027,7 +1039,7 @@ pub struct Sheet {
     filter: String,
     hide: bool,
     folds: HashMap<String, bool>,
-    kept: HashSet<String>,
+    kept: Option<String>,
 }
 
 impl Sheet {
@@ -1105,17 +1117,37 @@ impl Sheet {
         out
     }
 
-    /// Files that the filter and what is reviewed leave.
-    pub fn shown(&self) -> Vec<usize> {
-        let on = |f: &FileDiff| {
-            let left = self.left(f);
-            (left > 0 || !self.hide || self.kept.contains(&f.path) || self.talked(f))
-                && code::matches(&self.filter, f, left)
-        };
+    /// Files that the filter leaves, as they are listed.
+    fn listed(&self) -> impl DoubleEndedIterator<Item = usize> {
         (self.opened.files.iter().enumerate())
-            .filter(|(_, f)| on(f))
+            .filter(|(_, f)| code::matches(&self.filter, f, self.left(f)))
             .map(|(i, _)| i)
+    }
+
+    /// Of those, the ones that what is reviewed leaves.
+    pub fn shown(&self) -> Vec<usize> {
+        let on = |f: &FileDiff| !self.hide || self.left(f) > 0 || self.is_kept(f) || self.talked(f);
+        self.listed()
+            .filter(|i| on(&self.opened.files[*i]))
             .collect()
+    }
+
+    fn is_kept(&self, f: &FileDiff) -> bool {
+        self.kept.as_ref() == Some(&f.path)
+    }
+
+    /// The next or previous file of the list. One that is out of the way opens before it is passed,
+    /// and from inside a file, up is to its own head.
+    fn beside_file(&self, at: At, down: bool) -> Option<usize> {
+        let inside = at.hunk.is_some();
+        if down {
+            let passed = self.shown().contains(&at.file);
+            let next = |i: &usize| *i > at.file || *i == at.file && !passed;
+            self.listed().find(next).or(self.listed().next_back())
+        } else {
+            let prev = |i: &usize| *i < at.file || *i == at.file && inside;
+            self.listed().rfind(prev).or(self.listed().next())
+        }
     }
 
     pub fn folded(&self, f: &FileDiff) -> bool {
@@ -1141,7 +1173,7 @@ impl Sheet {
             }
             for (i, h) in f.hunks.iter().enumerate() {
                 let talked = || self.open_on(f, h).next().is_some();
-                if is_left(h) || !left && (!self.hide || talked()) {
+                if is_left(h) || !left && (!self.hide || self.is_kept(f) || talked()) {
                     out.push(At {
                         file,
                         hunk: Some(i),
@@ -1150,5 +1182,75 @@ impl Sheet {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three files of two hunks, the first and the last of them reviewed.
+    fn sheet() -> Sheet {
+        let line = |id: String| DiffLine {
+            kind: Kind::New,
+            old: None,
+            new: Some(1),
+            text: String::new(),
+            noeol: false,
+            id,
+        };
+        let file = |f: &str| FileDiff {
+            path: f.into(),
+            hunks: (0..2)
+                .map(|h| Hunk {
+                    lines: vec![line(format!("{f}{h}"))],
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let marks = ["a0", "a1", "c0", "c1"].map(String::from);
+        Sheet {
+            opened: Arc::new(Opened {
+                pr: crate::marks::tests::pr("a", 1, None).pr,
+                merge_base: String::new(),
+                files: ["a", "b", "c"].map(file).into(),
+                reviewed: vec![],
+                before: None,
+            }),
+            marks: Arc::new(marks.into()),
+            talk: None,
+            filter: String::new(),
+            hide: true,
+            folds: HashMap::new(),
+            kept: None,
+        }
+    }
+
+    #[test]
+    fn files_out_of_the_way_open_one_at_a_time() {
+        let mut s = sheet();
+        let head = |file| At { file, hunk: None };
+        let on = |file, h| At {
+            file,
+            hunk: Some(h),
+        };
+        assert_eq!(s.shown(), [1]);
+        // The first is listed and not shown: down opens it before it is passed.
+        assert_eq!(s.beside_file(head(0), true), Some(0));
+        s.kept = Some("a".into());
+        assert_eq!(s.shown(), [0, 1]);
+        assert_eq!(s.stops(false), [on(0, 0), on(0, 1), on(1, 0), on(1, 1)]);
+        assert_eq!(s.stops(true), [on(1, 0), on(1, 1)]);
+        assert_eq!(s.beside_file(on(0, 1), true), Some(1));
+        assert_eq!(s.beside_file(on(0, 1), false), Some(0));
+        s.kept = None;
+        assert_eq!(s.beside_file(on(1, 0), true), Some(2));
+        assert_eq!(s.beside_file(head(1), false), Some(0));
+        // At the ends it stays, and the filter holds.
+        s.kept = Some("c".into());
+        assert_eq!(s.beside_file(head(2), true), Some(2));
+        s.filter = "b".into();
+        assert_eq!(s.beside_file(head(2), true), Some(1));
     }
 }

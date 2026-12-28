@@ -62,8 +62,8 @@ macro_rules! keys {
 pub const KEYS: &[Key] = keys! {
     ["j" "ArrowDown"] Next "down" "next hunk";
     ["k" "ArrowUp"] Prev "up" "previous hunk";
-    ["J"] NextFile "file ↓" "next file";
-    ["K"] PrevFile "file ↑" "previous file";
+    ["J"] NextFile "file ↓" "next file, also a reviewed one";
+    ["K"] PrevFile "file ↑" "previous file, also a reviewed one";
     ["n"] NextLeft "next left" "next hunk with lines to review";
     ["N"] PrevLeft "prev left" "previous hunk with lines to review";
     ["r"] Toggle "reviewed" "mark the chosen lines or the hunk as reviewed, or no longer";

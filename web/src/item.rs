@@ -342,7 +342,8 @@ fn pr(
         _ => None,
     };
     let conflict = (p.pr.conflict).then(|| sign(icons::CONFLICT, "conflict".into()));
-    let moved = (p.is.contains(&Is::Moved)).then(|| sign(icons::REFRESH, Is::Moved.words().into()));
+    let moved =
+        (p.is.contains(&Is::Moved)).then(|| sign(icons::fact(Is::Moved), Is::Moved.words().into()));
     let threads = (p.pr.threads > 0).then(|| {
         let n = p.pr.threads;
         view! { <span class="threads">{ic(icons::THREAD, "open threads")}<span>{n}</span></span> }

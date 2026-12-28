@@ -453,7 +453,7 @@ pub enum Is {
     Conflict,
     Changes,
     Threads,
-    /// Committed to since it was marked ready for approval.
+    /// Committed to since it was marked ready for approval, and you haven't reviewed all of it.
     Moved,
     /// Pushed to since you last had its code open, with lines you haven't reviewed.
     Pushed,
@@ -737,7 +737,7 @@ impl Is {
             Self::Conflict => "conflict",
             Self::Changes => "changes requested",
             Self::Threads => "threads open",
-            Self::Moved => "changed since marked",
+            Self::Moved => "commits since marked ready",
             Self::Pushed => "new code to review",
             Self::Approved => "approved",
             Self::Ready => "ready for approval",
