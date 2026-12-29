@@ -341,9 +341,10 @@ fn pr(
         }
         _ => None,
     };
-    let conflict = (p.pr.conflict).then(|| sign(icons::CONFLICT, "conflict".into()));
+    let warn = |i: Icon, t: &str| view! { <span class="sign warn">{sign(i, t.into())}</span> };
+    let conflict = (p.pr.conflict).then(|| warn(icons::CONFLICT, "conflict"));
     let moved =
-        (p.is.contains(&Is::Moved)).then(|| sign(icons::fact(Is::Moved), Is::Moved.words().into()));
+        (p.is.contains(&Is::Moved)).then(|| warn(icons::fact(Is::Moved), Is::Moved.words()));
     let threads = (p.pr.threads > 0).then(|| {
         let n = p.pr.threads;
         view! { <span class="threads">{ic(icons::THREAD, "open threads")}<span>{n}</span></span> }
@@ -391,8 +392,8 @@ fn pr(
             {first.then(|| view! { <span class="repo">{p.pr.repo.clone()}</span> })}
             {read}
             {threads}
-            <span class="sign warn">{moved}</span>
-            <span class="sign warn">{conflict}</span>
+            {moved}
+            {conflict}
             <span class="sign">{ci}</span>
             {review.map(|(class, i, t)| view! { <span class=format!("sign {class}")>{sign(i, t)}</span> })}
         </a>
