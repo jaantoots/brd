@@ -15,7 +15,7 @@ const TALK: &str = "id headRefOid bodyHTML author{login} \
     minimizedReason comments{totalCount}}} \
     commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename \
     ...on CheckRun{name status conclusion detailsUrl isRequired(pullRequestNumber:$n) \
-    checkSuite{workflowRun{workflow{name}}}} \
+    checkSuite{workflowRun{runNumber event workflow{name}}}} \
     ...on StatusContext{context state targetUrl isRequired(pullRequestNumber:$n)}}}}}}} \
     reviewThreads(first:100){...T}";
 const THREADS: &str = "fragment T on PullRequestReviewThreadConnection{pageInfo{hasNextPage endCursor} \
@@ -136,7 +136,19 @@ fn gist(words: &Value) -> String {
 }
 
 fn checks(all: &Value) -> Vec<Check> {
+    // GitHub also lists the runs that a newer run of the workflow replaced, often by cancelling them.
+    let replaced = |c: &Value| {
+        let old = &c["checkSuite"]["workflowRun"];
+        nodes(all).any(|d| {
+            let new = &d["checkSuite"]["workflowRun"];
+            d["name"] == c["name"]
+                && new["workflow"] == old["workflow"]
+                && new["event"] == old["event"]
+                && new["runNumber"].as_u64() > old["runNumber"].as_u64()
+        })
+    };
     let mut out: Vec<Check> = nodes(all)
+        .filter(|c| !replaced(c))
         .map(|c| {
             let s = |k: &str| c[k].as_str().unwrap_or_default();
             let run = c["__typename"] == "CheckRun";
@@ -343,6 +355,32 @@ mod tests {
             ("deploy", CheckState::Failed),
             ("e2e", CheckState::Running),
             ("lint", CheckState::Passed),
+        ];
+        assert_eq!(got, want.map(|(n, s)| (n.to_string(), s)));
+    }
+
+    #[test]
+    fn a_newer_run_replaces_a_check() {
+        let check = |run: u32, event: &str, name: &str, conclusion: &str| {
+            json!({"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion,
+                "checkSuite": {"workflowRun": {"runNumber": run, "event": event, "workflow": {"name": "CI"}}}})
+        };
+        let all = json!({"nodes": [
+            check(8, "pull_request", "review", "SUCCESS"),
+            check(7, "pull_request", "review", "CANCELLED"),
+            check(7, "pull_request", "gone", "CANCELLED"),
+            check(7, "push", "review", "FAILURE"),
+            check(8, "pull_request", "twice", "FAILURE"),
+            check(8, "pull_request", "twice", "SUCCESS")]});
+        let got: Vec<_> = (checks(&all).into_iter())
+            .map(|c| (c.name, c.state))
+            .collect();
+        let want = [
+            ("CI / review", CheckState::Failed),
+            ("CI / twice", CheckState::Failed),
+            ("CI / gone", CheckState::Cancelled),
+            ("CI / review", CheckState::Passed),
+            ("CI / twice", CheckState::Passed),
         ];
         assert_eq!(got, want.map(|(n, s)| (n.to_string(), s)));
     }
