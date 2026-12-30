@@ -1,20 +1,20 @@
 .PHONY: web build install agent restart dev dev-web test check
 
-# rust-toolchain.toml needs rustup's cargo; Homebrew keeps it off PATH. macOS make ignores
-# this PATH when it runs simple commands without a shell, which a non-default SHELL prevents.
-SHELL := /bin/bash
+# rust-toolchain.toml needs rustup's cargo, which Homebrew keeps off PATH, behind its own if that is installed.
+# macOS make looks up a simple command on the PATH it was started with, not this one, so cargo is called by its path.
 export PATH := $(shell brew --prefix rustup 2>/dev/null)/bin:$(PATH)
+CARGO := $(shell PATH="$(PATH)"; command -v cargo)
 
 web:
 	cd web && trunk build --release --cargo-profile wasm --locked
 
 build: web
-	cargo build --release
+	$(CARGO) build --release
 	@echo "binary: target/release/brd"
 
 # Builds the web UI first: the release binary embeds web/dist at compile time.
 install: web
-	cargo install --path . --locked
+	$(CARGO) install --path . --locked
 	@if launchctl print $(AGENT) >/dev/null 2>&1; then $(MAKE) restart; fi
 
 # The server, kept running by launchd (macOS). It logs to ~/Library/Logs/brd.log.
@@ -41,8 +41,8 @@ dev-web:
 	cd web && trunk watch
 
 test:
-	cargo test --workspace
-	cargo clippy --workspace --all-targets -- -D warnings
+	$(CARGO) test --workspace
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
 
 check: test
-	cargo fmt --all --check
+	$(CARGO) fmt --all --check
