@@ -5,7 +5,7 @@ from track docs, Jira, GitHub and Sentry; brd keeps only what they can't: who is
 decided, what you have seen, and work without a ticket. [DESIGN.md](DESIGN.md) says how and why.
 
 ```
-make install                 # needs rustup and trunk
+make install                 # needs trunk, and rustup's cargo first on the PATH
 brd serve --open             # http://127.0.0.1:7777, `?` for the keys
 ```
 
