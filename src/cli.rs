@@ -203,7 +203,7 @@ enum Cmd {
         #[arg(long)]
         off: bool,
     },
-    /// Put an item's PRs in draft, or one PR (`repo#n`); take them out only when the user decides so
+    /// Put an item's PRs in draft, or one PR (`repo#n`), or take them out
     Draft {
         reference: String,
         /// Take them out of draft

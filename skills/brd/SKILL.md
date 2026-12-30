@@ -15,7 +15,7 @@ report progress in it. Start with `brd ls` or `brd show <ref>`; `brd --help` has
   easy to undo; otherwise stop there. The answer comes to you as below; without a claim, `brd wait` for it.
 - `set`, `comment`, `ticket` and `push` change the team's Jira: use them only where you would be allowed to edit Jira directly.
   Always give `push` a ref; without one it writes every disagreement on the board.
-- `brd ready` and `brd draft --off` only when the user says that a PR is ready for approval or to leave draft, and `brd hide` only when they want an item out of sight.
+- `brd ready` only when the user says that a PR is ready for approval, and `brd hide` only when they want an item out of sight.
 
 ## What brd tells you
 
