@@ -142,8 +142,8 @@ pub const KEYS: &[Key] = keys! {
     ["="] Diff "diff" "what the doc changes in Jira; again to write it"
         |c| row(c, |r| r.key.is_some() && (r.stage.is_some() || r.drift.iter().any(|d| d.fix.is_some())));
     ["R"] Retry "retry" "try the refused write again; shown first" |c| row(c, |r| facts::failed(r).next().is_some());
-    ["z"] Undo "undo" "undo the last change" |c| c.undo;
-    ["u"] Release "release" "release the agent's claim" |c| row(c, |r| r.claim.is_some());
+    ["u" "z"] Undo "undo" "undo the last change" |c| c.undo;
+    ["U"] Release "release" "release the agent's claim" |c| row(c, |r| r.claim.is_some());
     ["d"] Drop "drop" "drop the refused write" |c| row(c, |r| facts::failed(r).next().is_some());
     ["n"] New "new" "new item" |c| c.local;
     ["E"] Edit "edit" "edit a local item's title and brief" |c| row(c, |r| r.kind == "local");
@@ -222,7 +222,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("r", "R"),
         ("t", ""),
         ("y", "Y"),
-        ("u", ""),
+        ("u", "U"),
         ("i", ""),
         ("o", "O"),
         ("p", "P"),

@@ -193,7 +193,7 @@ A write is an **op**, kept in the database until Jira confirms it: `queued → s
 Its ticket is fixed when it is asked for. One process sends at a time, holding a file lock that ends with it, so an op
 left `sending` was abandoned and the next sender settles it by what Jira shows. Before writing, the ticket is read; if the
 field no longer holds the value the op started from, nothing is written and the op fails saying so. If the answer is lost, the
-ticket is read again, and a new ticket is recognised by a property it was created with; nothing is resent without you. `z`
+ticket is read again, and a new ticket is recognised by a property it was created with; nothing is resent without you. `u`
 undoes a field change, unless someone has changed the field since. A description isn't undone from here, as markdown can't hold
 all it may have had; Jira's history can.
 
@@ -318,4 +318,4 @@ the meaning, with words on hover and in `?`.
   filter hides can't be acted on.
 - **The cursor stays on its item**, also when that moves to another group. `.` goes to the next one that changed.
 - **What can't be undone is shown first.** A new ticket and a description are previewed before they are
-  written; the line says when `z` takes the last change back.
+  written; the line says when `u` takes the last change back.

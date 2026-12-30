@@ -114,8 +114,8 @@ fn Says() -> impl IntoView {
         app.said.get().map(|s| {
             let undo = s.undo.then(|| {
                 view! {
-                    <button tabindex="-1" title=tip(Act::Undo) on:click=move |_| app.run(Act::Undo, "z")>
-                        <kbd>"z"</kbd>
+                    <button tabindex="-1" title=tip(Act::Undo) on:click=move |_| app.run(Act::Undo, "u")>
+                        <kbd>"u"</kbd>
                         " undo"
                     </button>
                 }

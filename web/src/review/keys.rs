@@ -1,4 +1,5 @@
-//! The keys of the review page. They act on code, so they are other than those of the list.
+//! The keys of the review page. Most act on code, so they are other than those of the list; undo, browse
+//! and edit are the same.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Do {
@@ -76,8 +77,8 @@ pub const KEYS: &[Key] = keys! {
     ["]"] Up "next PR" "next PR of the item";
     ["["] Down "prev PR" "previous PR of the item";
     ["/"] Filter "files" "filter files: words, *.ts, is:todo, !test";
-    ["o"] Editor "editor" "open the line in your editor";
-    ["b"] Browse "browse" "open the PR on GitHub";
+    ["E"] Editor "editor" "open the line in your editor";
+    ["o"] Browse "browse" "open the PR on GitHub";
     ["f"] Failed "failed" "open the check that failed, or choose which";
     ["O"] AnyPr "any PR" "review any PR, by its URL or repo#n";
     ["y"] CopyRef "copy" "copy the path and lines";
@@ -116,7 +117,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("", ""),
         ("q", ""),
         ("", ""),
-        ("e", ""),
+        ("e", "E"),
         ("r", "R"),
         ("t", "T"),
         ("y", "Y"),
@@ -146,7 +147,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("x", ""),
         ("c", ""),
         ("v", ""),
-        ("b", ""),
+        ("", ""),
         ("n", "N"),
         ("m", "M"),
         ("", ""),
@@ -172,5 +173,17 @@ mod tests {
             assert!(k.keys.iter().any(|k| caps.contains(k)), "{}", k.name);
         }
         assert!(caps.iter().all(|c| c.is_empty() || find(c).is_some()));
+    }
+
+    #[test]
+    fn what_the_list_has_too_is_on_the_same_key() {
+        use crate::keys::{self, Act};
+        for (here, there) in [
+            (Do::Undo, Act::Undo),
+            (Do::Browse, Act::Browse),
+            (Do::Editor, Act::Edit),
+        ] {
+            assert_eq!(of(here).keys, keys::of(there).keys);
+        }
     }
 }

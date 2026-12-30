@@ -819,7 +819,7 @@ impl App {
 
     // ---- the line ----
 
-    /// `item` is what it is about; `undo` says that `z` takes it back.
+    /// `item` is what it is about; `undo` says that `u` takes it back.
     pub fn tell(self, item: Option<i64>, note: Note, bad: bool, undo: bool) {
         let from = self.next_round();
         self.about.set_value(Some(About {
