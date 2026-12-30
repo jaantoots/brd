@@ -22,7 +22,7 @@ report progress in it. Start with `brd ls` or `brd show <ref>`; `brd --help` has
 While you have a claim, what happens on the item comes to you by itself. You needn't poll, and you can end your turn.
 In the desktop app it comes as feedback from a hook, which means the same.
 
-- `PA-12: you marked api#3 ready for approval`, `PA-12: you took api#3 out of draft`, `PA-12: you said: …`: "you" is the user, who did this in brd to reach you. It is
+- `PA-12: you marked api#3 ready for approval`, `PA-12: you said: …`: "you" is the user, who did this in brd to reach you. It is
   their request, as good as typed here. Do it now, with what the repo's instructions say follows from it, and don't ask whether to.
 - `PA-12: on GitHub, api#3 was approved`: take the next step that is yours. Fix failing CI and conflicts, answer threads and
   changes requested, and once all is merged do what the repo's instructions want done then. If nothing follows, say so in a line.

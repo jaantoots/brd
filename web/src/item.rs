@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use brd_model::*;
+use brd_model::{Write, *};
 use leptos::prelude::*;
 
 use crate::app::{App, Beside, Pane, Place, use_app};
@@ -329,7 +329,10 @@ fn pr(
         )),
         (_, Review::Changes) => Some(("warn", icons::CHANGES, "changes requested".into())),
         _ if p.is.contains(&Is::Ready) => {
-            let l = p.mark.as_deref().and_then(|m| p.pr.label(m));
+            let l = match &p.mark {
+                Some(Write::Label(l)) => p.pr.label(&l.name),
+                _ => None,
+            };
             let at = l.and_then(|l| Some(time::stamp_of(l.at.as_deref()?)));
             let by = l.and_then(|l| l.by.clone());
             let title = Some("ready for approval".to_string())

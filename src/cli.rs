@@ -196,10 +196,11 @@ enum Cmd {
     },
     /// Comment on the ticket (markdown)
     Comment { reference: String, text: String },
-    /// Label an item's PRs as ready for approval, or one PR (`repo#n`); only when the user decides so
+    /// Mark an item's PRs as ready for approval, or one PR (`repo#n`), as its repo says it: by a label or by
+    /// leaving draft; only when the user decides so
     Ready {
         reference: String,
-        /// Take the label off again
+        /// No longer ready
         #[arg(long)]
         off: bool,
     },

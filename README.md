@@ -65,7 +65,7 @@ An `exec` source is a command that prints JSON lines, each a small state on an i
 Claude Code it is also a plugin, which starts each session with `brd brief`. A session is told apart by the agent's own id for it, for another
 agent `$BRD_SESSION`, and `$BRD_ACTOR` names the agent otherwise than `claude` or `codex`.
 
-The session that has claimed an item is told what you do about it, such as `m`, `D` or an answer, what you say to it with `i`, and
+The session that has claimed an item is told what you do about it, such as `m` or an answer, what you say to it with `i`, and
 what changes on its PRs. Claude Code watches for that itself; Codex needs `brd serve` running, with `codex` on its path. What should
 follow, say in the repo's `AGENTS.md`: "When the user marks a track's PRs ready for approval, post the review request."
 Codex's sandbox has to allow writes to the database's folder: add `~/.local/share/brd`, as a full path, to `writable_roots` under

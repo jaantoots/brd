@@ -316,7 +316,7 @@ impl Mode {
             Self::Ticket(_) => "⏎ creates this ticket".into(),
             Self::Retry(_) => String::new(),
             Self::Mark(_) => "ready for approval; its agent is told".into(),
-            Self::Draft(_) => "draft or not; its agent is told".into(),
+            Self::Draft(_) => "draft or not".into(),
             Self::Prs(_) => "open which".into(),
             Self::Link(_) => "link: a URL, or a ticket key".into(),
             Self::Say(_, pr, to) => match to {
@@ -831,11 +831,10 @@ mod tests {
         use crate::marks::tests::pr;
         let mut r = row(1);
         r.prs = (1..=5).map(|n| pr("a", n, None)).collect();
-        for p in &mut r.prs[..4] {
-            p.mark = Some("ready".into());
+        for p in &mut r.prs[..3] {
+            p.mark = Some(Write::Draft(false));
         }
         r.prs[2].is = vec![Is::Ready];
-        r.prs[3].is = vec![Is::Approved];
         let all = choices(&Mode::Mark(1), &known(Some(&r), &[], ""));
         let key = |n: u64| format!("pr:o/a#{n}");
         let picks: Vec<Pick> = all.into_iter().map(|c| c.pick).collect();

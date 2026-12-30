@@ -133,7 +133,7 @@ pub const KEYS: &[Key] = keys! {
     ["P"] Prompt "prompt" "prompt a new agent on the item, in herdr" item;
     ["t"] Ticket "ticket" "create its ticket in Jira; shown first"
         |c| row(c, |r| r.key.is_none() && r.kind != "pr" && facts::misnamed(r).is_none()) && c.jira.is_some_and(|j| j.project.is_some());
-    ["m"] Mark "mark ready" "label its PRs ready for approval; shown first"
+    ["m"] Mark "mark ready" "mark its PRs ready for approval; shown first"
         |c| row(c, |r| facts::markable(r) != (vec![], vec![]));
     ["D"] Draft "draft" "take its PRs out of draft, or make them drafts; shown first"
         |c| row(c, |r| facts::draftable(r) != (vec![], vec![]));

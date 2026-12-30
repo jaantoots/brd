@@ -525,10 +525,10 @@ pub fn push(s: &mut Store, id: i64, p: &PushRequest) -> store::Result<Vec<Op>> {
 
 /// Say that an item's PRs are ready for approval, or no longer: those named, or all that can be.
 pub fn mark(s: &mut Store, id: i64, m: &MarkRequest) -> store::Result<Vec<Op>> {
-    let why = "it is a draft, approved, not yours, or its repo doesn't use the label";
-    write_on_prs(s, id, &m.prs, why, |p| {
-        let name = (p.mark.clone()).filter(|_| p.pr.review != Review::Approved)?;
-        Some(Write::Label(Labelling { name, on: m.on }))
+    let why = "it is approved, closed, not yours, a draft that waits for a label, or in a repo without approvals";
+    write_on_prs(s, id, &m.prs, why, |p| match m.on {
+        true => p.mark.clone(),
+        false => p.mark.as_ref()?.reverse(),
     })
 }
 
@@ -564,18 +564,17 @@ fn write_on_prs(
         }
     }
     chosen.retain(|(p, _)| named.is_empty() || named.contains(&p.key()));
-    let Some((_, first)) = chosen.first().cloned() else {
+    if chosen.is_empty() {
         return Err(store::Error::BadRequest(format!(
             "{} has no PR to change",
             row.name()
         )));
-    };
+    }
     let mut ops = vec![];
     for (p, w) in &chosen {
         ops.extend(s.enqueue_on_pr(id, &p.key(), w.clone())?);
     }
-    let prs: Vec<PrId> = chosen.into_iter().map(|(p, _)| p).collect();
-    s.did(id, &store::said_of(&prs, &first))?;
+    s.did_to_prs(id, &chosen)?;
     Ok(ops)
 }
 

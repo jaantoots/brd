@@ -1422,6 +1422,40 @@ fn a_session_hears_of_a_pr_that_another_board_read_first() {
 }
 
 #[test]
+fn leaving_draft_is_told_as_ready_where_the_repo_says_it_so() {
+    let mut s = store();
+    let mut drafts = vec![];
+    for (n, repo) in [(1, "infra"), (2, "admin"), (3, "internal-documentation")] {
+        let mut p = pr(n, "PA-1: a");
+        (p.repo, p.state) = (repo.into(), PrState::Draft);
+        drafts.push(p);
+    }
+    let t = vec![ticket("PA-1", Phase::Progress)];
+    sync(&mut s, vec![], t, drafts.clone());
+    let id = s.find(None, "PA-1").unwrap()[0];
+    s.claim(id, "one", "w", false).unwrap();
+    let off = |prs| MarkRequest { prs, on: false };
+    let ops = crate::server::draft(&mut s, id, &off(vec![])).unwrap();
+    assert_eq!(ops.len(), 3);
+    let ready = "PA-1: you marked infra#1 ready for approval";
+    let back = "PA-1: you marked infra#1 no longer ready for approval";
+    assert_eq!(lines(&s, "one"), [ready]);
+    for op in ops {
+        s.undo_op(op.id).unwrap();
+    }
+    assert_eq!(lines(&s, "one"), [ready, back]);
+
+    // Marking it does the same, and the one that waits for a label can't be marked yet.
+    let on = |prs| MarkRequest { prs, on: true };
+    let ops = crate::server::mark(&mut s, id, &on(vec![])).unwrap();
+    let wrote: Vec<_> = ops.iter().map(|o| (&o.target, &o.write)).collect();
+    assert_eq!(wrote, [(&Some(drafts[0].id().key()), &Write::Draft(false))]);
+    assert_eq!(lines(&s, "one"), [ready, back, ready]);
+    let admin = on(vec![drafts[1].id().key()]);
+    assert!(crate::server::mark(&mut s, id, &admin).is_err());
+}
+
+#[test]
 fn an_undone_mark_is_told_only_when_there_was_one_to_undo() {
     let mut s = store();
     let p = pr(1, "PA-1: a");

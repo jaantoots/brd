@@ -1,7 +1,7 @@
 //! The command line, and what grows out of it: the open question, a prompt's choices, the
 //! keyboard map.
 
-use brd_model::*;
+use brd_model::{Write, *};
 use leptos::prelude::*;
 
 use crate::app::{App, Place, use_app};
@@ -348,21 +348,29 @@ fn Prompt() -> impl IntoView {
         let all = app.choices();
         let to = all.get(app.hot_of(&all)).filter(|c| !c.now)?;
         let r = app.row_of(m.item()?)?;
-        let on_prs = match &to.pick {
-            Pick::Mark(prs, on) => {
-                let label = r.prs.iter().find_map(|p| p.mark.clone())?;
-                let sign = if *on { icons::REVIEW } else { icons::FAIL };
-                Some((prs, sign, label))
+        if let Pick::Mark(prs, on) | Pick::Draft(prs, on) = &to.pick {
+            let (mut names, mut writes) = (vec![], vec![]);
+            for p in (r.prs.iter()).filter(|p| prs.contains(&p.pr.id().key())) {
+                names.push(p.pr.id().short());
+                let w = match (&to.pick, on) {
+                    (Pick::Draft(..), _) => Write::Draft(*on),
+                    (_, true) => p.mark.clone()?,
+                    (_, false) => p.mark.as_ref()?.reverse()?,
+                };
+                // Repos can say the same in different ways.
+                if !writes.contains(&w) {
+                    writes.push(w);
+                }
             }
-            Pick::Draft(prs, true) => Some((prs, icons::FINISH, "draft".into())),
-            Pick::Draft(prs, false) => Some((prs, icons::PR, "out of draft".into())),
-            _ => None,
-        };
-        if let Some((prs, sign, label)) = on_prs {
-            let names = (r.prs.iter())
-                .filter(|p| prs.contains(&p.pr.id().key()))
-                .map(|p| p.pr.id().short());
-            let names: Vec<String> = names.collect();
+            let writes: Vec<_> = (writes.iter())
+                .map(|w| {
+                    let name = match w {
+                        Write::Label(l) => l.name.clone(),
+                        w => w.text(),
+                    };
+                    view! { {ic(icons::on_pr(w), &name)} <span>{name.clone()}</span> }
+                })
+                .collect();
             let what = match names.len() {
                 1 => names[0].clone(),
                 n => n.to_string(),
@@ -370,7 +378,7 @@ fn Prompt() -> impl IntoView {
             return Some(
                 view! {
                     <span class="writes" title=names.join("\n")>
-                        {ic(sign, &label)} <span>{label.clone()}</span> <b>{what}</b>
+                        {writes} <b>{what}</b>
                         <kbd>"⏎"</kbd> {ic(icons::PR, "to GitHub")}
                     </span>
                 }

@@ -14,7 +14,7 @@ use crate::sources::docs::{self, Tracks};
 use crate::{adf, events, links};
 use brd_model::derive::{Local, Me, Pushed, World, hash, project};
 use brd_model::review::{Marking, Progress};
-use brd_model::rules::Rules;
+use brd_model::rules::{Rules, Shows};
 use brd_model::*;
 
 #[derive(Debug, thiserror::Error)]
@@ -1191,9 +1191,31 @@ impl Store {
             && op.state != OpState::Failed
             && let Some(p) = self.pr(pr)?
         {
-            self.did(op.item_id, &said_of(&[p.id()], &back))?;
+            self.did_to_prs(op.item_id, &[(p.id(), back)])?;
         }
         Ok(undone)
+    }
+
+    /// Note which PRs you said are ready for approval, or no longer. Leaving draft says so only in some
+    /// repos; elsewhere nothing follows from it.
+    pub fn did_to_prs(&mut self, item_id: i64, wrote: &[(PrId, Write)]) -> Result<()> {
+        let rules = self.rules(&self.board_of(&self.item(item_id)?)?)?;
+        for on in [true, false] {
+            let says = |(p, w): &&(PrId, Write)| match w {
+                Write::Label(l) => l.on == on,
+                Write::Draft(d) => *d != on && rules.shows(&p.repo) == Some(Shows::OutOfDraft),
+                _ => false,
+            };
+            let prs: Vec<String> = (wrote.iter().filter(says))
+                .map(|(p, _)| p.short())
+                .collect();
+            if !prs.is_empty() {
+                let not = if on { "" } else { "no longer " };
+                let what = format!("marked {} {not}ready for approval", prs.join(", "));
+                self.did(item_id, &what)?;
+            }
+        }
+        Ok(())
     }
 
     fn put_back(&mut self, op: Op) -> Result<Option<Op>> {
@@ -2372,18 +2394,6 @@ fn add_event(c: &Connection, item: i64, actor: &str, text: &str) -> Result<()> {
         params![item, now(), actor, text],
     )?;
     Ok(())
-}
-
-/// What a write says of the PRs it is on.
-pub fn said_of(prs: &[PrId], w: &Write) -> String {
-    let all: Vec<String> = prs.iter().map(PrId::short).collect();
-    let all = all.join(", ");
-    match w {
-        Write::Draft(true) => format!("put {all} in draft"),
-        Write::Draft(false) => format!("took {all} out of draft"),
-        Write::Label(l) if !l.on => format!("marked {all} no longer ready for approval"),
-        _ => format!("marked {all} ready for approval"),
-    }
 }
 
 /// The items that a session is on, of any board: one board's sync reads PRs that another shows too.

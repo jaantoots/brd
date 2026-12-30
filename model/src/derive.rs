@@ -261,6 +261,22 @@ impl<'a> World<'a> {
         .collect()
     }
 
+    /// The write that says a PR is ready for approval, unless it is through or not yours.
+    fn mark(&self, p: &Pr) -> Option<Write> {
+        let open = p.state == PrState::Open;
+        if !self.mine(p) || !p.state.live() || open && p.review == Review::Approved {
+            return None;
+        }
+        match self.rules.shows(&p.repo)? {
+            Shows::Label if open => Some(Write::Label(Labelling {
+                name: self.rules.approval.as_ref()?.label.clone(),
+                on: true,
+            })),
+            Shows::OutOfDraft => Some(Write::Draft(false)),
+            _ => None,
+        }
+    }
+
     /// Whether nothing is left to settle: each open PR that needs an approval is ready for it or
     /// has it, and there is one.
     fn settled(&self, prs: &[&Pr]) -> bool {
@@ -395,10 +411,7 @@ impl<'a> World<'a> {
                     stacked_on: self.below(p).map(|b| b.number),
                     is: self.pr_facts(p),
                     progress: self.progress.get(&p.id().key()).cloned(),
-                    mark: (self.rules.approval.as_ref())
-                        .filter(|_| p.state == PrState::Open && self.mine(p))
-                        .filter(|_| self.rules.shows(&p.repo) == Some(Shows::Label))
-                        .map(|a| a.label.clone()),
+                    mark: self.mark(p),
                     mine: self.mine(p),
                 })
                 .collect(),

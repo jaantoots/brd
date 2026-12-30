@@ -715,7 +715,11 @@ fn ready_for_approval_is_said_as_each_repo_says_it() {
     // By label, where leaving draft says no more.
     let r = see(&[of("storefront", 1, x())]);
     assert_eq!((r.status, facts(&r)), (Status::Progress, vec![Is::Out]));
-    assert_eq!(r.prs[0].mark.as_deref(), Some("ready-for-approval"));
+    let label = Write::Label(Labelling {
+        name: "ready-for-approval".into(),
+        on: true,
+    });
+    assert_eq!(r.prs[0].mark, Some(label));
     let ready = of("storefront", 1, labelled(x(), late));
     let r = see(std::slice::from_ref(&ready));
     assert_eq!((r.status, facts(&r)), (Status::Approval, vec![Is::Ready]));
@@ -753,10 +757,20 @@ fn ready_for_approval_is_said_as_each_repo_says_it() {
     );
     // By leaving draft.
     let r = see(&[ready.clone(), of("api-gateway", 2, x())]);
-    assert_eq!(
-        (r.status, r.prs.iter().filter(|p| p.mark.is_some()).count()),
-        (Status::Approval, 1)
-    );
+    assert_eq!(r.status, Status::Approval);
+    let mark = |p: Pr| see(&[p]).prs[0].mark.clone();
+    let leave = Some(Write::Draft(false));
+    let approved = |p: Pr| Pr {
+        review: Review::Approved,
+        ..p
+    };
+    assert_eq!(mark(of("infra", 2, x())), leave);
+    assert_eq!(mark(of("infra", 2, draft(x()))), leave);
+    assert_eq!(mark(of("infra", 2, draft(approved(x())))), leave);
+    // Through, a label on a draft, or no approval needed.
+    assert_eq!(mark(of("infra", 2, approved(x()))), None);
+    assert_eq!(mark(of("admin", 2, draft(x()))), None);
+    assert_eq!(mark(of("internal-documentation", 2, x())), None);
     assert_eq!(
         see(&[ready.clone(), of("infra", 2, draft(x()))]).status,
         Status::Progress

@@ -1,6 +1,6 @@
 //! Icons on a 16-unit grid: 1.5 stroke, butt caps, mitred joins.
 
-use brd_model::*;
+use brd_model::{Write, *};
 use leptos::prelude::*;
 
 use crate::marks::esc;
@@ -197,6 +197,16 @@ pub fn link(kind: &str) -> Icon {
         "sentry" => SENTRY,
         "slack" => SLACK,
         _ => OUT,
+    }
+}
+
+/// What is written on a PR.
+pub fn on_pr(w: &Write) -> Icon {
+    match w {
+        Write::Draft(true) => FINISH,
+        Write::Draft(false) => PR,
+        Write::Label(l) if l.on => REVIEW,
+        _ => FAIL,
     }
 }
 

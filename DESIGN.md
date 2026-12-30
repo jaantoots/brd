@@ -31,7 +31,7 @@ the rest. An item joins, by key:
 |---|---|---|---|
 | docs | the stage directories of a repo, frontmatter and status block | title, stage, priority, the PRs its status block names | the priority and ticket in the frontmatter |
 | jira | one JQL search, REST v3 | ticket status, type, assignee, epic, comments | status, priority, assignee, title, comment, description, create |
-| github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking, labels | the label that says a PR is ready for approval; whether a PR of yours is a draft; what you say in a review |
+| github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking, labels | that a PR is ready for approval, by its label or by leaving draft; whether a PR of yours is a draft; what you say in a review |
 | sentry | issues an item links | title, last seen, event count | nothing |
 | exec | a configured command printing JSON lines | *signals*: small labelled states on an item | nothing |
 
@@ -100,12 +100,13 @@ recorded where the approver and everyone's tools can see it, so brd holds nothin
 `[approval]` in `tracks.toml` says it: by a label, by leaving draft where that already asks other teams, or not at all, which
 keeps a repo's PRs from holding up the rest of the item.
 
-`m` in the UI and `brd ready <ref>` put the label on your PRs that are out of draft. A commit written after the label shows as
+`m` in the UI and `brd ready <ref>` say it of your PRs the way each repo does: they put the label on those out of draft, or take
+them out of draft. A commit written after the label shows as
 `moved` until you have reviewed all of the PR's code; the label stays, as an approver's comments lead to commits too, and a
 rebase doesn't count.
 
-`D` and `brd draft <ref>` put your PRs in draft, or take them out of it with `--off`. Where leaving draft says that a PR is ready for
-approval, this is how to say so.
+`D` and `brd draft <ref>` put any of your PRs in draft, or take them out of it with `--off`. Where leaving draft says that a PR is
+ready, the session on the item is told that you marked it so; elsewhere nothing follows from it, and it isn't told.
 
 ## Reviewing code
 
@@ -165,7 +166,7 @@ next, so brd wakes that one, by its claim, rather than running a bot. A stale cl
   approved` is news. brd says no more: what follows from it, such as a post in Slack, is in the repo's instructions.
 - **"You" is the UI, or a shell that isn't an agent's.** An agent that runs `brd ready` isn't told of it.
 - **Few of them**, as each costs the session a turn. Of GitHub: approved, changes requested, more threads, failing CI, a conflict,
-  merged and closed, in one line for all that a sync brings. Nothing about drafts, which the session is still working on, unless you put a PR in draft or take it out here.
+  merged and closed, in one line for all that a sync brings. Nothing about drafts, which the session is still working on.
 - **Told once, and kept until then.** What you did without a session on the item shows as `no agent told`, and goes to the next one that
   claims it; `e` puts it aside. News doesn't, as the next session reads how things stand.
 - **Claude Code** runs `brd watch` as a plugin's monitor, whose lines wake it. **Codex** gets a message from `brd serve`, by
@@ -292,7 +293,7 @@ brd close <ref> <outcome> [KEY|url|who]  brd reopen <ref>      brd ack <ref>
 brd hide|unhide <ref>                    out of sight until it closes
 brd set <ref> status|priority|assignee <value>
 brd comment <ref> <text>                 brd ticket <ref>      create the ticket for a doc
-brd ready <ref|repo#n> [--off]          label its PRs ready for approval
+brd ready <ref|repo#n> [--off]          mark its PRs ready for approval
 brd draft <ref|repo#n> [--off]          put its PRs in draft, or take them out
 brd push [<ref>…] [--description] [--dry-run]
 brd drift                                exit 1 when docs, tickets and PRs disagree

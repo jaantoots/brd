@@ -536,9 +536,9 @@ pub struct RowPr {
     /// How far you are with its code, once you have begun.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<review::Progress>,
-    /// The label brd can put on it, or take off, to say it is ready for approval.
+    /// What says it is ready for approval in its repo, where that is yours to say or take back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mark: Option<String>,
+    pub mark: Option<Write>,
     /// You wrote it, so whether it is a draft is yours to say.
     #[serde(default)]
     pub mine: bool,

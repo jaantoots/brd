@@ -54,7 +54,7 @@ pub fn first_name(name: &str) -> &str {
 /// PRs that can be said to be ready for approval, and those said to be.
 pub fn markable(r: &Row) -> (Vec<&RowPr>, Vec<&RowPr>) {
     (r.prs.iter())
-        .filter(|p| p.mark.is_some() && !p.is.contains(&Is::Approved))
+        .filter(|p| p.mark.is_some())
         .partition(|p| !p.is.contains(&Is::Ready))
 }
 
