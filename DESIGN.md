@@ -167,6 +167,8 @@ next, so brd wakes that one, by its claim, rather than running a bot. A stale cl
   claims it; `e` puts it aside. News doesn't, as the next session reads how things stand.
 - **Claude Code** runs `brd watch` as a plugin's monitor, whose lines wake it. **Codex** gets a message from `brd serve`, by
   `codex queue`, which arrives as if you had typed it. A closed session has it when it is resumed.
+- **Claude's desktop app** starts no plugin monitors. There `brd claim`, and the start of a session that has claims, ask it to run
+  `brd watch --once` in the background, whose exit wakes it. A `Monitor` that it starts would expire after 30 minutes.
 - **A session that is cleared goes on** with what it had claimed. Its id changes and its monitor doesn't, so a hook notes which session
   each process is in.
 
@@ -277,7 +279,7 @@ brd add <title> [--brief T] [-l url]     brd edit <ref> [--title T] [--brief T]
 brd link <ref> <url>                     brd unlink <link>
 brd claim|release <ref>                  brd ask <ref> <q> [-o A]… [--default A] [--wait]
 brd answer <ask> <text|n>                brd wait <ask>
-brd tell <ref> <text>                    brd watch             what happens on this session's items
+brd tell <ref> <text>                    brd watch [--once]    what happens on this session's items
 brd seen <ref> [text] [--at T] [--where W]
 brd hold <ref> <who> [--until DATE]      brd resume <ref>
 brd close <ref> <outcome> [KEY|url|who]  brd reopen <ref>      brd ack <ref>

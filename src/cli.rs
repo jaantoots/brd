@@ -141,7 +141,11 @@ enum Cmd {
     /// Say something to the agent on an item, or to the next one to claim it
     Tell { reference: String, text: String },
     /// Print what happens on the items this session claims, as it happens. The Claude Code plugin runs it
-    Watch,
+    Watch {
+        /// Exit once something has, for an agent that is woken by a command's end
+        #[arg(long)]
+        once: bool,
+    },
     /// Record that it happened again
     Seen {
         reference: String,
@@ -511,29 +515,33 @@ impl App {
     }
 
     /// Runs for as long as its session's process, and keeps the session's claims live.
-    fn watch(&self) -> Result<()> {
+    /// `once`, only until there was something to print.
+    fn watch(&self, once: bool) -> Result<()> {
         let pid = parent_id();
         let (mut seen, mut beat) = (None, std::time::Instant::now());
         // Whoever started it is gone, however that ended.
         while parent_id() != 1 {
-            if let Err(e) = self.watch_once(pid, &mut seen, &mut beat) {
-                eprintln!("brd: {e}");
+            match self.tell_new(pid, &mut seen, &mut beat) {
+                Ok(true) if once => break,
+                Ok(_) => {}
+                Err(e) => eprintln!("brd: {e}"),
             }
             std::thread::sleep(Duration::from_secs(1));
         }
         Ok(())
     }
 
-    fn watch_once(
+    /// Print what the session hasn't been told. Gives whether there was anything.
+    fn tell_new(
         &self,
         pid: u32,
         seen: &mut Option<i64>,
         beat: &mut std::time::Instant,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let due = beat.elapsed() > BEAT;
         let now = self.s().pulse()?;
         if *seen == Some(now) && !due {
-            return Ok(());
+            return Ok(false);
         }
         let session = self.s().session_in(pid)?;
         let session = session.unwrap_or_else(|| self.session.clone());
@@ -549,6 +557,21 @@ impl App {
             self.s().told(&ids, &session)?;
         }
         *seen = Some(now);
+        Ok(!all.is_empty())
+    }
+
+    /// Claude Code starts no plugin monitors in its desktop app, so a session there has to watch by itself.
+    fn ask_to_watch(&self, session: &str) -> Result<()> {
+        let desktop = env("CLAUDE_CODE_ENTRYPOINT").is_some_and(|e| e == "claude-desktop");
+        if desktop
+            && !session.starts_with(events::CODEX)
+            && !self.s().session_claims(session)?.is_empty()
+        {
+            println!(
+                "To hear what happens on the items you claim, run `exec brd watch --once` with Bash in the background, unless \
+                 this session already does. It exits when there is something: act on its output, then run it again."
+            );
+        }
         Ok(())
     }
 
@@ -668,6 +691,7 @@ impl App {
                     c.actor,
                     c.place
                 );
+                self.ask_to_watch(&self.session)?;
             }
             Cmd::Release { reference } => {
                 let id = self.item(&reference)?;
@@ -714,7 +738,7 @@ impl App {
                 let to = to.unwrap_or_else(|| "the next agent to claim it".into());
                 println!("{}: for {to}", row.name());
             }
-            Cmd::Watch => self.watch()?,
+            Cmd::Watch { once } => self.watch(once)?,
             Cmd::SessionStart => {
                 let text = std::io::read_to_string(std::io::stdin())?;
                 let start: Value = serde_json::from_str(&text).context("the hook's input")?;
@@ -723,6 +747,7 @@ impl App {
                 self.s().enter(parent_id(), id, cleared)?;
                 // Not every directory has a board, which is nothing to tell.
                 let _ = self.brief(id);
+                self.ask_to_watch(id)?;
             }
             Cmd::Seen {
                 reference,
