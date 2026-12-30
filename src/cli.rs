@@ -44,11 +44,11 @@ Jira. $BRD_ACTOR names an agent.";
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// List items by status, the last changed first (the default command)
+    /// List items by status, the last changed first (the default command); epics are only counted
     Ls {
         /// Words to match, or status:review, is:ci-failing, who:ana
         filter: Vec<String>,
-        /// Include closed items, ideas and what is hidden
+        /// Include closed items, ideas, epics and what is hidden
         #[arg(short, long)]
         all: bool,
         #[arg(long)]
@@ -975,7 +975,8 @@ impl App {
                         None => println!("{}: read", s.source),
                     }
                 }
-                let over = |r: &&Row| matches!(r.status, Status::Hidden | Status::Closed);
+                let over =
+                    |r: &&Row| r.epic() || matches!(r.status, Status::Hidden | Status::Closed);
                 let open = v.rows.iter().filter(|r| !over(r)).count();
                 let unread = v.rows.iter().filter(|r| r.unread).count();
                 println!("{open} open, {unread} changed since you looked");
@@ -1211,7 +1212,9 @@ impl App {
         let view = self.s().view(&slug, false)?;
         println!("## Open on {}", view.board.name);
         let rows: Vec<&Row> = (view.rows.iter())
-            .filter(|r| !matches!(r.status, Status::Todo | Status::Hidden | Status::Closed))
+            .filter(|r| {
+                !r.epic() && !matches!(r.status, Status::Todo | Status::Hidden | Status::Closed)
+            })
             .collect();
         self.out.list(&rows, false);
         let todo = view.rows.iter().filter(|r| r.status == Status::Todo);
@@ -1381,10 +1384,13 @@ impl Out {
         s
     }
 
-    /// By status. Ideas and what is hidden are only counted, unless `all` asks for them.
+    /// By status. Ideas, epics and what is hidden are only counted, unless `all` asks for them.
     fn list(&self, rows: &[&Row], all: bool) {
+        let listed = |r: &Row| all || !r.epic();
         for status in Status::ALL {
-            let rows: Vec<&&Row> = rows.iter().filter(|r| r.status == status).collect();
+            let rows: Vec<&&Row> = (rows.iter())
+                .filter(|r| r.status == status && listed(r))
+                .collect();
             if rows.is_empty() {
                 continue;
             }
@@ -1413,6 +1419,10 @@ impl Out {
                     self.dim(&facts.join(" · "))
                 );
             }
+        }
+        let epics = rows.iter().filter(|r| !listed(r)).count();
+        if epics > 0 {
+            println!("{}", self.dim(&format!("epics {epics} (brd ls is:epic)")));
         }
     }
 

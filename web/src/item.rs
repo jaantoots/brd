@@ -80,7 +80,7 @@ fn evidence(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
 fn folded(app: App, s: Status) -> AnyView {
     app.view.with(|v| {
         let rows: Vec<&Arc<Row>> = (v.iter().flat_map(|v| &v.rows))
-            .filter(|r| r.status == s)
+            .filter(|r| r.status == s && app.layout.with(|l| l.lists(r)))
             .collect();
         let all: Vec<_> = (held(s, &rows).into_iter())
             .map(|(i, class, t, n)| {

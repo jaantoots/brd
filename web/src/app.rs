@@ -400,10 +400,13 @@ impl App {
             return self.place(groups::after(before, lines, gone));
         };
         match untrack(|| self.row_of(id)) {
-            // In a folded group. Unfolding it runs this again, with the line there.
+            // Folded, or an epic in the list by status. Showing it runs this again, with the line there.
             Some(r) if self.wanted.get_value() == Some(id) => {
                 self.set_filter(String::new());
-                self.layout.update(|l| _ = l.open.insert(r.status));
+                self.layout.update(|l| {
+                    l.open.insert(r.status);
+                    l.by_epic |= r.epic();
+                });
             }
             Some(_) => self.place(groups::after(before, lines, gone)),
             // Deleted, or merged into another: back to the list.
@@ -725,7 +728,7 @@ impl App {
         self.settle(&lines, &lines);
     }
 
-    /// If its group is folded, unfold it.
+    /// If its group is folded, unfold it; an epic is in the list by epic.
     pub fn want(self, id: i64) {
         self.wanted.set_value(Some(id));
     }

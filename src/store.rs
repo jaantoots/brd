@@ -1468,7 +1468,8 @@ impl Store {
                 let n = |f: fn(&Row) -> bool| rows.iter().filter(|r| f(r)).count() as u32;
                 Ok(BoardSummary {
                     open: n(|r| {
-                        !matches!(r.status, Status::Idea | Status::Hidden | Status::Closed)
+                        !r.epic()
+                            && !matches!(r.status, Status::Idea | Status::Hidden | Status::Closed)
                     }),
                     ideas: n(|r| r.status == Status::Idea),
                     questions: n(|r| r.is(Is::Question)),

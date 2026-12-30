@@ -83,7 +83,7 @@ fn item(app: App, id: i64, kid: bool, last: bool) -> impl IntoView {
     let is = move |f: fn(&Row) -> bool| row.with(|r| r.as_ref().is_some_and(|r| f(r)));
     let class = move || {
         let tone = row.with(|r| r.as_ref().map_or("", |r| tone(r)));
-        let head = is(|r| r.kind == "epic") && app.layout.with(|l| l.by_epic);
+        let head = is(Row::epic) && app.layout.with(|l| l.by_epic);
         let fresh = is(|r| r.unread);
         let mut class = format!("row {tone}");
         for (yes, name) in [
@@ -378,7 +378,7 @@ fn fold(app: App, s: Status) -> impl IntoView {
     let sums = move || {
         app.view.with(|v| {
             let rows: Vec<&Arc<Row>> = (v.iter().flat_map(|v| &v.rows))
-                .filter(|r| r.status == s)
+                .filter(|r| r.status == s && app.layout.with(|l| l.lists(r)))
                 .collect();
             let count = rows.len();
             let sums: Vec<_> = (held(s, &rows).into_iter())

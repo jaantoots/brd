@@ -592,6 +592,10 @@ impl Row {
     pub fn is(&self, is: Is) -> bool {
         self.facts.iter().any(|f| f.is == is)
     }
+    /// It only gathers tickets: the work, and so the list by status, is those.
+    pub fn epic(&self) -> bool {
+        self.kind == "epic"
+    }
     /// Closed, seen, and nothing to tell: only a search or `--all` brings it up.
     pub fn over(&self) -> bool {
         self.status == Status::Closed && !self.unread && self.facts.is_empty()

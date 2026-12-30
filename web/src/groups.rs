@@ -1,4 +1,4 @@
-//! The list's lines: rows by status or under their epics, with ideas, what is hidden and what is
+//! The list's lines: rows by status, without the epics, or under their epics, with ideas, what is hidden and what is
 //! closed folded to a line each.
 
 use std::collections::{HashMap, HashSet};
@@ -61,6 +61,13 @@ pub struct Layout {
     pub open: HashSet<Status>,
 }
 
+impl Layout {
+    /// Whether a row has a place here when nothing is searched for.
+    pub fn lists(&self, r: &Row) -> bool {
+        self.by_epic || !r.epic()
+    }
+}
+
 /// The filter of each board, as typed. One that finds a row here says nothing about another board.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Filters(HashMap<String, String>);
@@ -79,7 +86,9 @@ pub fn lines(rows: &[Arc<Row>], l: &Layout, filter: &str) -> Vec<Line> {
     // A search looks everywhere, so nothing stays folded.
     let searching = !filter.is_empty();
     let open = |s| searching || !folds(s) || l.open.contains(&s);
-    let rows: Vec<&Arc<Row>> = rows.iter().filter(|r| filter.matches(r)).collect();
+    let rows: Vec<&Arc<Row>> = (rows.iter())
+        .filter(|r| filter.matches(r) && (searching || l.lists(r)))
+        .collect();
     let mut out: Vec<Line> = vec![];
     if l.by_epic {
         let shown: Vec<&Arc<Row>> = rows.iter().copied().filter(|r| open(r.status)).collect();
@@ -120,7 +129,7 @@ fn by_epic(shown: &[&Arc<Row>], all: &[&Arc<Row>], out: &mut Vec<Line>) {
     // One that is hidden only heads its items, as one that isn't here does.
     let away = |r: &Row| r.status == Status::Hidden && !shown.iter().any(|s| s.id == r.id);
     let epics: HashMap<&str, &Arc<Row>> = (all.iter())
-        .filter(|r| r.kind == "epic" && !away(r))
+        .filter(|r| r.epic() && !away(r))
         .filter_map(|r| Some((r.key.as_deref()?, *r)))
         .collect();
     let mut order: Vec<&str> = vec![];
@@ -357,6 +366,21 @@ mod tests {
                 Line::item(1),
             ]
         );
+    }
+
+    #[test]
+    fn by_status_an_epic_is_only_found() {
+        let mut rows = board();
+        Arc::make_mut(&mut rows[1]).kind = "epic".into();
+        let l = lines(&rows, &Layout::default(), "");
+        assert_eq!(ids(&l), [1, 3]);
+        assert!(l.contains(&Line::Head(Status::Progress, 1)));
+        assert_eq!(ids(&lines(&rows, &Layout::default(), "is:epic")), [2]);
+        let by_epic = Layout {
+            by_epic: true,
+            ..Default::default()
+        };
+        assert_eq!(ids(&lines(&rows, &by_epic, "")), [2, 1, 3]);
     }
 
     #[test]

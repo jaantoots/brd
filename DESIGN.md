@@ -67,7 +67,8 @@ an example that the tests use.
 ## Status and facts
 
 `derive(item) -> {status, facts}` is a pure function in `brd-model`, shared by server, CLI and UI. The list groups by
-status, the last changed first.
+status, the last changed first. An epic isn't in it, nor counted as open: no work happens on the epic itself, and its tickets are
+there. The list by epic (`v`) has them all, also those with nothing open, and a search finds them.
 
 | status | when |
 |---|---|
