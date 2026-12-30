@@ -142,9 +142,9 @@ enum Cmd {
     Tell { reference: String, text: String },
     /// Print what happens on the items this session claims, as it happens. The Claude Code plugin runs it
     Watch {
-        /// Exit once something has, for an agent that is woken by a command's end
-        #[arg(long)]
-        once: bool,
+        /// The plugin's hook, for Claude's desktop app: exit with 2 once something has, which wakes the session
+        #[arg(long, hide = true)]
+        hook: bool,
     },
     /// Record that it happened again
     Seen {
@@ -515,20 +515,51 @@ impl App {
     }
 
     /// Runs for as long as its session's process, and keeps the session's claims live.
-    /// `once`, only until there was something to print.
-    fn watch(&self, once: bool) -> Result<()> {
+    fn watch(&self) -> Result<()> {
         let pid = parent_id();
         let (mut seen, mut beat) = (None, std::time::Instant::now());
         // Whoever started it is gone, however that ended.
         while parent_id() != 1 {
+            if let Err(e) = self.tell_new(pid, &mut seen, &mut beat) {
+                eprintln!("brd: {e}");
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        Ok(())
+    }
+
+    /// Claude's desktop app starts no monitors, so there a hook watches from the end of each turn, for as long as
+    /// the session has claims. Its exit code wakes the session with what it printed.
+    fn watch_in_desktop(&self) -> Result<()> {
+        if env("CLAUDE_CODE_ENTRYPOINT").is_none_or(|e| e != "claude-desktop") {
+            return Ok(());
+        }
+        let pid = parent_id();
+        // The one from an earlier turn may still be waiting.
+        let lock = std::fs::File::create(std::env::temp_dir().join(format!("brd-watch-{pid}")))?;
+        if lock.try_lock().is_err() {
+            return Ok(());
+        }
+        let (mut seen, mut beat) = (None, std::time::Instant::now());
+        while pid != 1 && parent_id() == pid {
+            let session = self.session_of(pid)?;
+            if self.s().session_claims(&session)?.is_empty() {
+                break;
+            }
             match self.tell_new(pid, &mut seen, &mut beat) {
-                Ok(true) if once => break,
-                Ok(_) => {}
+                Ok(true) => std::process::exit(2),
+                Ok(false) => {}
                 Err(e) => eprintln!("brd: {e}"),
             }
             std::thread::sleep(Duration::from_secs(1));
         }
         Ok(())
+    }
+
+    /// The session that a process is in now, which `/clear` changes.
+    fn session_of(&self, pid: u32) -> Result<String> {
+        let session = self.s().session_in(pid)?;
+        Ok(session.unwrap_or_else(|| self.session.clone()))
     }
 
     /// Print what the session hasn't been told. Gives whether there was anything.
@@ -543,8 +574,7 @@ impl App {
         if *seen == Some(now) && !due {
             return Ok(false);
         }
-        let session = self.s().session_in(pid)?;
-        let session = session.unwrap_or_else(|| self.session.clone());
+        let session = self.session_of(pid)?;
         if due {
             self.s().beat(&session)?;
             *beat = std::time::Instant::now();
@@ -558,21 +588,6 @@ impl App {
         }
         *seen = Some(now);
         Ok(!all.is_empty())
-    }
-
-    /// Claude Code starts no plugin monitors in its desktop app, so a session there has to watch by itself.
-    fn ask_to_watch(&self, session: &str) -> Result<()> {
-        let desktop = env("CLAUDE_CODE_ENTRYPOINT").is_some_and(|e| e == "claude-desktop");
-        if desktop
-            && !session.starts_with(events::CODEX)
-            && !self.s().session_claims(session)?.is_empty()
-        {
-            println!(
-                "To hear what happens on the items you claim, run `exec brd watch --once` with Bash in the background, unless \
-                 this session already does. It exits when there is something: act on its output, then run it again."
-            );
-        }
-        Ok(())
     }
 
     fn run(&self, cmd: Cmd) -> Result<()> {
@@ -691,7 +706,6 @@ impl App {
                     c.actor,
                     c.place
                 );
-                self.ask_to_watch(&self.session)?;
             }
             Cmd::Release { reference } => {
                 let id = self.item(&reference)?;
@@ -738,7 +752,8 @@ impl App {
                 let to = to.unwrap_or_else(|| "the next agent to claim it".into());
                 println!("{}: for {to}", row.name());
             }
-            Cmd::Watch { once } => self.watch(once)?,
+            Cmd::Watch { hook: false } => self.watch()?,
+            Cmd::Watch { hook: true } => self.watch_in_desktop()?,
             Cmd::SessionStart => {
                 let text = std::io::read_to_string(std::io::stdin())?;
                 let start: Value = serde_json::from_str(&text).context("the hook's input")?;
@@ -747,7 +762,6 @@ impl App {
                 self.s().enter(parent_id(), id, cleared)?;
                 // Not every directory has a board, which is nothing to tell.
                 let _ = self.brief(id);
-                self.ask_to_watch(id)?;
             }
             Cmd::Seen {
                 reference,

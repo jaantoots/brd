@@ -4,7 +4,14 @@
   "description": "Tells a session what you do in brd, and what changes on GitHub, about the items it has claimed.",
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "exec brd session-start", "timeout": 10 }] }
+      { "hooks": [{ "type": "command", "command": "exec brd session-start", "timeout": 10 }] },
+      {
+        "matcher": "resume",
+        "hooks": [{ "type": "command", "command": "exec brd watch --hook", "asyncRewake": true, "timeout": 604800 }]
+      }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "exec brd watch --hook", "asyncRewake": true, "timeout": 604800 }] }
     ]
   },
   "experimental": {
