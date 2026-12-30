@@ -130,6 +130,7 @@ impl App {
             ),
             Act::Retry => self.ask(Mode::Retry(id)),
             Act::Mark => self.ask(Mode::Mark(id)),
+            Act::Draft => self.ask(Mode::Draft(id)),
             Act::Drop => self.drop_refused(r),
             Act::CopyKey => self.copy(r.name()),
             Act::CopyUrl => self.copy(url_of(r).unwrap_or_default().into()),
@@ -799,6 +800,16 @@ impl App {
                 };
                 self.write(id, note, async move {
                     Ok(Back::ops(api::mark(id, &MarkRequest { prs, on }).await?))
+                });
+            }
+            Pick::Draft(prs, on) => {
+                let n = prs.len().to_string();
+                let note = match on {
+                    true => Note::new(icons::FINISH, "draft", n),
+                    false => Note::new(icons::PR, "out of draft", n),
+                };
+                self.write(id, note, async move {
+                    Ok(Back::ops(api::draft(id, &MarkRequest { prs, on }).await?))
                 });
             }
             Pick::Agent(_) | Pick::InReview(_) | Pick::Verdict(_) | Pick::Resolve => {}

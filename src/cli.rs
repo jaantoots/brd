@@ -203,6 +203,13 @@ enum Cmd {
         #[arg(long)]
         off: bool,
     },
+    /// Put an item's PRs in draft, or one PR (`repo#n`); take them out only when the user decides so
+    Draft {
+        reference: String,
+        /// Take them out of draft
+        #[arg(long)]
+        off: bool,
+    },
     /// Create the Jira ticket an item lacks, from its doc or brief
     Ticket {
         reference: String,
@@ -445,6 +452,37 @@ impl App {
         Ok(())
     }
 
+    /// An item, and which of its PRs `reference` names: none when it is the item itself.
+    fn prs(&self, reference: &str) -> Result<(i64, Vec<String>)> {
+        let id = self.item(reference)?;
+        let row = self.s().row(id)?;
+        // A PR's name means that PR, never the rest of its item.
+        let reference = reference.trim();
+        let branch = |p: &&RowPr| p.pr.state.live() && p.pr.head == reference;
+        let prs = match reference.split_once('#') {
+            Some((repo, n)) if !repo.is_empty() => {
+                let named = |p: &&RowPr| {
+                    let id = p.pr.id();
+                    let full = format!("{}/{}", id.owner, id.repo);
+                    n == id.number.to_string()
+                        && [&id.repo, &full]
+                            .iter()
+                            .any(|r| r.eq_ignore_ascii_case(repo))
+                };
+                let found: Vec<&RowPr> = row.prs.iter().filter(named).collect();
+                let [p] = found[..] else {
+                    bail!("{} has {} PRs named {reference}", row.name(), found.len());
+                };
+                vec![p.pr.id().key()]
+            }
+            // So does its branch's.
+            _ => (row.prs.iter().filter(branch))
+                .map(|p| p.pr.id().key())
+                .collect(),
+        };
+        Ok((id, prs))
+    }
+
     /// Send what was just queued, and say how each went.
     fn send(&self, queued: Vec<Op>) -> Result<()> {
         ops::run_queued(&self.store)?;
@@ -456,14 +494,14 @@ impl App {
                 Write::Comment(_) => "commented".into(),
                 Write::Description(_) => "description written".into(),
                 Write::Create(_) => format!("created {name}"),
-                Write::Label(l) => {
+                Write::Label(_) | Write::Draft(_) => {
                     let pr = self.s().pr(op.target.as_deref().unwrap_or_default())?;
                     let pr = pr.map_or(String::new(), |p| p.id().short());
-                    format!(
-                        "{pr} {} {}",
-                        if l.on { "labelled" } else { "no longer" },
-                        l.name
-                    )
+                    match &op.write {
+                        Write::Label(l) if l.on => format!("{pr} labelled {}", l.name),
+                        Write::Label(l) => format!("{pr} no longer {}", l.name),
+                        w => format!("{pr} {}", w.text()),
+                    }
                 }
                 w => format!("{} → {}", w.field(), w.text()),
             };
@@ -873,34 +911,15 @@ impl App {
                 self.write(self.item(&reference)?, Write::Comment(text))?;
             }
             Cmd::Ready { reference, off } => {
-                let id = self.item(&reference)?;
-                let row = self.s().row(id)?;
-                // A PR's name means that PR, never the rest of its item.
-                let reference = reference.trim();
-                let branch = |p: &&RowPr| p.pr.state.live() && p.pr.head == reference;
-                let prs = match reference.split_once('#') {
-                    Some((repo, n)) if !repo.is_empty() => {
-                        let named = |p: &&RowPr| {
-                            let id = p.pr.id();
-                            let full = format!("{}/{}", id.owner, id.repo);
-                            n == id.number.to_string()
-                                && [&id.repo, &full]
-                                    .iter()
-                                    .any(|r| r.eq_ignore_ascii_case(repo))
-                        };
-                        let found: Vec<&RowPr> = row.prs.iter().filter(named).collect();
-                        let [p] = found[..] else {
-                            bail!("{} has {} PRs named {reference}", row.name(), found.len());
-                        };
-                        vec![p.pr.id().key()]
-                    }
-                    // So does its branch's.
-                    _ => (row.prs.iter().filter(branch))
-                        .map(|p| p.pr.id().key())
-                        .collect(),
-                };
+                let (id, prs) = self.prs(&reference)?;
                 let m = MarkRequest { prs, on: !off };
                 let ops = server::mark(&mut self.s(), id, &m)?;
+                self.send(ops)?;
+            }
+            Cmd::Draft { reference, off } => {
+                let (id, prs) = self.prs(&reference)?;
+                let m = MarkRequest { prs, on: !off };
+                let ops = server::draft(&mut self.s(), id, &m)?;
                 self.send(ops)?;
             }
             Cmd::Ticket { reference, epic } => {

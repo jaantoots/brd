@@ -236,11 +236,16 @@ pub fn change(field: &str, from: &str, to: &str) -> impl IntoView + use<> {
 /// What a write says, as signs and values.
 pub fn written(o: &Op) -> AnyView {
     match (&o.write, &o.from) {
-        (Write::Label(l), _) => {
+        (w @ (Write::Label(_) | Write::Draft(_)), _) => {
             let pr = o.target.as_deref().unwrap_or_default();
             let pr = pr.rsplit('/').next().unwrap_or_default().to_string();
-            let sign = if l.on { icons::REVIEW } else { icons::FAIL };
-            view! { <span class="change">{ic(sign, &l.name)} {pr}</span> }.into_any()
+            let sign = match w {
+                Write::Draft(true) => icons::FINISH,
+                Write::Draft(false) => icons::PR,
+                Write::Label(l) if l.on => icons::REVIEW,
+                _ => icons::FAIL,
+            };
+            view! { <span class="change">{ic(sign, w.text())} {pr}</span> }.into_any()
         }
         (Write::Comment(_), _) => ic(icons::THREAD, "comment"),
         (Write::Description(_), _) => ic(icons::TEXT, "description"),

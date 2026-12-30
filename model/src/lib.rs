@@ -304,6 +304,8 @@ pub enum Write {
     Create(NewTicket),
     /// On a PR, which is the op's target.
     Label(Labelling),
+    /// Whether a PR, which is the op's target, is a draft.
+    Draft(bool),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -332,6 +334,7 @@ impl Write {
             Self::Description(_) => "description",
             Self::Create(_) => "ticket",
             Self::Label(_) => "label",
+            Self::Draft(_) => "draft",
         }
     }
     pub fn text(&self) -> String {
@@ -343,6 +346,28 @@ impl Write {
             Self::Create(t) => t.title.clone(),
             Self::Label(l) if l.on => l.name.clone(),
             Self::Label(l) => format!("no {}", l.name),
+            Self::Draft(true) => "draft".into(),
+            Self::Draft(false) => "out of draft".into(),
+        }
+    }
+    /// What takes back a write to a PR, which is there or not. `None` for writes to a ticket.
+    pub fn reverse(&self) -> Option<Write> {
+        match self {
+            Self::Label(l) => Some(Self::Label(Labelling {
+                name: l.name.clone(),
+                on: !l.on,
+            })),
+            Self::Draft(on) => Some(Self::Draft(!on)),
+            _ => None,
+        }
+    }
+    /// Whether an open PR shows it.
+    pub fn shown_by(&self, p: &Pr) -> bool {
+        match self {
+            Self::Label(l) => p.label(&l.name).is_some() == l.on,
+            Self::Draft(true) => p.state == PrState::Draft,
+            Self::Draft(false) => p.state == PrState::Open,
+            _ => false,
         }
     }
     /// What the write would replace, on a ticket as read. `None` for writes that only add.
@@ -353,20 +378,25 @@ impl Write {
             Self::Assignee(_) => Self::Assignee(t.assignee.clone()),
             Self::Title(_) => Self::Title(t.title.clone()),
             Self::Description(_) => Self::Description(t.description.clone()),
-            Self::Comment(_) | Self::Create(_) | Self::Label(_) => return None,
+            Self::Comment(_) | Self::Create(_) | Self::Label(_) | Self::Draft(_) => return None,
         })
     }
-    /// The same for a PR, which only a label changes.
+    /// Show the write on a cached PR.
     pub fn apply_to_pr(&self, p: &mut Pr, op: &Op) {
-        if let Self::Label(l) = self {
-            p.labels.retain(|x| x.name != l.name);
-            if l.on {
-                p.labels.push(Label {
-                    name: l.name.clone(),
-                    at: Some(op.at.clone()),
-                    by: None,
-                });
+        match self {
+            Self::Label(l) => {
+                p.labels.retain(|x| x.name != l.name);
+                if l.on {
+                    p.labels.push(Label {
+                        name: l.name.clone(),
+                        at: Some(op.at.clone()),
+                        by: None,
+                    });
+                }
             }
+            Self::Draft(true) if p.state.live() => p.state = PrState::Draft,
+            Self::Draft(false) if p.state.live() => p.state = PrState::Open,
+            _ => {}
         }
     }
     /// Show the write on a cached ticket before the source confirms it.
@@ -380,7 +410,7 @@ impl Write {
             Self::Assignee(p) => t.assignee = p.clone(),
             Self::Title(s) => t.title = s.clone(),
             Self::Description(d) => t.description = d.clone(),
-            Self::Comment(_) | Self::Create(_) | Self::Label(_) => {}
+            Self::Comment(_) | Self::Create(_) | Self::Label(_) | Self::Draft(_) => {}
         }
     }
 }
@@ -509,6 +539,9 @@ pub struct RowPr {
     /// The label brd can put on it, or take off, to say it is ready for approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<String>,
+    /// You wrote it, so whether it is a draft is yours to say.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 /// One line of the list, with everything the item panel needs except long text.
@@ -645,7 +678,7 @@ pub struct Activity {
     pub changes: Vec<Change>,
 }
 
-/// Say that PRs of an item are ready for approval, or no longer.
+/// Say of PRs of an item that they are ready for approval, or drafts, or no longer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MarkRequest {
     /// By `PrId::key`; none for all that can be.

@@ -1,4 +1,4 @@
-//! Carrying out writes, to Jira but for a label, which goes to GitHub. An op is attempted once: before writing, the ticket is read, and if an
+//! Carrying out writes, to Jira but for those on a PR, which go to GitHub. An op is attempted once: before writing, the ticket is read, and if an
 //! answer is lost it is read again rather than written twice.
 
 use std::sync::Mutex;
@@ -46,13 +46,12 @@ pub fn run_queued(store: &Mutex<Store>) -> store::Result<usize> {
 /// What Jira says became of a write whose sender died.
 fn settle(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
     let why = "brd stopped before this was confirmed";
-    if let Write::Label(l) = &op.write {
+    if op.write.reverse().is_some() {
         // Not done again: it may have landed, and been taken back since. Nor ours to undo: who
         // did it can't be told.
         let p = Github::new()?.one(&target(store, op)?)?;
-        let landed = p.label(&l.name).is_some() == l.on;
-        return landed
-            .then_some(OpDone::Labelled(p, false))
+        return (op.write.shown_by(&p))
+            .then_some(OpDone::OnPr(p, false))
             .ok_or(why.into());
     }
     let (api, item, board) = context(store, op)?;
@@ -91,7 +90,7 @@ fn context(store: &Mutex<Store>, op: &Op) -> Result<(Jira, Item, Board), String>
     Ok((Jira::new(site)?, item, board))
 }
 
-/// The PR a label goes on.
+/// The PR a write goes to.
 fn target(store: &Mutex<Store>, op: &Op) -> Result<PrId, String> {
     let known = (op.target.as_deref())
         .and_then(|k| store.lock().expect("store lock").pr(k).ok()?)
@@ -99,19 +98,26 @@ fn target(store: &Mutex<Store>, op: &Op) -> Result<PrId, String> {
     Ok(known.id())
 }
 
-/// A label is either there or not, so an answer that was lost is settled by looking.
-fn label(store: &Mutex<Store>, op: &Op, l: &Labelling) -> Result<OpDone, String> {
+/// What is written on a PR is either so or not, so an answer that was lost is settled by looking.
+fn on_pr(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
     let id = target(store, op)?;
     let api = Github::new()?;
-    let done = |p: &Pr| p.label(&l.name).is_some() == l.on;
+    let done = |p: &Pr| op.write.shown_by(p);
     let before = api.one(&id)?;
     if done(&before) {
-        return Ok(OpDone::Labelled(before, false));
+        return Ok(OpDone::OnPr(before, false));
     }
-    if l.on && before.state != PrState::Open {
-        return Err(format!("{} isn't open for review", id.short()));
-    }
-    let sent = api.label(&id, l);
+    let sent = match &op.write {
+        Write::Label(l) if l.on && before.state != PrState::Open => {
+            return Err(format!("{} isn't open for review", id.short()));
+        }
+        Write::Label(l) => api.label(&id, l),
+        Write::Draft(_) if !before.state.live() => {
+            return Err(format!("{} isn't open any more", id.short()));
+        }
+        Write::Draft(on) => api.draft(&id, *on),
+        w => return Err(format!("a {} isn't written on a PR", w.field())),
+    };
     let mut now = api.one(&id);
     if matches!(sent, Err(Failed::Lost(_))) {
         for pause in [1, 4, 10] {
@@ -123,7 +129,7 @@ fn label(store: &Mutex<Store>, op: &Op, l: &Labelling) -> Result<OpDone, String>
         }
     }
     match now {
-        Ok(p) if done(&p) => Ok(OpDone::Labelled(p, true)),
+        Ok(p) if done(&p) => Ok(OpDone::OnPr(p, true)),
         Ok(p) => {
             sent?;
             // GitHub took it and doesn't show it yet.
@@ -131,7 +137,7 @@ fn label(store: &Mutex<Store>, op: &Op, l: &Labelling) -> Result<OpDone, String>
             op.write.apply_to_pr(&mut p, op);
             // Newer than any read from before it.
             p.updated_at = p.updated_at.max(op.at.clone());
-            Ok(OpDone::Labelled(p, true))
+            Ok(OpDone::OnPr(p, true))
         }
         Err(e) => {
             sent?;
@@ -139,15 +145,15 @@ fn label(store: &Mutex<Store>, op: &Op, l: &Labelling) -> Result<OpDone, String>
             op.write.apply_to_pr(&mut p, op);
             // Newer than any read from before it.
             p.updated_at = p.updated_at.max(op.at.clone());
-            eprintln!("brd: {} was labelled, but not read again: {e}", id.short());
-            Ok(OpDone::Labelled(p, true))
+            eprintln!("brd: {} was changed, but not read again: {e}", id.short());
+            Ok(OpDone::OnPr(p, true))
         }
     }
 }
 
 fn attempt(store: &Mutex<Store>, op: &Op) -> Result<OpDone, String> {
-    if let Write::Label(l) = &op.write {
-        return label(store, op, l);
+    if op.write.reverse().is_some() {
+        return on_pr(store, op);
     }
     let (api, item, board) = context(store, op)?;
     if let Write::Create(new) = &op.write {

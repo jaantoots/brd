@@ -305,6 +305,7 @@ pub fn legend() -> Vec<(String, &'static str)> {
         is: vec![Is::Out],
         progress: None,
         mark: None,
+        mine: false,
     };
     let with = |change: &dyn Fn(&mut RowPr)| {
         let mut p = plain(1);
@@ -551,6 +552,7 @@ pub mod tests {
             is: vec![],
             progress: None,
             mark: None,
+            mine: false,
         }
     }
 

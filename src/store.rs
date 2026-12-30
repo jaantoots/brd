@@ -945,8 +945,11 @@ impl Store {
         {
             return Err(Error::BadRequest("the comment is empty".into()));
         }
-        if matches!(write, Write::Label(_)) {
-            return Err(Error::BadRequest("a label goes on a PR".into()));
+        if write.reverse().is_some() {
+            return Err(Error::BadRequest(format!(
+                "a {} is written on a PR",
+                write.field()
+            )));
         }
         self.write(|tx| {
             let item = item_by_id(&tx.tx, item_id)?;
@@ -998,27 +1001,27 @@ impl Store {
         })
     }
 
-    /// Put a label on one of the item's PRs, or take it off.
-    pub fn enqueue_label(&mut self, item_id: i64, pr: &str, l: Labelling) -> Result<Option<Op>> {
+    /// Put a label on one of the item's PRs or make it a draft, or take that back.
+    pub fn enqueue_on_pr(&mut self, item_id: i64, pr: &str, write: Write) -> Result<Option<Op>> {
+        // Asked of GitHub even when the PR as last read already says so. Only a write that
+        // changed something can be undone, and what it changed was the opposite.
+        let Some(prior) = write.reverse() else {
+            let what = write.field();
+            return Err(Error::BadRequest(format!("a {what} isn't written on a PR")));
+        };
         let item_id = canonical(&self.conn, item_id)?;
         self.write(|tx| {
             if !matches!(remote(&tx.tx, pr)?, Some(Remote::Pr(_))) {
                 return Err(Error::NotFound(format!("no PR {pr} here")));
             }
-            let same = |o: &Op| matches!(&o.write, Write::Label(x) if x.name == l.name);
+            let same = |o: &Op| o.write == write || o.write == prior;
             let live: Vec<Op> = ops_on(&tx.tx, pr)?.into_iter().filter(same).collect();
             for o in &live {
                 if matches!(o.state, OpState::Queued | OpState::Failed) {
                     set_op(&tx.tx, o.id, OpState::Dropped, None)?;
                 }
             }
-            // Asked of GitHub even when the PR as last read already says so. Only a write that
-            // changed something can be undone, and what it changed was the opposite.
-            let prior = Write::Label(Labelling {
-                name: l.name.clone(),
-                on: !l.on,
-            });
-            insert_op(tx, item_id, Some(pr), &Write::Label(l), Some(&prior)).map(Some)
+            insert_op(tx, item_id, Some(pr), &write, Some(&prior)).map(Some)
         })
     }
 
@@ -1109,7 +1112,7 @@ impl Store {
                         add_link(tx, item.id, &t.url, None)?;
                     }
                 }
-                OpDone::Labelled(p, ours) => {
+                OpDone::OnPr(p, ours) => {
                     if !ours {
                         tx.tx
                             .execute("UPDATE ops SET prior = NULL WHERE id = ?1", [op.id])?;
@@ -1157,7 +1160,7 @@ impl Store {
             }
             // Start from what the ticket holds now: the failure showed you that.
             if let Some(key) = &op.target
-                && !matches!(op.write, Write::Label(_))
+                && op.write.reverse().is_none()
                 && let Some(Remote::Ticket(t)) = remote(&tx.tx, &ticket_key(key))?
             {
                 tx.tx.execute(
@@ -1184,11 +1187,11 @@ impl Store {
     pub fn undo_op(&mut self, id: i64) -> Result<Option<Op>> {
         let op = self.op(id)?;
         let undone = self.put_back(op.clone())?;
-        if let (Write::Label(l), Some(pr)) = (&op.write, &op.target)
+        if let (Some(back), Some(pr)) = (op.write.reverse(), &op.target)
             && op.state != OpState::Failed
             && let Some(p) = self.pr(pr)?
         {
-            self.did(op.item_id, &marked(&[p.id()], !l.on))?;
+            self.did(op.item_id, &said_of(&[p.id()], &back))?;
         }
         Ok(undone)
     }
@@ -1210,9 +1213,9 @@ impl Store {
                     "a description isn't put back from here: restore it from the ticket's history in Jira"
                         .into(),
                 )),
-                Some(Write::Label(from)) => {
-                    let pr = op.target.expect("a label is on a PR");
-                    self.enqueue_label(op.item_id, &pr, from)
+                Some(from) if from.reverse().is_some() => {
+                    let pr = op.target.expect("it was written on a PR");
+                    self.enqueue_on_pr(op.item_id, &pr, from)
                 }
                 Some(from) => {
                     if self.item(op.item_id)?.ticket != op.target {
@@ -1334,7 +1337,7 @@ impl Store {
             for r in &f.referred {
                 match r {
                     Remote::Ticket(t) => save_ticket(c, t, true)?,
-                    // Fetched before a label that brd has put on it since.
+                    // Fetched before what brd has written on it since.
                     Remote::Pr(p)
                         if matches!(remote(c, &p.id().key())?,
                             Some(Remote::Pr(old)) if old.updated_at > p.updated_at) => {}
@@ -1599,7 +1602,7 @@ pub enum OpDone {
     Already(Ticket),
     Created(Ticket),
     /// The PR as it reads now, and whether that is this op's doing.
-    Labelled(Pr, bool),
+    OnPr(Pr, bool),
 }
 
 /// Bring a synced board's items in line with its docs, tickets and PRs.
@@ -2371,11 +2374,16 @@ fn add_event(c: &Connection, item: i64, actor: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// What was said of PRs' approval.
-pub fn marked(prs: &[PrId], on: bool) -> String {
+/// What a write says of the PRs it is on.
+pub fn said_of(prs: &[PrId], w: &Write) -> String {
     let all: Vec<String> = prs.iter().map(PrId::short).collect();
-    let not = if on { "" } else { "no longer " };
-    format!("marked {} {not}ready for approval", all.join(", "))
+    let all = all.join(", ");
+    match w {
+        Write::Draft(true) => format!("put {all} in draft"),
+        Write::Draft(false) => format!("took {all} out of draft"),
+        Write::Label(l) if !l.on => format!("marked {all} no longer ready for approval"),
+        _ => format!("marked {all} ready for approval"),
+    }
 }
 
 /// The items that a session is on, of any board: one board's sync reads PRs that another shows too.

@@ -399,6 +399,7 @@ impl<'a> World<'a> {
                         .filter(|_| p.state == PrState::Open && self.mine(p))
                         .filter(|_| self.rules.shows(&p.repo) == Some(Shows::Label))
                         .map(|a| a.label.clone()),
+                    mine: self.mine(p),
                 })
                 .collect(),
             facts,

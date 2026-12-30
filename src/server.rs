@@ -440,7 +440,7 @@ async fn item_act(
     fn read<T: DeserializeOwned>(v: Value) -> store::Result<T> {
         serde_json::from_value(v).map_err(|e| store::Error::BadRequest(e.to_string()))
     }
-    let writes = matches!(act.as_str(), "write" | "push" | "ticket" | "mark");
+    let writes = matches!(act.as_str(), "write" | "push" | "ticket" | "mark" | "draft");
     let out = match act.as_str() {
         "links" => {
             let mut l: NewLink = read(body)?;
@@ -477,6 +477,7 @@ async fn item_act(
                 "push" => Ok(json!({ "ops": push(s, id, &read(body)?)? })),
                 "ticket" => Ok(json!({ "op": new_ticket(s, id, None)? })),
                 "mark" => Ok(json!({ "ops": mark(s, id, &read(body)?)? })),
+                "draft" => Ok(json!({ "ops": draft(s, id, &read(body)?)? })),
                 _ => Err(store::Error::NotFound(format!("no action '{act}'"))),
             })
             .await
@@ -524,31 +525,57 @@ pub fn push(s: &mut Store, id: i64, p: &PushRequest) -> store::Result<Vec<Op>> {
 
 /// Say that an item's PRs are ready for approval, or no longer: those named, or all that can be.
 pub fn mark(s: &mut Store, id: i64, m: &MarkRequest) -> store::Result<Vec<Op>> {
+    let why = "it is a draft, approved, not yours, or its repo doesn't use the label";
+    write_on_prs(s, id, &m.prs, why, |p| {
+        let name = (p.mark.clone()).filter(|_| p.pr.review != Review::Approved)?;
+        Some(Write::Label(Labelling { name, on: m.on }))
+    })
+}
+
+/// Make an item's PRs drafts, or take them out of draft: those named, or all of yours.
+pub fn draft(s: &mut Store, id: i64, m: &MarkRequest) -> store::Result<Vec<Op>> {
+    let (from, why) = match m.on {
+        true => (PrState::Open, "it is a draft already, closed or not yours"),
+        false => (PrState::Draft, "it isn't a draft, or not yours"),
+    };
+    write_on_prs(s, id, &m.prs, why, |p| {
+        (p.mine && p.pr.state == from).then_some(Write::Draft(m.on))
+    })
+}
+
+/// Queue a write on each PR that `write` gives one for, of those named or of all. `why` is said of a
+/// named one that has none.
+fn write_on_prs(
+    s: &mut Store,
+    id: i64,
+    named: &[String],
+    why: &str,
+    write: impl Fn(&RowPr) -> Option<Write>,
+) -> store::Result<Vec<Op>> {
     let row = s.row(id)?;
-    let can = |p: &&RowPr| p.mark.is_some() && p.pr.review != Review::Approved;
-    let mut chosen: Vec<&RowPr> = row.prs.iter().filter(can).collect();
-    for key in &m.prs {
-        if !chosen.iter().any(|p| p.pr.id().key() == *key) {
+    let mut chosen: Vec<(PrId, Write)> = (row.prs.iter())
+        .filter_map(|p| Some((p.pr.id(), write(p)?)))
+        .collect();
+    for key in named {
+        if !chosen.iter().any(|(p, _)| p.key() == *key) {
             return Err(store::Error::BadRequest(format!(
-                "{key} can't be marked: it is a draft, approved, not yours, or its repo doesn't use the label"
+                "{key} can't be changed: {why}"
             )));
         }
     }
-    chosen.retain(|p| m.prs.is_empty() || m.prs.contains(&p.pr.id().key()));
-    if chosen.is_empty() {
+    chosen.retain(|(p, _)| named.is_empty() || named.contains(&p.key()));
+    let Some((_, first)) = chosen.first().cloned() else {
         return Err(store::Error::BadRequest(format!(
-            "{} has no PR to mark",
+            "{} has no PR to change",
             row.name()
         )));
+    };
+    let mut ops = vec![];
+    for (p, w) in &chosen {
+        ops.extend(s.enqueue_on_pr(id, &p.key(), w.clone())?);
     }
-    let (mut ops, mut prs) = (vec![], vec![]);
-    for p in chosen {
-        let name = p.mark.clone().expect("only those with one are chosen");
-        let l = Labelling { name, on: m.on };
-        ops.extend(s.enqueue_label(id, &p.pr.id().key(), l)?);
-        prs.push(p.pr.id());
-    }
-    s.did(id, &store::marked(&prs, m.on))?;
+    let prs: Vec<PrId> = chosen.into_iter().map(|(p, _)| p).collect();
+    s.did(id, &store::said_of(&prs, &first))?;
     Ok(ops)
 }
 

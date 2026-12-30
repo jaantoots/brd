@@ -939,19 +939,21 @@ fn a_label_isnt_undone_by_a_read_from_before_it() {
     sync(&mut s, vec![], vec![], vec![old.clone()]);
     let id = s.find(None, "r#1").unwrap()[0];
     let key = old.id().key();
-    let l = |name: &str| Labelling {
-        name: name.into(),
-        on: true,
+    let l = |name: &str| {
+        Write::Label(Labelling {
+            name: name.into(),
+            on: true,
+        })
     };
-    let op = s.enqueue_label(id, &key, l("ready")).unwrap().unwrap();
+    let op = s.enqueue_on_pr(id, &key, l("ready")).unwrap().unwrap();
     // Another label's write is its own.
-    let other = s.enqueue_label(id, &key, l("other")).unwrap().unwrap();
+    let other = s.enqueue_on_pr(id, &key, l("other")).unwrap().unwrap();
     assert_eq!(s.op(op.id).unwrap().state, OpState::Queued);
     s.drop_op(other.id).unwrap();
     let mut new = old.clone();
     op.write.apply_to_pr(&mut new, &op);
     new.updated_at = "2999-01-01T00:00:00.000Z".into();
-    s.finish_op(&op, Ok(OpDone::Labelled(new, true))).unwrap();
+    s.finish_op(&op, Ok(OpDone::OnPr(new, true))).unwrap();
     let b = s.board("synced").unwrap();
     let unsure = Fetched {
         unsure: HashSet::from([old.id()]),
@@ -1428,14 +1430,13 @@ fn an_undone_mark_is_told_only_when_there_was_one_to_undo() {
     sync(&mut s, vec![], t, vec![p.clone()]);
     s.claim(id, "one", "w", false).unwrap();
     let mark = |s: &mut Store, ours| {
-        let l = Labelling {
+        let l = Write::Label(Labelling {
             name: "ready".into(),
             on: true,
-        };
-        s.enqueue_label(id, &p.id().key(), l).unwrap();
+        });
+        s.enqueue_on_pr(id, &p.id().key(), l).unwrap();
         let op = s.next_op().unwrap().unwrap();
-        s.finish_op(&op, Ok(OpDone::Labelled(p.clone(), ours)))
-            .unwrap();
+        s.finish_op(&op, Ok(OpDone::OnPr(p.clone(), ours))).unwrap();
         s.undo_op(op.id).is_ok()
     };
     // It had the label already.

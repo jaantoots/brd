@@ -124,6 +124,8 @@ pub enum Mode {
     Ticket(i64),
     /// Which PRs are ready for approval, or no longer.
     Mark(i64),
+    /// Which PRs are drafts, or no longer.
+    Draft(i64),
     /// The refused write, once more or not at all.
     Retry(i64),
     /// Which of its open PRs.
@@ -148,6 +150,7 @@ impl Mode {
                 | Self::Ticket(_)
                 | Self::Retry(_)
                 | Self::Mark(_)
+                | Self::Draft(_)
                 | Self::Prs(_)
                 | Self::Checks(_)
                 | Self::Say(_, _, To::Resolve(..))
@@ -158,7 +161,7 @@ impl Mode {
     pub fn writes(&self) -> bool {
         matches!(
             self,
-            Self::Status(_) | Self::Priority(_) | Self::Assign(_) | Self::Mark(_)
+            Self::Status(_) | Self::Priority(_) | Self::Assign(_) | Self::Mark(_) | Self::Draft(_)
         )
     }
 
@@ -187,6 +190,7 @@ impl Mode {
             | Self::Ticket(id)
             | Self::Retry(id)
             | Self::Mark(id)
+            | Self::Draft(id)
             | Self::Prs(id)
             | Self::Link(id)
             | Self::Edit(id, ..) => Some(*id),
@@ -277,6 +281,7 @@ impl Mode {
             Self::Ticket(_) => icons::JIRA,
             Self::Retry(_) => icons::RETRY,
             Self::Mark(_) => icons::REVIEW,
+            Self::Draft(_) => icons::FINISH,
             Self::Prs(_) => icons::PR,
             Self::Link(_) => icons::OUT,
             Self::Say(_, _, To::Resolve(..)) => icons::PASS,
@@ -311,6 +316,7 @@ impl Mode {
             Self::Ticket(_) => "⏎ creates this ticket".into(),
             Self::Retry(_) => String::new(),
             Self::Mark(_) => "ready for approval; its agent is told".into(),
+            Self::Draft(_) => "draft or not; its agent is told".into(),
             Self::Prs(_) => "open which".into(),
             Self::Link(_) => "link: a URL, or a ticket key".into(),
             Self::Say(_, pr, to) => match to {
@@ -352,6 +358,8 @@ pub enum Pick {
     Drop,
     /// PRs by key, and whether they are ready.
     Mark(Vec<String>, bool),
+    /// PRs by key, and whether they are drafts.
+    Draft(Vec<String>, bool),
     Agent(Agent),
     /// Whether a comment waits for the rest of your review.
     InReview(bool),
@@ -423,6 +431,35 @@ pub struct Known<'a> {
     pub now: f64,
 }
 
+/// What can be said of PRs: of all of the first at once or of each, and of each of the others the
+/// opposite.
+fn of_prs(
+    first: Vec<&RowPr>,
+    to: (Icon, bool),
+    others: Vec<&RowPr>,
+    back: (Icon, bool),
+    pick: fn(Vec<String>, bool) -> Pick,
+) -> Vec<Choice> {
+    let keys = |all: &[&RowPr]| all.iter().map(|p| p.pr.id().key()).collect();
+    let mut out = vec![];
+    if first.len() > 1 {
+        let text = format!("all {}", first.len());
+        out.push((to.0, text, String::new(), pick(keys(&first), to.1)));
+    }
+    for (all, (icon, on)) in [(first, to), (others, back)] {
+        out.extend(all.into_iter().map(|p| {
+            let title = p.pr.bare_title().into();
+            (icon, p.pr.id().short(), title, pick(keys(&[p]), on))
+        }));
+    }
+    (out.into_iter().enumerate())
+        .map(|(i, (icon, text, note, pick))| Choice {
+            note,
+            ..Choice::new(digit(i), Some(icon), text, pick)
+        })
+        .collect()
+}
+
 pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
     let typed = k.text.trim().to_lowercase();
     match m {
@@ -473,36 +510,14 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
             })
             .collect(),
         Mode::Mark(_) => {
-            let Some((can, ready)) = k.row.map(crate::facts::markable) else {
-                return vec![];
-            };
-            let keys = |all: &[&RowPr]| all.iter().map(|p| p.pr.id().key()).collect();
-            let mut out = vec![];
-            if can.len() > 1 {
-                let text = format!("all {}", can.len());
-                out.push((
-                    icons::REVIEW,
-                    text,
-                    String::new(),
-                    Pick::Mark(keys(&can), true),
-                ));
-            }
-            for (all, on) in [(can, true), (ready, false)] {
-                out.extend(all.into_iter().map(|p| {
-                    let (icon, text) = match on {
-                        true => (icons::REVIEW, p.pr.id().short()),
-                        false => (icons::FAIL, p.pr.id().short()),
-                    };
-                    let pick = Pick::Mark(keys(&[p]), on);
-                    (icon, text, p.pr.bare_title().into(), pick)
-                }));
-            }
-            (out.into_iter().enumerate())
-                .map(|(i, (icon, text, note, pick))| Choice {
-                    note,
-                    ..Choice::new(digit(i), Some(icon), text, pick)
-                })
-                .collect()
+            let (can, ready) = k.row.map(crate::facts::markable).unwrap_or_default();
+            let to = (icons::REVIEW, true);
+            of_prs(can, to, ready, (icons::FAIL, false), Pick::Mark)
+        }
+        Mode::Draft(_) => {
+            let (drafts, open) = k.row.map(crate::facts::draftable).unwrap_or_default();
+            let to = (icons::PR, false);
+            of_prs(drafts, to, open, (icons::FINISH, true), Pick::Draft)
         }
         Mode::Prompt(_) => (k.agents.iter())
             .map(|a| Choice {
@@ -831,6 +846,27 @@ mod tests {
                 Pick::Mark(vec![key(1)], true),
                 Pick::Mark(vec![key(2)], true),
                 Pick::Mark(vec![key(3)], false),
+            ]
+        );
+    }
+
+    #[test]
+    fn your_drafts_can_leave_and_your_open_prs_go_back() {
+        use crate::marks::tests::pr;
+        let mut r = row(1);
+        r.prs = (1..=4).map(|n| pr("a", n, None)).collect();
+        for p in &mut r.prs[..3] {
+            p.mine = true;
+        }
+        r.prs[1].pr.state = PrState::Draft;
+        r.prs[2].pr.state = PrState::Merged;
+        let all = choices(&Mode::Draft(1), &known(Some(&r), &[], ""));
+        let picks: Vec<Pick> = all.into_iter().map(|c| c.pick).collect();
+        assert_eq!(
+            picks,
+            [
+                Pick::Draft(vec!["pr:o/a#2".into()], false),
+                Pick::Draft(vec!["pr:o/a#1".into()], true),
             ]
         );
     }

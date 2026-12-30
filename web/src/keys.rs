@@ -18,6 +18,7 @@ pub enum Act {
     Prompt,
     Ticket,
     Mark,
+    Draft,
     Hold,
     Close,
     Hide,
@@ -134,6 +135,8 @@ pub const KEYS: &[Key] = keys! {
         |c| row(c, |r| r.key.is_none() && r.kind != "pr" && facts::misnamed(r).is_none()) && c.jira.is_some_and(|j| j.project.is_some());
     ["m"] Mark "mark ready" "label its PRs ready for approval; shown first"
         |c| row(c, |r| facts::markable(r) != (vec![], vec![]));
+    ["D"] Draft "draft" "take its PRs out of draft, or make them drafts; shown first"
+        |c| row(c, |r| facts::draftable(r) != (vec![], vec![]));
     ["w"] Hold "wait" "wait on someone, or until a date" |c| row(c, |r| r.status != Status::Closed);
     ["x"] Close "close" "close with an outcome, or reopen"
         |c| row(c, |_| c.local);
@@ -233,7 +236,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("Enter", ""),
         ("a", ""),
         ("s", ""),
-        ("d", ""),
+        ("d", "D"),
         ("f", "F"),
         ("g", "G"),
         ("h", "H"),

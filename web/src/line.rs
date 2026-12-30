@@ -348,8 +348,17 @@ fn Prompt() -> impl IntoView {
         let all = app.choices();
         let to = all.get(app.hot_of(&all)).filter(|c| !c.now)?;
         let r = app.row_of(m.item()?)?;
-        if let Pick::Mark(prs, on) = &to.pick {
-            let label = r.prs.iter().find_map(|p| p.mark.clone())?;
+        let on_prs = match &to.pick {
+            Pick::Mark(prs, on) => {
+                let label = r.prs.iter().find_map(|p| p.mark.clone())?;
+                let sign = if *on { icons::REVIEW } else { icons::FAIL };
+                Some((prs, sign, label))
+            }
+            Pick::Draft(prs, true) => Some((prs, icons::FINISH, "draft".into())),
+            Pick::Draft(prs, false) => Some((prs, icons::PR, "out of draft".into())),
+            _ => None,
+        };
+        if let Some((prs, sign, label)) = on_prs {
             let names = (r.prs.iter())
                 .filter(|p| prs.contains(&p.pr.id().key()))
                 .map(|p| p.pr.id().short());
@@ -358,7 +367,6 @@ fn Prompt() -> impl IntoView {
                 1 => names[0].clone(),
                 n => n.to_string(),
             };
-            let sign = if *on { icons::REVIEW } else { icons::FAIL };
             return Some(
                 view! {
                     <span class="writes" title=names.join("\n")>
@@ -398,8 +406,12 @@ fn Choices() -> impl IntoView {
     let hot = Memo::new(move |_| all.with(|all| app.hot_of(all)));
     let command = move || app.mode.with(|m| *m == Some(Mode::Command));
     let by_line = move || {
-        app.mode
-            .with(|m| matches!(m, Some(Mode::Prs(_) | Mode::Mark(_) | Mode::Checks(_))))
+        app.mode.with(|m| {
+            matches!(
+                m,
+                Some(Mode::Prs(_) | Mode::Mark(_) | Mode::Draft(_) | Mode::Checks(_))
+            )
+        })
     };
     let list = move || {
         (all.get().into_iter().enumerate())

@@ -1,5 +1,5 @@
-//! GitHub, GraphQL. Of an item, the only thing written is a label on a PR; what you say in a review
-//! goes through `review::talk`.
+//! GitHub, GraphQL. Of an item, what is written is a label on a PR and whether it is a draft; what you
+//! say in a review goes through `review::talk`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -85,11 +85,11 @@ impl Github {
     }
 
     /// Run a mutation. One that is refused comes back with data too, so any error counts.
-    pub fn mutate(&self, q: &str) -> Result<Value> {
-        let mut v = self.ask(&format!("mutation{{{q}}}"))?;
+    pub fn mutate(&self, q: &str) -> std::result::Result<Value, Failed> {
+        let mut v = (self.ask(&format!("mutation{{{q}}}"))).map_err(Failed::Lost)?;
         match v["errors"].is_null() && v["data"].is_object() {
             true => Ok(v["data"].take()),
-            false => Err(Self::why(&v)),
+            false => Err(Failed::Refused(Self::why(&v))),
         }
     }
 
@@ -238,6 +238,29 @@ impl Github {
             500.. => Failed::Lost(why),
             _ => Failed::Refused(why),
         })
+    }
+
+    /// Make a PR a draft, or take it out of draft. REST can't.
+    pub fn draft(&self, id: &PrId, on: bool) -> std::result::Result<(), Failed> {
+        let v = self.query(&format!(
+            "query{{repository(owner:{},name:{}){{pullRequest(number:{}){{id}}}}}}",
+            json!(id.owner),
+            json!(id.repo),
+            id.number
+        ));
+        let v = v.map_err(Failed::Refused)?;
+        let node = &v["repository"]["pullRequest"]["id"];
+        if !node.is_string() {
+            return Err(Failed::Refused(format!("GitHub has no {}", id.short())));
+        }
+        let to = match on {
+            true => "convertPullRequestToDraft",
+            false => "markPullRequestReadyForReview",
+        };
+        self.mutate(&format!(
+            "{to}(input:{{pullRequestId:{node}}}){{clientMutationId}}"
+        ))
+        .map(drop)
     }
 
     /// PRs, each with whether GitHub knows yet if it conflicts.

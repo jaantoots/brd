@@ -145,6 +145,10 @@ pub async fn mark(id: i64, m: &MarkRequest) -> Result<Vec<Op>> {
     part(post(format!("/items/{id}/mark"), m).await?, "ops")
 }
 
+pub async fn draft(id: i64, m: &MarkRequest) -> Result<Vec<Op>> {
+    part(post(format!("/items/{id}/draft"), m).await?, "ops")
+}
+
 pub async fn ticket(id: i64) -> Result<Option<Op>> {
     part(post(format!("/items/{id}/ticket"), &json!({})).await?, "op")
 }

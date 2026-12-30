@@ -16,6 +16,8 @@ struct Fake {
     writes: Vec<String>,
     /// By PR number.
     labels: HashMap<u64, Vec<String>>,
+    /// Whether PRs other than 77 are drafts, by number.
+    drafts: HashMap<String, bool>,
     /// PR 503 doesn't show its label the first time it is read after being given one.
     lagging: bool,
 }
@@ -170,6 +172,19 @@ fn github(method: &str, path: &str, body: &Value) -> (u16, Value) {
     let mut f = FAKE.lock().unwrap();
     if path == "/gh/graphql" {
         let q = body["query"].as_str().unwrap();
+        if let Some((what, id)) = q.split_once("(input:{pullRequestId:\"") {
+            let n = id.split('"').next().unwrap();
+            f.writes.push(format!("{what} {n}"));
+            if n == "403" {
+                let why = json!([{"message": "not yours"}]);
+                return (200, json!({"data": {"x": null}, "errors": why}));
+            }
+            f.drafts.insert(n.into(), what.ends_with("ToDraft"));
+            return match n {
+                "502" => (502, Value::Null),
+                _ => (200, json!({"data": {"x": {}}})),
+            };
+        }
         let n: u64 = (q
             .split("number:")
             .nth(1)
@@ -179,12 +194,18 @@ fn github(method: &str, path: &str, body: &Value) -> (u16, Value) {
             .unwrap())
         .parse()
         .unwrap();
+        if q.ends_with("{id}}}") {
+            let id = json!({"pullRequest": {"id": n.to_string()}});
+            return (200, json!({"data": {"repository": id}}));
+        }
+        let draft = f.drafts.get(&n.to_string()).copied().unwrap_or(n == 77);
+        let state = if n == 88 { "MERGED" } else { "OPEN" };
         let hidden = n == 503 && std::mem::take(&mut f.lagging);
         let labels: Vec<Value> = (f.labels.get(&n).into_iter().flatten())
             .filter(|_| !hidden)
             .map(|l| json!({"name": l}))
             .collect();
-        let pr = json!({"number": n, "title": "x", "url": "u", "state": "OPEN", "isDraft": n == 77,
+        let pr = json!({"number": n, "title": "x", "url": "u", "state": state, "isDraft": draft,
             "updatedAt": "2026-12-20T00:00:00Z", "mergeable": "MERGEABLE", "baseRefName": "main",
             "repository": {"name": "admin", "owner": {"login": "o"}, "defaultBranchRef": {"name": "main"}},
             "author": {"login": "me"}, "labels": {"nodes": labels}});
@@ -208,44 +229,95 @@ fn github(method: &str, path: &str, body: &Value) -> (u16, Value) {
     (if n > 500 { 502 } else { 200 }, json!([]))
 }
 
+/// A store with one item for a PR, as GitHub has it.
+fn with_pr(n: u64) -> (Mutex<Store>, i64, String) {
+    LazyLock::force(&FAKE);
+    let mut s = Store::open_in_memory("web").unwrap();
+    s.create_board(NewBoard {
+        slug: "b".into(),
+        name: None,
+    })
+    .unwrap();
+    let url = format!("https://github.com/o/admin/pull/{n}");
+    let new = NewItem {
+        title: "x".into(),
+        links: vec![url],
+        ..Default::default()
+    };
+    let id = s.create_item("b", new).unwrap().id;
+    let known = Github::new().unwrap().one(&PrId {
+        owner: "o".into(),
+        repo: "admin".into(),
+        number: n,
+    });
+    let b = s.board("b").unwrap();
+    let f = store::Fetched {
+        referred: vec![Remote::Pr(known.unwrap())],
+        ..Default::default()
+    };
+    s.apply(&b, f).unwrap();
+    (Mutex::new(s), id, format!("pr:o/admin#{n}"))
+}
+
+fn run(s: &Mutex<Store>, op: Option<Op>) -> Op {
+    run_queued(s).unwrap();
+    s.lock().unwrap().op(op.unwrap().id).unwrap()
+}
+
+#[test]
+fn a_pr_leaves_draft_on_github_and_goes_back() {
+    let state = |s: &Mutex<Store>, key: &str| s.lock().unwrap().pr(key).unwrap().unwrap().state;
+    let draft = |s: &Mutex<Store>, id, on| {
+        let m = MarkRequest { prs: vec![], on };
+        crate::server::draft(&mut s.lock().unwrap(), id, &m).map(|mut ops| ops.pop())
+    };
+    // The answer about 502 is lost.
+    for n in [21, 502] {
+        let (s, id, key) = with_pr(n);
+        assert!(draft(&s, id, false).is_err(), "it isn't one");
+        let op = draft(&s, id, true).unwrap();
+        // It shows before GitHub has it.
+        assert_eq!(
+            s.lock().unwrap().row(id).unwrap().prs[0].pr.state,
+            PrState::Draft
+        );
+        let op = run(&s, op);
+        assert_eq!(
+            (op.state, state(&s, &key)),
+            (OpState::Done, PrState::Draft),
+            "{:?}",
+            op.error
+        );
+        let back = s.lock().unwrap().undo_op(op.id).unwrap();
+        assert_eq!(run(&s, back).state, OpState::Done);
+        assert_eq!(state(&s, &key), PrState::Open);
+    }
+    let (s, id, key) = with_pr(403);
+    let op = draft(&s, id, true).unwrap();
+    let op = run(&s, op);
+    assert_eq!(
+        (op.state, state(&s, &key)),
+        (OpState::Failed, PrState::Open)
+    );
+    assert!(op.error.unwrap().contains("not yours"));
+    // Merged since it was last read.
+    let (s, id, key) = with_pr(88);
+    let write = Write::Draft(false);
+    let op = (s.lock().unwrap().enqueue_on_pr(id, &key, write)).unwrap();
+    let op = run(&s, op);
+    assert_eq!(op.state, OpState::Failed);
+    assert!(op.error.unwrap().contains("isn't open any more"));
+}
+
 #[test]
 fn a_label_goes_to_github_and_comes_off_again() {
-    LazyLock::force(&FAKE);
-    let on = |on| Labelling {
-        name: "ready-for-approval".into(),
-        on,
-    };
-    let setup = |n: u64| {
-        let mut s = Store::open_in_memory("web").unwrap();
-        s.create_board(NewBoard {
-            slug: "b".into(),
-            name: None,
+    let on = |on| {
+        Write::Label(Labelling {
+            name: "ready-for-approval".into(),
+            on,
         })
-        .unwrap();
-        let url = format!("https://github.com/o/admin/pull/{n}");
-        let new = NewItem {
-            title: "x".into(),
-            links: vec![url],
-            ..Default::default()
-        };
-        let id = s.create_item("b", new).unwrap().id;
-        let known = Github::new().unwrap().one(&PrId {
-            owner: "o".into(),
-            repo: "admin".into(),
-            number: n,
-        });
-        let b = s.board("b").unwrap();
-        let f = store::Fetched {
-            referred: vec![Remote::Pr(known.unwrap())],
-            ..Default::default()
-        };
-        s.apply(&b, f).unwrap();
-        (Mutex::new(s), id, format!("pr:o/admin#{n}"))
     };
-    let run = |s: &Mutex<Store>, op: Option<Op>| {
-        run_queued(s).unwrap();
-        s.lock().unwrap().op(op.unwrap().id).unwrap()
-    };
+    let setup = with_pr;
     let has = |s: &Mutex<Store>, key: &str| {
         let p = s.lock().unwrap().pr(key).unwrap().unwrap();
         p.label("ready-for-approval").is_some()
@@ -253,7 +325,7 @@ fn a_label_goes_to_github_and_comes_off_again() {
     // GitHub took it and the answer was lost; 503 is also slow to show it.
     for n in [1, 502, 503] {
         let (s, id, key) = setup(n);
-        let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+        let op = s.lock().unwrap().enqueue_on_pr(id, &key, on(true)).unwrap();
         let op = run(&s, op);
         assert_eq!(
             (op.state, has(&s, &key)),
@@ -267,7 +339,7 @@ fn a_label_goes_to_github_and_comes_off_again() {
     }
     for (n, why) in [(403, "not yours"), (77, "isn't open")] {
         let (s, id, key) = setup(n);
-        let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+        let op = s.lock().unwrap().enqueue_on_pr(id, &key, on(true)).unwrap();
         let op = run(&s, op);
         assert_eq!((op.state, has(&s, &key)), (OpState::Failed, false));
         assert!(op.error.unwrap().contains(why));
@@ -275,30 +347,30 @@ fn a_label_goes_to_github_and_comes_off_again() {
     }
     // Abandoned before it was sent: told, and not done again unasked.
     let (s, id, key) = setup(6);
-    let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+    let op = s.lock().unwrap().enqueue_on_pr(id, &key, on(true)).unwrap();
     s.lock().unwrap().next_op().unwrap();
     assert_eq!(run(&s, op).state, OpState::Failed);
     assert!(!has(&s, &key) && !FAKE.lock().unwrap().labels.contains_key(&6));
     // Abandoned, asked for again before that is settled, and this time done.
     let (s, id, key) = setup(8);
-    s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+    s.lock().unwrap().enqueue_on_pr(id, &key, on(true)).unwrap();
     s.lock().unwrap().next_op().unwrap();
-    let again = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+    let again = s.lock().unwrap().enqueue_on_pr(id, &key, on(true)).unwrap();
     let again = run(&s, again);
     assert_eq!((again.state, has(&s, &key)), (OpState::Done, true));
     let back = s.lock().unwrap().undo_op(again.id).unwrap();
     assert_eq!((run(&s, back).state, has(&s, &key)), (OpState::Done, false));
     // Taken off on GitHub since it was last read: put on again, not taken for done.
     let (s, id, key) = setup(9);
-    let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+    let op = s.lock().unwrap().enqueue_on_pr(id, &key, on(true)).unwrap();
     run(&s, op);
     FAKE.lock().unwrap().labels.remove(&9);
-    let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+    let op = s.lock().unwrap().enqueue_on_pr(id, &key, on(true)).unwrap();
     assert_eq!(run(&s, op).state, OpState::Done);
     assert!(FAKE.lock().unwrap().labels.contains_key(&9));
     // Already there: not this op's to take off.
     let (s, id, key) = setup(5);
-    let op = s.lock().unwrap().enqueue_label(id, &key, on(true)).unwrap();
+    let op = s.lock().unwrap().enqueue_on_pr(id, &key, on(true)).unwrap();
     FAKE.lock()
         .unwrap()
         .labels

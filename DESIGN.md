@@ -31,7 +31,7 @@ the rest. An item joins, by key:
 |---|---|---|---|
 | docs | the stage directories of a repo, frontmatter and status block | title, stage, priority, the PRs its status block names | the priority and ticket in the frontmatter |
 | jira | one JQL search, REST v3 | ticket status, type, assignee, epic, comments | status, priority, assignee, title, comment, description, create |
-| github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking, labels | the label that says a PR is ready for approval; what you say in a review |
+| github | your PRs (one search) plus every PR a doc or link names | state, CI, review, threads, conflicts, stacking, labels | the label that says a PR is ready for approval; whether a PR of yours is a draft; what you say in a review |
 | sentry | issues an item links | title, last seen, event count | nothing |
 | exec | a configured command printing JSON lines | *signals*: small labelled states on an item | nothing |
 
@@ -104,6 +104,9 @@ keeps a repo's PRs from holding up the rest of the item.
 `moved` until you have reviewed all of the PR's code; the label stays, as an approver's comments lead to commits too, and a
 rebase doesn't count.
 
+`D` and `brd draft <ref>` put your PRs in draft, or take them out of it with `--off`. Where leaving draft says that a PR is ready for
+approval, this is how to say so.
+
 ## Reviewing code
 
 An item's PRs are reviewed together, on one page: its PRs and the open one's files on the left, the code beside them. What you
@@ -162,7 +165,7 @@ next, so brd wakes that one, by its claim, rather than running a bot. A stale cl
   approved` is news. brd says no more: what follows from it, such as a post in Slack, is in the repo's instructions.
 - **"You" is the UI, or a shell that isn't an agent's.** An agent that runs `brd ready` isn't told of it.
 - **Few of them**, as each costs the session a turn. Of GitHub: approved, changes requested, more threads, failing CI, a conflict,
-  merged and closed, in one line for all that a sync brings. Nothing about drafts, which the session is still working on.
+  merged and closed, in one line for all that a sync brings. Nothing about drafts, which the session is still working on, unless you put a PR in draft or take it out here.
 - **Told once, and kept until then.** What you did without a session on the item shows as `no agent told`, and goes to the next one that
   claims it; `e` puts it aside. News doesn't, as the next session reads how things stand.
 - **Claude Code** runs `brd watch` as a plugin's monitor, whose lines wake it. **Codex** gets a message from `brd serve`, by
@@ -197,7 +200,8 @@ ticket is read again, and a new ticket is recognised by a property it was create
 undoes a field change, unless someone has changed the field since. A description isn't undone from here, as markdown can't hold
 all it may have had; Jira's history can.
 
-A label on a PR is an op as well, with the PR as its target. It is there or not, so a lost answer is settled by looking.
+A label on a PR is an op as well, with the PR as its target, and so is whether it is a draft. Either is so or not, so a lost answer is
+settled by looking.
 
 Two limits. Jira offers no conditional update, so an edit in the moment between that read and the write can be lost; its history
 keeps it. And brd knows five states: where a workflow has several statuses in one, it moves a ticket only to the one
@@ -256,7 +260,7 @@ Sources are set only from the CLI, since an exec source is a command.
 | GET | `/api/items/:id` | `Row` plus doc text, description, comments, activity |
 | PATCH | `/api/items/:id` | `{base_rev?, title?, brief?, waiting?, closed?, hidden?, deleted?}` |
 | POST | `/api/items/:id/{ack,unack,release,seen,ask,tell,links}` | |
-| POST | `/api/items/:id/{write,push,ticket,mark}` | a field, what the checks and doc say, a new ticket, PRs ready for approval |
+| POST | `/api/items/:id/{write,push,ticket,mark,draft}` | a field, what the checks and doc say, a new ticket, PRs ready for approval, PRs in draft or not |
 | GET, POST | `/api/items/:id/prompt` | the agents that can start on it and where; `{agent, workspace, text}` starts one |
 | POST | `/api/asks/:id/answer` | `{answer}` |
 | POST | `/api/ops/:id/{retry,drop,undo}` | |
@@ -289,6 +293,7 @@ brd hide|unhide <ref>                    out of sight until it closes
 brd set <ref> status|priority|assignee <value>
 brd comment <ref> <text>                 brd ticket <ref>      create the ticket for a doc
 brd ready <ref|repo#n> [--off]          label its PRs ready for approval
+brd draft <ref|repo#n> [--off]          put its PRs in draft, or take them out
 brd push [<ref>…] [--description] [--dry-run]
 brd drift                                exit 1 when docs, tickets and PRs disagree
 brd review [<ref>|<url>|.]                its PR's code, in the browser
@@ -311,7 +316,7 @@ the meaning, with words on hover and in `?`.
   amber unsettled (a question, a conflict, changes requested, a disagreement), red failed, teal an agent. Each state
   has its own shape too. A small blue square marks what changed since you looked.
 - **No key writes to Jira or GitHub by itself.** Space only shows the item or puts it away. A field has its own key, whose choices only
-  highlight; the line then says `To do → In progress` and Enter writes it. `=`, `m` and `R` show what they would write first.
+  highlight; the line then says `To do → In progress` and Enter writes it. `=`, `m`, `D` and `R` show what they would write first.
 - **Keys act on what you saw.** The digits and Enter on a choice are ignored, with a blink, for 400 ms after what they act on
   changed by itself, and the second press of a double press is ignored too. Held keys only move and scroll. A reply
   belongs to its question: if that was answered meanwhile, nothing is sent and the text stays. A row that the

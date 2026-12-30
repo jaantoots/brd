@@ -58,6 +58,13 @@ pub fn markable(r: &Row) -> (Vec<&RowPr>, Vec<&RowPr>) {
         .partition(|p| !p.is.contains(&Is::Ready))
 }
 
+/// Your PRs that are drafts, and those open for review.
+pub fn draftable(r: &Row) -> (Vec<&RowPr>, Vec<&RowPr>) {
+    (r.prs.iter())
+        .filter(|p| p.mine && p.pr.state.live())
+        .partition(|p| p.pr.state == PrState::Draft)
+}
+
 /// A ticket that the doc names and can't have: another doc has it, or it doesn't exist.
 pub fn misnamed(r: &Row) -> Option<&Drift> {
     (r.drift.iter()).find(|d| r.key.is_none() && d.field == "ticket" && d.have != "none")
