@@ -23,10 +23,20 @@ pub fn line(e: &Event) -> String {
     format!("{}: {who} {}", e.item, e.text)
 }
 
-/// Events as a message that arrives as if you had typed it.
+/// Events as a message that arrives as if you had typed it: what you did in your words, then the rest as
+/// brd's.
 pub fn message(all: &[&Event]) -> String {
-    let lines: Vec<String> = all.iter().map(|e| line(e)).collect();
-    format!("From brd:\n{}", lines.join("\n"))
+    let (yours, rest): (Vec<&Event>, Vec<_>) = all.iter().partition(|e| is_you(&e.actor));
+    let yours = yours.iter().map(|e| match e.text.strip_prefix("said: ") {
+        Some(said) => format!("{}: {said}", e.item),
+        None => format!("{}: I {}", e.item, e.text),
+    });
+    let from = (!rest.is_empty()).then(|| "From brd:".into());
+    let lines: Vec<String> = yours
+        .chain(from)
+        .chain(rest.iter().map(|e| line(e)))
+        .collect();
+    lines.join("\n")
 }
 
 /// What changed on GitHub that the session on an item has to know of. Not what happens to a draft, which it
@@ -110,4 +120,30 @@ pub fn tell_codex(
         failed.insert(session, Instant::now());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_has_what_you_did_in_your_words() {
+        let event = |actor: &str, text: &str| Event {
+            id: 1,
+            item: "PA-1".into(),
+            actor: actor.into(),
+            text: text.into(),
+        };
+        let news = event("github", "r#1 was approved");
+        let said = event("web", "said: look at the logs");
+        let did = event("cli", "marked r#1 ready for approval");
+        assert_eq!(
+            message(&[&said, &did]),
+            "PA-1: look at the logs\nPA-1: I marked r#1 ready for approval"
+        );
+        assert_eq!(
+            message(&[&news, &said]),
+            "PA-1: look at the logs\nFrom brd:\nPA-1: on GitHub, r#1 was approved"
+        );
+    }
 }

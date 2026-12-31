@@ -172,10 +172,11 @@ next, so brd wakes that one, by its claim, rather than running a bot. A stale cl
   claims it; `e` puts it aside. News doesn't, as the next session reads how things stand.
 - **Claude Code** runs `brd watch` as a plugin's monitor, whose lines wake it. It marks them as not from you, so auto mode can refuse
   what you asked for. What you did is therefore typed into the session's herdr pane, and only what others did is printed. It is printed
-  too where it can't be typed: outside herdr, while the agent asks something, or over a draft in the prompt, which would be sent with it.
+  too where it can't be typed: outside herdr, or while the agent asks something. A draft in the prompt would be sent with it, so it is
+  stashed first, and Claude Code puts it back. It holds one stash and loses a draft of a shell command, so then it is printed as well.
   That guards against accidents, not against a process that poses as you, which could type there itself.
-- **Codex** gets a message from `brd serve`, by `codex queue`, which arrives as if you had typed it. A closed session has it when it
-  is resumed.
+- **Codex** gets a message from `brd serve`, by `codex queue`, which arrives as if you had typed it, so news in it
+  follows a `From brd:`. A closed session has it when it is resumed.
 - **Claude's desktop app** starts no plugin monitors. There the plugin's hook watches, from the end of a turn or a resume, and its
   exit wakes the session. The app closes a session that is idle for some 15 minutes, and with it the hook, so what happens later waits
   until you go on with it. A background task would keep it open, but it then shows as running all the time. Claude Code also stops

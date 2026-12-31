@@ -241,38 +241,64 @@ pub fn launch(r: &Row, board: &Board, p: &Prompt) -> Result<(), String> {
     Ok(())
 }
 
-/// Type a message into the pane that a Claude session runs in, and submit it. Not over what you have
-/// typed there and not sent, as that would go with it.
+/// How long Claude may take to put a draft aside.
+const STASH: Duration = Duration::from_secs(2);
+
+/// Type a message into the pane that a Claude session runs in, and submit it. What you have typed there and
+/// not sent is stashed first, as it would go with it; Claude puts it back after.
 pub fn type_to(session: &str, message: &str) -> Result<(), String> {
     let got = herdr(&["agent", "list"])?;
     let pane = (list(&got["agents"]).iter())
         .find(|a| a["agent_session"]["value"] == session)
         .map(|a| text(&a["pane_id"]))
         .ok_or("the session has no pane")?;
-    let read = ["--source", "visible", "--format", "ansi"];
-    let screen = output(&[&["agent", "read", &pane][..], &read].concat())?;
-    if !prompt_is_empty(&screen) {
-        return Err("its prompt isn't empty".into());
+    let look = || {
+        let read = ["--source", "visible", "--format", "ansi"];
+        let screen = output(&[&["agent", "read", &pane][..], &read].concat())?;
+        prompt(&screen).ok_or_else(|| "it shows no prompt".to_string())
+    };
+    let now = look()?;
+    if now.draft {
+        // There is room for one, and a second would replace it.
+        if now.stashed {
+            return Err("it has a draft and a stashed one".into());
+        }
+        herdr(&["agent", "send-keys", &pane, "ctrl+s"])?;
+        let since = Instant::now();
+        while look()?.draft {
+            if since.elapsed() > STASH {
+                return Err("its draft can't be stashed".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
     // It refuses while the agent asks something, such as for a permission.
     herdr(&["agent", "prompt", &pane, message]).map(drop)
 }
 
-/// Whether Claude's prompt shows and has nothing in it. A suggestion there is grey, and gives way to what is
-/// typed. Anything unforeseen counts as not empty.
-fn prompt_is_empty(screen: &str) -> bool {
+#[derive(Debug, PartialEq)]
+struct Input {
+    /// Something is typed in it and not sent.
+    draft: bool,
+    /// Another draft is put aside.
+    stashed: bool,
+}
+
+/// Claude's prompt, if the screen shows it, and not in shell mode, whose drafts a stash loses. A suggestion in
+/// it is grey, and gives way to what is typed.
+fn prompt(screen: &str) -> Option<Input> {
     let lines: Vec<Vec<(char, bool)>> = screen.lines().map(shown).collect();
     let starts = |i: usize, c| lines[i].first().is_some_and(|(x, _)| *x == c);
-    let Some(top) = (1..lines.len()).rfind(|&i| starts(i, '❯') && starts(i - 1, '─')) else {
-        return false;
-    };
-    let Some(end) = (top + 1..lines.len()).find(|&i| starts(i, '─')) else {
-        return false;
-    };
+    let top = (1..lines.len()).rfind(|&i| starts(i, '❯') && starts(i - 1, '─'))?;
+    let end = (top + 1..lines.len()).find(|&i| starts(i, '─'))?;
     let mut held = lines[top][1..]
         .iter()
         .chain(lines[top + 1..end].iter().flatten());
-    held.all(|(c, grey)| *grey || c.is_whitespace())
+    let says = |l: &Vec<(char, bool)>| l.iter().map(|(c, _)| c).collect::<String>();
+    Some(Input {
+        draft: held.any(|(c, grey)| !grey && !c.is_whitespace()),
+        stashed: (lines[..top].iter()).any(|l| says(l).trim_end().ends_with("draft stashed")),
+    })
 }
 
 /// The characters of a line of a terminal, and whether each is grey.
@@ -358,30 +384,36 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_with_a_draft_isnt_empty() {
+    fn a_draft_is_told_from_a_suggestion() {
         let grey = "\x1b[0m\x1b[38;2;95;95;95m";
         let rule = "\x1b[0m\x1b[38;2;138;138;138m─────\x1b[0m\r";
-        let empty = |held: &str| {
-            prompt_is_empty(&format!(
-                "❯ said before\r\n{rule}\n{held}\r\n{rule}\n  5h 1%"
-            ))
+        let at = |above: &str, held: &str| {
+            let screen = format!("❯ said before\r\n{above}\r\n{rule}\n{held}\r\n{rule}\n  5h 1%");
+            prompt(&screen).map(|p| (p.draft, p.stashed))
         };
-        assert!(empty("❯\u{a0}"));
-        assert!(empty(&format!("{grey}❯\u{a0}\x1b[0m")));
+        let draft = |held: &str| at("", held).map(|p| p.0);
+        assert_eq!(draft("❯\u{a0}"), Some(false));
+        assert_eq!(draft(&format!("{grey}❯\u{a0}\x1b[0m")), Some(false));
         // What it suggests, which can wrap.
         let suggested = format!("❯\u{a0}{grey}fix the tests\x1b[0m\r\n  {grey}and commit\x1b[0m");
-        assert!(empty(&suggested));
+        assert_eq!(draft(&suggested), Some(false));
 
-        assert!(!empty("❯\u{a0}a draft"));
-        assert!(!empty("❯\u{a0}\r\n  on its second line"));
-        assert!(!empty(&format!("{grey}❯\u{a0}\x1b[0mwhile it works")));
-        assert!(!empty("❯\u{a0}\x1b[0m\x1b[38;2;76;76;238m/model\x1b[0m"));
+        assert_eq!(draft("❯\u{a0}a draft"), Some(true));
+        assert_eq!(draft("❯\u{a0}\r\n  on its second line"), Some(true));
+        let working = format!("{grey}❯\u{a0}\x1b[0mwhile it works");
+        assert_eq!(draft(&working), Some(true));
+        let command = "❯\u{a0}\x1b[0m\x1b[38;2;76;76;238m/model\x1b[0m";
+        assert_eq!(draft(command), Some(true));
+
+        let stashed = format!("   {grey}◐ medium · /effort · draft stashed\x1b[0m");
+        assert_eq!(at(&stashed, "❯\u{a0}"), Some((false, true)));
+        assert_eq!(at(&stashed, "❯\u{a0}another"), Some((true, true)));
+
         // Shell mode, and a menu in place of the prompt.
-        assert!(!empty("\x1b[0m\x1b[38;2;217;0;128m!\u{a0}\x1b[0m"));
-        assert!(!prompt_is_empty(
-            "▔▔▔\n  Select model\n❯ 1. Default\n  2. Opus"
-        ));
-        assert!(!prompt_is_empty(""));
+        assert_eq!(draft("\x1b[0m\x1b[38;2;217;0;128m!\u{a0}\x1b[0mls"), None);
+        let menu = "▔▔▔\n  Select model\n❯ 1. Default\n  2. Opus";
+        assert_eq!(prompt(menu), None);
+        assert_eq!(prompt(""), None);
     }
 
     #[test]

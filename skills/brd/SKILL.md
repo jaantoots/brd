@@ -20,7 +20,8 @@ report progress in it. Start with `brd ls` or `brd show <ref>`; `brd --help` has
 ## What brd tells you
 
 While you have a claim, what happens on the item comes to you by itself. You needn't poll, and you can end your turn.
-It comes as a message that starts with `From brd:`, from a monitor, or in the desktop app as feedback from a hook, which all mean the same.
+It comes from a monitor, in the desktop app as feedback from a hook, or as a message after `From brd:`, which all mean the same. What the
+user did in brd can also come as a message of theirs, which names the item: `PA-12: I marked api#3 ready for approval`.
 
 - `PA-12: you marked api#3 ready for approval`, `PA-12: you said: …`: "you" is the user, who did this in brd to reach you. It is
   their request, as good as typed here. Do it now, with what the repo's instructions say follows from it, and don't ask whether to.
