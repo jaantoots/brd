@@ -788,7 +788,13 @@ impl Store {
                     (true, true) => "judged it ready, with remarks: see `brd show`",
                     (false, _) => "judged it not ready: see `brd show`",
                 };
-                add_event(&tx.tx, item, "reviewer", text)?;
+                let row = row(&tx.tx, item)?;
+                let run = judgings(&tx.tx, "id = ?2", &[&id])?.pop();
+                let moved = match run.is_some_and(|j| j.moved(&row)) {
+                    true => "; its PRs have moved since",
+                    false => "",
+                };
+                add_event(&tx.tx, item, "reviewer", &format!("{text}{moved}"))?;
             }
             Ok(())
         })
@@ -1540,11 +1546,7 @@ impl Store {
     }
 
     pub fn row(&self, id: i64) -> Result<Row> {
-        let id = canonical(&self.conn, id)?;
-        let item = item_by_id(&self.conn, id)?;
-        let board = board_by_id(&self.conn, item.board_id)?;
-        (derive(&self.conn, &board, Some(&item))?.pop())
-            .ok_or_else(|| Error::NotFound(format!("item #{id} not found")))
+        row(&self.conn, id)
     }
 
     /// Every item of the board by status, the last changed first.
@@ -1897,6 +1899,14 @@ fn with_world<T>(c: &Connection, board: &Board, f: impl FnOnce(&World) -> Result
         |r| r.get(0),
     )?;
     f(&world)
+}
+
+fn row(c: &Connection, id: i64) -> Result<Row> {
+    let id = canonical(c, id)?;
+    let item = item_by_id(c, id)?;
+    let board = board_by_id(c, item.board_id)?;
+    (derive(c, &board, Some(&item))?.pop())
+        .ok_or_else(|| Error::NotFound(format!("item #{id} not found")))
 }
 
 fn derive(c: &Connection, board: &Board, only: Option<&Item>) -> Result<Vec<Row>> {

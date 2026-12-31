@@ -333,7 +333,8 @@ fn notes(app: App, r: &Row) -> impl IntoView + use<> {
         let pulse = j.state == Judged::Running;
         view! { <span class=format!("note-of sign {class}") class:pulse=pulse>{ic(icon, says)}</span> }
     });
-    view! { {judged} {went} {all} }
+    // Last, so that where there is little room it goes first.
+    view! { {went} {all} {judged} }
 }
 
 /// The agent on it, with how fresh its claim is, else the assignee when that isn't you.

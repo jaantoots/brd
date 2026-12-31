@@ -1556,6 +1556,16 @@ fn a_judging_is_followed_and_kept() {
             .collect::<Vec<_>>(),
         ["PA-1: the reviewer judged it not ready: see `brd show`"]
     );
+    let ids: Vec<i64> = told.iter().map(|(_, e)| e.id).collect();
+    s.told(&ids, "one").unwrap();
+    let old = Judgement {
+        verdict: Ok((true, "**Verdict:** Ready.".into())),
+        prs: vec![(p.id(), "before".into())],
+        ..j
+    };
+    s.judged(first, &old, None).unwrap();
+    let told = s.untold(Some("one")).unwrap();
+    assert_eq!(told[0].1.text, "judged it ready; its PRs have moved since");
     // It is news, not something of yours that waits for an agent.
     assert!(!s.row(id).unwrap().is(Is::Untold));
     let d = s.detail(id).unwrap();
