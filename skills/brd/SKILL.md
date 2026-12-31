@@ -9,8 +9,10 @@ description: The user's list of tracks, tickets, PRs and on-call problems, joine
 report progress in it. Start with `brd ls` or `brd show <ref>`; `brd --help` has the rest. The board comes from the nearest
 `.brd` file; elsewhere pass `-b <board>` (`brd board ls`). Not all work is in brd: if nothing matches, carry on without it.
 
-- `brd claim <ref>` when you start on an item, and keep it until its work is over, also while it waits for an approval or a
-  merge: the claim is how the user reaches you about it. Then `brd release <ref>`. Leave an item that another session has claimed.
+- `brd claim <ref>` when you start on an item, of any kind and as many as you work on, including one you created, such as a PR
+  with no ticket. Don't claim what you only file for later. Keep it until its work is over, also while it waits for an approval
+  or a merge: the claim is how the user reaches you about it. Then `brd release <ref>`. Leave an item that another session has
+  claimed.
 - `brd ask` is for what only the user can settle, not implementation choices. Carry on with your default if it is
   easy to undo; otherwise stop there. The answer comes to you as below; without a claim, `brd wait` for it.
 - `set`, `comment`, `ticket` and `push` change the team's Jira: use them only where you would be allowed to edit Jira directly.
