@@ -9,7 +9,6 @@ use rusqlite::{Connection, OptionalExtension, Row as SqlRow, TransactionBehavior
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::review::Begun;
 use crate::sources::docs::{self, Tracks};
 use crate::{adf, events, links};
 use brd_model::derive::{Local, Me, Pushed, World, hash, project};
@@ -313,40 +312,6 @@ impl Store {
                 params![key, all.join(" "), left],
             )?;
             Ok(())
-        })
-    }
-
-    /// Add marks made elsewhere to those here. Gives how many PRs and lines were new.
-    pub fn add_reviews(&mut self, all: &[Begun]) -> Result<(usize, usize)> {
-        self.write(|tx| {
-            let (mut prs, mut lines) = (0, 0);
-            for b in all {
-                let key = b.id.key();
-                let marks: Option<String> = (tx.tx)
-                    .query_row("SELECT marks FROM reviews WHERE pr = ?1", [&key], |r| {
-                        r.get(0)
-                    })
-                    .optional()?;
-                let old: HashSet<&str> = marks.iter().flat_map(|m| m.split(' ')).collect();
-                let new: Vec<&str> = (b.marks.iter().map(String::as_str))
-                    .filter(|m| !old.contains(m))
-                    .collect();
-                if new.is_empty() {
-                    continue;
-                }
-                (prs, lines) = (prs + 1, lines + new.len());
-                let marks = marks.as_deref().unwrap_or_default();
-                let marks = format!("{marks} {}", new.join(" "));
-                // Without a head it is counted again.
-                tx.tx.execute(
-                    "INSERT INTO reviews (pr, seen, head, total, left_, lines, marks)
-                     VALUES (?1, ?2, '', 0, 0, '', ?3)
-                     ON CONFLICT (pr) DO UPDATE SET marks = excluded.marks, head = '',
-                       seen = CASE seen WHEN '' THEN excluded.seen ELSE seen END",
-                    params![key, b.seen, marks.trim_start()],
-                )?;
-            }
-            Ok((prs, lines))
         })
     }
 

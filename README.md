@@ -48,8 +48,6 @@ Tokens come from where they already are: `~/.netrc` for Jira, `gh auth token`, `
 `O` opens any PR by its URL or `repo#n`, also one on no board, and so does `brd review <url>` in a shell; without
 an argument it is that of the current branch.
 
-`brd import-phunk` takes over what you have reviewed in phunk. It only adds, so it can be run again.
-
 ## Signals from anything else
 
 An `exec` source is a command that prints JSON lines, each a small state on an item:

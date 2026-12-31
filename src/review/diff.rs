@@ -5,7 +5,7 @@
 //! together with its two neighbours, and a change that is reverted and made again comes back as
 //! you left it.
 //!
-//! phunk made the marks that were imported, so the ids have to stay those it computes.
+//! Marks are stored by these ids, so how they are computed has to stay as it is.
 
 use std::collections::HashMap;
 

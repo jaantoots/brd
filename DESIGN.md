@@ -304,7 +304,6 @@ brd draft <ref|repo#n> [--off]          put its PRs in draft, or take them out
 brd push [<ref>…] [--description] [--dry-run]
 brd drift                                exit 1 when docs, tickets and PRs disagree
 brd review [<ref>|<url>|.]                its PR's code, in the browser
-brd import-phunk [dir]                   take over what was reviewed in phunk
 brd sync                                 brd brief             context for an agent session
 brd board new|ls|show|sources|rename     brd serve
 ```

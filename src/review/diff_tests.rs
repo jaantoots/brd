@@ -1,6 +1,6 @@
 use super::*;
 
-/// Path, old path, status, lines added and removed, then the ids: as phunk printed them.
+/// Path, old path, status, lines added and removed, then the ids: as in `odd.ids`.
 fn told(files: &[FileDiff]) -> String {
     let line = |f: &FileDiff| {
         let (add, del) = (f.additions.to_string(), f.deletions.to_string());
@@ -17,10 +17,10 @@ fn told(files: &[FileDiff]) -> String {
     files.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
-/// Marks made in phunk hold only while both give a line the same id. Has lines alike, a quoted
-/// path, invalid UTF-8, a rename, modes, a binary and files without a last newline.
+/// Marks made before hold only while a line keeps its id. Has lines alike, a quoted path,
+/// invalid UTF-8, a rename, modes, a binary and files without a last newline.
 #[test]
-fn ids_are_those_of_phunk() {
+fn ids_stay_as_they_were() {
     let diff = String::from_utf8_lossy(include_bytes!("testdata/odd.diff"));
     let ids = include_str!("testdata/odd.ids");
     assert_eq!(told(&parse(&diff).unwrap()), ids);

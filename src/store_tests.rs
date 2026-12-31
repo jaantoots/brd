@@ -1267,22 +1267,6 @@ fn a_review_outlives_a_push() {
 }
 
 #[test]
-fn marks_from_elsewhere_are_added_once() {
-    let mut s = store();
-    let p = pr(7, "x");
-    s.opened(&p, &["a", "b"], true).unwrap();
-    let marks = |ids: &[&str]| Begun {
-        id: p.id(),
-        seen: "one".into(),
-        marks: ids.iter().map(|i| i.to_string()).collect(),
-    };
-    assert_eq!(s.add_reviews(&[marks(&["a"])]).unwrap(), (1, 1));
-    assert_eq!(s.add_reviews(&[marks(&["a", "z"])]).unwrap(), (1, 1));
-    assert_eq!(s.add_reviews(&[marks(&["a", "z"])]).unwrap(), (0, 0));
-    assert_eq!(s.opened(&p, &["a", "b"], true).unwrap().0, ["a", "z"]);
-}
-
-#[test]
 fn a_pr_read_ahead_isnt_begun() {
     let mut s = store();
     let mut p = pr(7, "x");
