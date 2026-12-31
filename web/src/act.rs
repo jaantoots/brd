@@ -42,7 +42,6 @@ impl App {
                     self.open(None);
                 }
             },
-            Act::Unread => self.next_unread(),
             Act::ScrollDown => dom::scroll_panel(self.pane.get_untracked(), 1.0),
             Act::ScrollUp => dom::scroll_panel(self.pane.get_untracked(), -1.0),
             Act::Open => self.enter(),
@@ -66,7 +65,7 @@ impl App {
             Act::Command => self.ask(Mode::Command),
             Act::Boards => {
                 self.ask(Mode::Board);
-                // `b` then Enter goes to where something is asked or new, else to the next one.
+                // `b` then Enter goes to where something is asked, else to the next one.
                 match untrack(|| self.next_board()) {
                     Some(b) => self.warm(|c| c.pick == Pick::Board(b.board.slug.clone())),
                     None => self.step_choice(1),
@@ -115,9 +114,6 @@ impl App {
             Act::Hold => self.hold(r),
             Act::Close => self.ask(Mode::Outcome(id)),
             Act::Hide => self.hide(r),
-            Act::Ack => self.write(id, Note::new(icons::CLOSED, "seen", ""), async move {
-                Ok(Back::Mark(api::ack(id).await?))
-            }),
             Act::Diff => self.diff(id),
             Act::Ticket => self.ask(Mode::Ticket(id)),
             Act::Release => self.write(
@@ -131,7 +127,11 @@ impl App {
             Act::Retry => self.ask(Mode::Retry(id)),
             Act::Mark => self.ask(Mode::Mark(id)),
             Act::Draft => self.ask(Mode::Draft(id)),
-            Act::Drop => self.drop_refused(r),
+            Act::Drop if facts::failed(r).next().is_some() => self.drop_refused(r),
+            Act::Drop => self.write(id, Note::new(icons::FAIL, "dropped", ""), async move {
+                api::untell(id).await?;
+                Ok(Back::No("what was dropped must be said again"))
+            }),
             Act::CopyKey => self.copy(r.name()),
             Act::CopyUrl => self.copy(url_of(r).unwrap_or_default().into()),
             Act::Browse => dom::open_url(url_of(r).unwrap_or_default()),
@@ -148,26 +148,6 @@ impl App {
                 }
             }
             _ => unreachable!("{act:?} is not about an item"),
-        }
-    }
-
-    /// The next item with news, in a folded group if need be.
-    fn next_unread(self) {
-        let unread = |id| untrack(|| self.row_of(id)).is_some_and(|r| r.unread);
-        let lines = self.lines.get_untracked();
-        if let Some(to) = groups::next_that(&lines, self.sel.get_untracked(), unread) {
-            return self.go(Some(to));
-        }
-        let hidden = (self.view).with_untracked(|v| {
-            let rows = &v.as_ref()?.rows;
-            let folded = |r: &&std::sync::Arc<Row>| {
-                r.unread && !lines.iter().any(|l| l.sel() == Some(Sel::Item(r.id)))
-            };
-            rows.iter().find(folded).map(|r| r.id)
-        });
-        match hidden {
-            Some(id) => self.show(id),
-            None => self.say("nothing new"),
         }
     }
 

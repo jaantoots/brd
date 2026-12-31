@@ -2,7 +2,7 @@
 
 A keyboard-driven list of work, by status, with what is true of each item now. State is read
 from track docs, Jira, GitHub and Sentry; brd keeps only what they can't: who is on an item, what an agent needs
-decided, what you have seen, and work without a ticket. [DESIGN.md](DESIGN.md) says how and why.
+decided, and work without a ticket. [DESIGN.md](DESIGN.md) says how and why.
 
 ```
 make install                 # needs trunk, and rustup's cargo first on the PATH

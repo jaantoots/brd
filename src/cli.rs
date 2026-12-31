@@ -171,8 +171,6 @@ enum Cmd {
     Hide { reference: String },
     /// Bring a hidden item back
     Unhide { reference: String },
-    /// Mark seen, until something changes that you didn't do
-    Ack { reference: String },
     /// Delete a local item (kept in history)
     Rm { reference: String },
     /// Bring a deleted item back
@@ -831,11 +829,6 @@ impl App {
             }
             Cmd::Hide { reference } => self.hide(&reference, true)?,
             Cmd::Unhide { reference } => self.hide(&reference, false)?,
-            Cmd::Ack { reference } => {
-                let id = self.item(&reference)?;
-                self.s().mark(id, Some(&store::now()))?;
-                println!("{} seen", self.name(id)?);
-            }
             Cmd::Rm { reference } => {
                 let id = self.item(&reference)?;
                 let name = self.name(id)?;
@@ -935,8 +928,7 @@ impl App {
                 let over =
                     |r: &&Row| r.epic() || matches!(r.status, Status::Hidden | Status::Closed);
                 let open = v.rows.iter().filter(|r| !over(r)).count();
-                let unread = v.rows.iter().filter(|r| r.unread).count();
-                println!("{open} open, {unread} changed since you looked");
+                println!("{open} open");
                 if failed {
                     bail!("some sources couldn't be read; their last state stands");
                 }
@@ -1192,8 +1184,8 @@ impl App {
                 }
                 for b in all {
                     println!(
-                        "{:<20} {:>3} open {:>3} ideas {:>3} questions {:>3} changed  {}",
-                        b.board.slug, b.open, b.ideas, b.questions, b.unread, b.board.name
+                        "{:<20} {:>3} open {:>3} ideas {:>3} questions  {}",
+                        b.board.slug, b.open, b.ideas, b.questions, b.board.name
                     );
                 }
             }
@@ -1369,9 +1361,8 @@ impl Out {
                 if let Some(c) = r.claim.as_ref().filter(|c| !c.stale) {
                     facts.insert(0, format!("claimed by {}", c.actor));
                 }
-                let new = if r.unread { "*" } else { " " };
                 println!(
-                    " {new}{name}{pad} {}  {}",
+                    "  {name}{pad} {}  {}",
                     r.title,
                     self.dim(&facts.join(" · "))
                 );

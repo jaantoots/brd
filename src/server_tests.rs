@@ -107,32 +107,20 @@ async fn a_local_item_from_new_to_closed() {
 }
 
 #[tokio::test]
-async fn acknowledging_can_be_undone() {
+async fn what_no_agent_was_told_can_be_dropped() {
     let (app, store) = test_app();
-    let id = {
-        let mut s = store.lock().unwrap();
-        let new = NewItem {
-            title: "x".into(),
-            ..Default::default()
-        };
-        let id = s.create_item("ops", new).unwrap().id;
-        s.actor = "claude".into();
-        s.add_occurrence(id, Occurrence::default()).unwrap();
-        s.actor = "web".into();
-        id
+    let new = NewItem {
+        title: "x".into(),
+        ..Default::default()
     };
+    let id = (store.lock().unwrap().create_item("ops", new).unwrap()).id;
     let at = format!("/api/items/{id}");
-    let (_, v) = call(&app, "POST", &format!("{at}/ack"), Some(json!({}))).await;
-    assert_eq!(v["prior"], Value::Null);
-    assert!(!store.lock().unwrap().row(id).unwrap().unread);
-    call(
-        &app,
-        "POST",
-        &format!("{at}/unack"),
-        Some(json!({"at": v["prior"]})),
-    )
-    .await;
-    assert!(store.lock().unwrap().row(id).unwrap().unread);
+    let untold = || store.lock().unwrap().row(id).unwrap().is(Is::Untold);
+    let said = Some(json!({"text": "never mind"}));
+    call(&app, "POST", &format!("{at}/tell"), said).await;
+    assert!(untold());
+    call(&app, "POST", &format!("{at}/untell"), Some(json!({}))).await;
+    assert!(!untold());
 }
 
 #[tokio::test]

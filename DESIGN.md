@@ -2,7 +2,7 @@
 
 A keyboard-driven list of work whose state is **read** from the places that already hold it:
 track docs, Jira, GitHub and Sentry. brd stores only what none of them can: who is on an item right
-now, what an agent needs from you, what you have already seen, and work that has no ticket.
+now, what an agent needs from you, and work that has no ticket.
 
 Single binary (Rust): CLI, HTTP server and embedded Leptos web UI over one SQLite database.
 
@@ -88,7 +88,7 @@ to another group. `is:` filters by them.
 | `question` | an agent's ask is open |
 | `untold` | you said or did something for an agent, and no session has it |
 | `refused` | Jira refused a write |
-| `recurred` | a linked Sentry issue has fired since the item was closed or that was seen |
+| `recurred` | a linked Sentry issue has fired since the item was closed or that was recorded |
 | `waiting`, `due` | it waits on someone; the date it waited until has come |
 | `differs` | something goes against a check |
 | `merged` | every PR is merged and the item is open |
@@ -144,16 +144,16 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
   Not for approving a design or an implementation choice, which belong in review. `brd ask <ref> "question" -o A -o B --default A` puts a question with options in front of
   you. The default is what the agent proceeds on meanwhile. Only the session on the item can ask, as it is the one told the
   answer. What you settle elsewhere, or what no longer matters, the agent records with `brd answer`.
-- **Seen.** `e` clears an item's mark, which comes back when something changes that you didn't do. A closed item
-  with nothing to tell leaves `brd ls` once seen, which replaces archiving.
+- **Nothing to mark as seen.** The facts say what needs you, and the list has what changed last first. What
+  was pushed since you reviewed a PR is known from opening its code. A closed item leaves `brd ls`, unless it has a fact.
 - **Waiting.** On whom, and optionally until when.
-- **Hidden.** `H` puts an item out of sight: folded, not counted as open, and its changes aren't told. Closing ends that, so
+- **Hidden.** `H` puts an item out of sight: folded, and not counted as open. Closing ends that, so
   one opened again is back in the list. One whose doc or ticket is only missing for now stays hidden.
 - **Outcome.** Closing a local item names one: `fixed`, `recorded`, `answered`, `handed_off`,
   `no_action`, `wont_do`. `recorded` needs a Jira link and `handed_off` needs a name, so the
   close says where the work went.
 - **Occurrence.** `brd seen <ref> [--at T] [--where eu]` adds a dated line, instead of a description
-  that grows with each recurrence.
+  that grows with each recurrence. It also settles `recurred`, until the issue fires after that.
 - **Said.** `i` in the UI and `brd tell <ref>` say something to the session on an item; see below.
 - **Brief.** Only an item with no ticket or doc has one: what happens, in at most 280 characters. Evidence
   belongs on the ticket. Longer descriptions from before stay readable and can only be shortened.
@@ -169,7 +169,7 @@ next, so brd wakes that one, by its claim, rather than running a bot. A stale cl
 - **Few of them**, as each costs the session a turn. Of GitHub: approved, changes requested, more threads, failing CI, a conflict,
   merged and closed, in one line for all that a sync brings. Nothing about drafts, which the session is still working on.
 - **Told once, and kept until then.** What you did without a session on the item shows as `no agent told`, and goes to the next one that
-  claims it; `e` puts it aside. News doesn't, as the next session reads how things stand.
+  claims it; `d` drops it. News doesn't, as the next session reads how things stand.
 - **Claude Code** runs `brd watch` as a plugin's monitor, whose lines wake it. It marks them as not from you, so auto mode can refuse
   what you asked for. What you did is therefore typed into the session's herdr pane, and only what others did is printed. It is printed
   too where it can't be typed: outside herdr, or while the agent asks something. A draft in the prompt would be sent with it, so it is
@@ -231,7 +231,7 @@ three times as long as the doc, so a long one ends at the last section that fits
 
 Append-only as before: `txns` groups revisions, `item_revs` and `board_revs` are full snapshots,
 `link_revs` and `entries` (occurrences, asks, answers) only grow. Triggers refuse updates. Not versioned,
-because they are caches or leases: `remotes` (last normalised fetch), `claims`, `marks` (seen),
+because they are caches or leases: `remotes` (last normalised fetch), `claims`,
 `ops`, `events` (what sessions are told), `sessions`, `rules` (the last read `tracks.toml`), `pushes` (last projected description), `aliases` (items that turned out to be one), `slack_channels`. Each change of a remote's
 normalised state is appended to `remote_revs`, which is the item's activity feed.
 
@@ -240,13 +240,15 @@ DB path: `--db` > `$BRD_DB` > `$XDG_DATA_HOME/brd/brd.db`. A migration first wri
 
 **v3 → v4.** Columns become state: hidden columns and `done` close the item, with an outcome read from
 its note where the note says one; `waiting` items wait. Notes leave the current item and stay in
-`brd log`. Items in hidden columns count as seen.
+`brd log`.
 
 **v4 → v5.** Items can be hidden.
 
 **v5 → v6.** `reviews` holds what you have reviewed of each PR. Not versioned, and never pruned.
 
 **v6 → v7.** `events` holds what sessions are told, and `sessions` which one a process is in.
+
+`marks`, what you had seen, is no longer used. A `brd watch` from before still reads it, so it goes with the next migration.
 
 ## Credentials
 
@@ -260,13 +262,13 @@ Sources are set only from the CLI, since an exec source is a command.
 
 | method | path | |
 |---|---|---|
-| GET | `/api/boards` | boards with counts: open, ideas, questions, unread |
-| GET | `/api/boards/:slug` | `{board, rows: Row[], sync}`; `?all=1` adds what is closed and seen |
+| GET | `/api/boards` | boards with counts: open, ideas, questions |
+| GET | `/api/boards/:slug` | `{board, rows: Row[], sync}`; `?all=1` adds what is closed with nothing to tell |
 | POST | `/api/boards/:slug/items` | `{title, brief?, links?}` |
 | POST | `/api/boards/:slug/sync` | fetch now |
 | GET | `/api/items/:id` | `Row` plus doc text, description, comments, activity |
 | PATCH | `/api/items/:id` | `{base_rev?, title?, brief?, waiting?, closed?, hidden?, deleted?}` |
-| POST | `/api/items/:id/{ack,unack,release,seen,tell,links}` | |
+| POST | `/api/items/:id/{release,seen,tell,untell,links}` | |
 | POST | `/api/items/:id/{write,push,ticket,mark,draft}` | a field, what the checks and doc say, a new ticket, PRs ready for approval, PRs in draft or not |
 | GET, POST | `/api/items/:id/prompt` | the agents that can start on it and where; `{agent, workspace, text}` starts one |
 | POST | `/api/asks/:id/answer` | `{answer}` |
@@ -295,7 +297,7 @@ brd answer <ask> <text|n>
 brd tell <ref> <text>                    brd watch             what happens on this session's items
 brd seen <ref> [text] [--at T] [--where W]
 brd hold <ref> <who> [--until DATE]      brd resume <ref>
-brd close <ref> <outcome> [KEY|url|who]  brd reopen <ref>      brd ack <ref>
+brd close <ref> <outcome> [KEY|url|who]  brd reopen <ref>
 brd hide|unhide <ref>                    out of sight until it closes
 brd set <ref> status|priority|assignee <value>
 brd comment <ref> <text>                 brd ticket <ref>      create the ticket for a doc
@@ -320,13 +322,13 @@ the meaning, with words on hover and in `?`.
   what was done reads as the item, a sign and the value.
 - **One set of colours for tickets and PRs.** Grey not started, blue in progress, violet ready for approval, green through,
   amber unsettled (a question, a conflict, changes requested, a disagreement), red failed, teal an agent. Each state
-  has its own shape too. A small blue square marks what changed since you looked.
+  has its own shape too.
 - **No key writes to Jira or GitHub by itself.** Space only shows the item or puts it away. A field has its own key, whose choices only
   highlight; the line then says `To do → In progress` and Enter writes it. `=`, `m`, `D` and `R` show what they would write first.
 - **Keys act on what you saw.** The digits and Enter on a choice are ignored, with a blink, for 400 ms after what they act on
   changed by itself, and the second press of a double press is ignored too. Held keys only move and scroll. A reply
   belongs to its question: if that was answered meanwhile, nothing is sent and the text stays. A row that the
   filter hides can't be acted on.
-- **The cursor stays on its item**, also when that moves to another group. `.` goes to the next one that changed.
+- **The cursor stays on its item**, also when that moves to another group.
 - **What can't be undone is shown first.** A new ticket and a description are previewed before they are
   written; the line says when `u` takes the last change back.

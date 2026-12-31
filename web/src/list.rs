@@ -84,14 +84,12 @@ fn item(app: App, id: i64, kid: bool, last: bool) -> impl IntoView {
     let class = move || {
         let tone = row.with(|r| r.as_ref().map_or("", |r| tone(r)));
         let head = is(Row::epic) && app.layout.with(|l| l.by_epic);
-        let fresh = is(|r| r.unread);
         let mut class = format!("row {tone}");
         for (yes, name) in [
             (on.get(), " on"),
             (kid, " kid"),
             (last, " last"),
             (head, " head"),
-            (fresh, " fresh"),
         ] {
             if yes {
                 class.push_str(name);
@@ -165,15 +163,11 @@ fn cells(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
     let priority = priority.map(|p| ic(icons::priority(p), p.name()));
     // What it is, when that is not the usual.
     let kind = matches!(r.kind.as_str(), "epic" | "bug").then(|| ic(icons::kind(&r.kind), &r.kind));
-    let unread = r.unread.then(|| {
-        let t = "changed since you looked";
-        view! { <span class="new" role="img" title=t aria-label=t></span> }
-    });
     view! {
         <span class="turn">{ic(icons::status(r), status_words(r))}</span>
         <a class="rest" href=place.path() tabindex="-1" on:click=app.follow(place)>
             <span class="key" title=r.name()>{key}</span>
-            <span class="prio">{unread} {priority}</span>
+            <span class="prio">{priority}</span>
             <span class="title" title=r.title.clone()>{kind} {r.title.clone()}</span>
             <span class="flags">{flags(r)}</span>
             <span class="strip">{strip(app, r)}</span>
@@ -414,12 +408,7 @@ fn fold(app: App, s: Status) -> impl IntoView {
 /// What a folded group holds: a sign, its colour, what it means, how many.
 pub fn held(s: Status, rows: &[&Arc<Row>]) -> Vec<(Icon, &'static str, String, usize)> {
     let n = |f: &dyn Fn(&Row) -> bool| rows.iter().filter(|r| f(r)).count();
-    let mut parts = vec![(
-        icons::DOT,
-        "fresh",
-        "changed since you looked".into(),
-        n(&|r| r.unread),
-    )];
+    let mut parts: Vec<(Icon, &'static str, String, usize)> = vec![];
     if s == Status::Hidden {
         let asked = n(&|r| r.is(Is::Question));
         parts.push((icons::ANSWER, "warn", Is::Question.words().into(), asked));

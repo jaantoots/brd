@@ -231,26 +231,14 @@ fn a_close_says_where_the_work_went() {
 }
 
 #[test]
-fn your_own_close_is_not_news_but_an_agents_is() {
+fn a_closed_item_leaves_the_list_whoever_closed_it() {
     let mut s = store();
     let (a, b) = (add(&mut s, "a", &[]).id, add(&mut s, "b", &[]).id);
     close(&mut s, a, Outcome::NoAction, None).unwrap();
     s.actor = "claude".into();
     close(&mut s, b, Outcome::NoAction, None).unwrap();
-    s.actor = "web".into();
-    let open: Vec<i64> = s
-        .view("local", false)
-        .unwrap()
-        .rows
-        .iter()
-        .map(|r| r.id)
-        .collect();
-    assert_eq!(open, [b]);
-    assert!(s.row(b).unwrap().unread);
-    let prior = s.mark(b, Some(&now())).unwrap();
     assert!(s.view("local", false).unwrap().rows.is_empty());
-    s.mark(b, prior.as_deref()).unwrap();
-    assert_eq!(s.view("local", false).unwrap().rows.len(), 1);
+    assert_eq!(s.view("local", true).unwrap().rows.len(), 2);
 }
 
 #[test]
@@ -482,11 +470,14 @@ fn a_source_that_failed_changes_nothing() {
 }
 
 #[test]
-fn changes_at_a_source_are_news_and_brds_own_are_not() {
+fn changes_at_a_source_are_logged_and_brds_own_are_not() {
     let mut s = store();
     sync(&mut s, vec![], vec![ticket("PA-1", Phase::Todo)], vec![]);
     let id = s.find(None, "PA-1").unwrap()[0];
-    assert!(!s.row(id).unwrap().unread);
+    let logged = |s: &Store| -> i64 {
+        let sql = "SELECT COUNT(*) FROM remote_revs";
+        s.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
     s.enqueue(id, Write::Status(Phase::Progress))
         .unwrap()
         .unwrap();
@@ -494,18 +485,18 @@ fn changes_at_a_source_are_news_and_brds_own_are_not() {
     let op = s.next_op().unwrap().unwrap();
     s.finish_op(&op, Ok(OpDone::Wrote(ticket("PA-1", Phase::Progress))))
         .unwrap();
-    assert!(!s.row(id).unwrap().unread);
+    assert_eq!(logged(&s), 0);
     // Jira's search still has it from before the write, which wins and isn't news.
     let mut stale = ticket("PA-1", Phase::Todo);
     stale.updated_at = ago(60);
     sync(&mut s, vec![], vec![stale], vec![]);
     assert_eq!(s.row(id).unwrap().phase, Some(Phase::Progress));
-    assert!(!s.row(id).unwrap().unread);
+    assert_eq!(logged(&s), 0);
     let mut t = ticket("PA-1", Phase::Progress);
     t.priority = Some(Priority::High);
     sync(&mut s, vec![], vec![t], vec![]);
     let d = s.detail(id).unwrap();
-    assert!(d.row.unread);
+    assert_eq!(logged(&s), 1);
     assert_eq!(
         (
             d.activity[0].on.as_str(),
@@ -635,7 +626,7 @@ fn columns_become_state() {
         [
             (Status::Open, false, false),
             (Status::Open, true, false),
-            (Status::Closed, false, false),
+            (Status::Closed, false, true),
             (Status::Closed, false, true)
         ]
     );
@@ -697,7 +688,7 @@ fn notes_say_how_an_item_ended() {
 }
 
 #[test]
-fn an_expired_wait_is_told_and_a_silent_agent_is_news() {
+fn an_expired_wait_is_told_and_a_silent_agent_goes_stale() {
     let mut s = store();
     let (a, b) = (add(&mut s, "a", &[]).id, add(&mut s, "b", &[]).id);
     let waiting = Some(Some(Waiting {
@@ -713,19 +704,14 @@ fn an_expired_wait_is_told_and_a_silent_agent_is_news() {
     )
     .unwrap();
     s.claim(b, "s", "wt", false).unwrap();
-    for id in [a, b] {
-        s.mark(id, Some(&now())).unwrap();
-    }
-    let r = s.row(a).unwrap();
-    assert!(r.is(Is::Due) && !r.unread);
-    assert!(!s.row(b).unwrap().unread);
-    // It goes stale after you looked.
-    let (beat, acked) = (ago(CLAIM_MINUTES * 60 + 60), ago(CLAIM_MINUTES * 60));
+    assert!(s.row(a).unwrap().is(Is::Due));
+    let stale = |s: &Store| s.row(b).unwrap().claim.unwrap().stale;
+    assert!(!stale(&s));
+    let beat = ago(CLAIM_MINUTES * 60 + 60);
     s.conn
         .execute("UPDATE claims SET beat = ?1", [beat])
         .unwrap();
-    s.mark(b, Some(&acked)).unwrap();
-    assert!(s.row(b).unwrap().unread);
+    assert!(stale(&s));
 }
 
 #[test]
@@ -818,7 +804,7 @@ fn a_conflict_github_is_still_working_out_stands() {
     };
     s.apply(&b, f).unwrap();
     let r = s.row(id).unwrap();
-    assert!(r.is(Is::Conflict) && !r.unread);
+    assert!(r.is(Is::Conflict));
 }
 
 #[test]
@@ -865,7 +851,7 @@ fn your_close_settles_older_news_and_opening_it_again_undoes_that() {
     };
     s.patch_item(id, open).unwrap();
     let r = s.row(id).unwrap();
-    assert_eq!((r.status, r.unread), (Status::Open, true));
+    assert_eq!(r.status, Status::Open);
 }
 
 #[test]
@@ -1052,17 +1038,8 @@ fn naming_another_outcome_keeps_when_it_closed() {
         ..Default::default()
     };
     s.patch_item(id, patch).unwrap();
-    let seen = |s: &Store| -> Option<String> {
-        let sql = "SELECT at FROM marks WHERE item_id = ?1";
-        s.conn
-            .query_row(sql, [id], |r| r.get(0))
-            .optional()
-            .unwrap()
-    };
-    let before = seen(&s);
     let c = close(&mut s, id, Outcome::HandedOff, Some("Ana")).unwrap();
     assert_eq!(c.closed.unwrap().at, at);
-    assert_eq!(seen(&s), before, "what happened since is still to be seen");
 }
 
 #[test]
@@ -1114,13 +1091,12 @@ fn a_hidden_item_stays_so_until_it_closes() {
             .map(|id| (s.row(*id).unwrap().status, s.item(*id).unwrap().hidden))
             .collect()
     };
-    // Work on it changes nothing, and isn't told.
+    // Work on it changes nothing.
     sync(&mut s, vec![], t(Phase::Progress), with(PrState::Draft));
     assert_eq!(stand(&s), [(Status::Hidden, true); 2]);
-    assert!(!s.rows(&b).unwrap().iter().any(|r| r.unread));
     let sums = s.summaries().unwrap();
     let sum = sums.iter().find(|x| x.board.slug == "synced").unwrap();
-    assert_eq!((sum.open, sum.unread), (0, 0));
+    assert_eq!(sum.open, 0);
 
     sync(&mut s, vec![], t(Phase::Done), with(PrState::Merged));
     assert_eq!(stand(&s), [(Status::Closed, false); 2]);
@@ -1314,7 +1290,7 @@ fn the_session_on_an_item_is_told_what_you_did_once() {
     s.answer(a, "the first").unwrap();
     assert_eq!(lines(&s, "one"), ["#1: you answered \"Which?\": the first"]);
     // Its asker has left: the answer is for the next one.
-    s.mark(other, Some(&now())).unwrap();
+    s.untell(other).unwrap();
     s.claim(other, "one", "w", false).unwrap();
     let b = ask(&mut s, other);
     s.release(other).unwrap();
@@ -1333,15 +1309,59 @@ fn the_session_on_an_item_is_told_what_you_did_once() {
 }
 
 #[test]
-fn seen_puts_aside_what_you_said_to_nobody() {
+fn what_you_said_to_nobody_can_be_dropped_and_goes_when_you_close() {
     let mut s = store();
     let id = add(&mut s, "It broke", &[]).id;
     s.say(id, "never mind").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(2));
-    s.mark(id, Some(&now())).unwrap();
+    s.untell(id).unwrap();
     assert!(!s.row(id).unwrap().is(Is::Untold));
+    s.say(id, "look again").unwrap();
+    assert!(s.row(id).unwrap().is(Is::Untold));
+    close(&mut s, id, Outcome::NoAction, None).unwrap();
+    assert!(s.row(id).unwrap().over());
+    let open = ItemPatch {
+        closed: Some(None),
+        ..Default::default()
+    };
+    s.patch_item(id, open).unwrap();
     s.claim(id, "one", "w", false).unwrap();
     assert!(lines(&s, "one").is_empty());
+}
+
+#[test]
+fn recording_a_recurrence_settles_it_until_it_fires_after_that() {
+    let mut s = store();
+    let id = add(&mut s, "It broke", &["https://o.sentry.io/issues/A-1"]).id;
+    let id_of = |s: &Store| {
+        let l = &s.item(id).unwrap().links[0];
+        l.reference["id"].as_str().unwrap().to_string()
+    };
+    let issue = id_of(&s);
+    close(&mut s, id, Outcome::NoAction, None).unwrap();
+    let fires = |s: &Store, at: String| {
+        let sentry = Remote::Sentry(Sentry {
+            id: issue.clone(),
+            url: "https://s".into(),
+            title: "boom".into(),
+            status: "unresolved".into(),
+            count: 2,
+            first_seen: String::new(),
+            last_seen: at,
+        });
+        save_remote(&s.conn, &sentry, true).unwrap();
+        s.row(id).unwrap().is(Is::Recurred)
+    };
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    assert!(fires(&s, now()));
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    // When it was recorded counts, not when it is said to have happened.
+    let o = Occurrence {
+        at: Some("2026-12-01T00:00:00.000Z".into()),
+        ..Default::default()
+    };
+    s.add_occurrence(id, o).unwrap();
+    assert!(s.row(id).unwrap().over());
+    assert!(fires(&s, ago(-60)));
 }
 
 #[test]

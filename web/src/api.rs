@@ -103,13 +103,9 @@ pub async fn patch(id: i64, p: &ItemPatch) -> Result<Row> {
     send(Method::PATCH, format!("/items/{id}"), Some(p)).await
 }
 
-/// Acknowledge; returns the mark it replaced.
-pub async fn ack(id: i64) -> Result<Option<String>> {
-    part(post(format!("/items/{id}/ack"), &json!({})).await?, "prior")
-}
-
-pub async fn unack(id: i64, prior: Option<String>) -> Result<Value> {
-    post(format!("/items/{id}/unack"), &json!({ "at": prior })).await
+/// Put aside what no agent has been told.
+pub async fn untell(id: i64) -> Result<Value> {
+    post(format!("/items/{id}/untell"), &json!({})).await
 }
 
 pub async fn release(id: i64) -> Result<Value> {

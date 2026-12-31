@@ -583,8 +583,6 @@ pub struct Row {
     pub seen: Vec<Occurrence>,
     pub waiting: Option<Waiting>,
     pub closed: Option<Closed>,
-    /// Something changed since you last looked that you didn't do.
-    pub unread: bool,
     pub updated_at: String,
 }
 
@@ -596,9 +594,9 @@ impl Row {
     pub fn epic(&self) -> bool {
         self.kind == "epic"
     }
-    /// Closed, seen, and nothing to tell: only a search or `--all` brings it up.
+    /// Closed, and nothing to tell: only a search or `--all` brings it up.
     pub fn over(&self) -> bool {
-        self.status == Status::Closed && !self.unread && self.facts.is_empty()
+        self.status == Status::Closed && self.facts.is_empty()
     }
     /// The short name people use for it: its key, else its doc or PR, else its number here.
     pub fn name(&self) -> String {
@@ -639,8 +637,6 @@ pub struct BoardSummary {
     pub ideas: u32,
     /// With an agent's question open.
     pub questions: u32,
-    /// Changed since you looked, by someone else.
-    pub unread: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -822,7 +818,6 @@ impl Filter {
                 .any(|p| p.pr.state.live() && has(&p.pr.repo, v)),
             Some(("is", v)) => {
                 r.kind.starts_with(v)
-                    || (v == "unread" && r.unread)
                     || (v == "claimed" && r.claim.as_ref().is_some_and(|c| !c.stale))
                     || (r.facts.iter())
                         .any(|f| f.is.words().to_lowercase().replace(' ', "-").starts_with(v))

@@ -22,8 +22,8 @@ pub struct Local {
     /// What no session has been told.
     pub untold: Vec<String>,
     pub seen: Vec<Occurrence>,
-    /// When you last acknowledged it.
-    pub acked_at: Option<String>,
+    /// When it was last recorded that it happened again.
+    pub recorded_at: Option<String>,
     /// Last change here by anyone but you.
     pub news_at: Option<String>,
     pub pushed: Option<Pushed>,
@@ -58,8 +58,6 @@ pub struct World<'a> {
     heads: HashMap<(&'a str, &'a str, &'a str), &'a Pr>,
     pub sentry: HashMap<&'a str, &'a Sentry>,
     pub signals: Vec<&'a Signal>,
-    /// When each remote, by key, last changed in a way worth telling.
-    pub news: HashMap<String, String>,
     /// How far you are with the code of each PR, by key.
     pub progress: HashMap<String, Progress>,
     /// Jira has answered at least once, so a ticket that isn't here isn't there.
@@ -85,7 +83,6 @@ impl<'a> World<'a> {
             heads: HashMap::new(),
             sentry: HashMap::new(),
             signals: vec![],
-            news: HashMap::new(),
             progress: HashMap::new(),
             jira_read: false,
             now,
@@ -203,19 +200,6 @@ impl<'a> World<'a> {
             at = self.below(p);
         }
         n
-    }
-
-    /// Last change by anyone but you: here, or at any of the item's sources.
-    fn news_of(&self, item: &Item, prs: &[&Pr], local: &Local) -> Option<String> {
-        let keys = (prs.iter().map(|p| p.id().key()))
-            .chain(item.ticket.as_deref().map(ticket_key))
-            .chain(
-                (item.doc.as_deref().and_then(|n| self.docs.get(n)))
-                    .map(|d| doc_key(&d.root, &d.name)),
-            );
-        keys.filter_map(|k| self.news.get(&k).cloned())
-            .chain(local.news_at.clone())
-            .max()
     }
 
     fn pr_facts(&self, p: &Pr) -> Vec<Is> {
@@ -353,9 +337,6 @@ impl<'a> World<'a> {
             self.facts(item, over, &prs, &sentry, &local, &drift)
         };
 
-        let news = self.news_of(item, &prs, &local);
-        let news = news.as_deref().unwrap_or("");
-        let looked = local.acked_at.as_deref();
         let updated_at = prs
             .iter()
             .map(|p| p.updated_at.as_str())
@@ -434,9 +415,6 @@ impl<'a> World<'a> {
             seen: local.seen,
             waiting: item.waiting.clone(),
             closed: item.closed.clone(),
-            unread: !gone
-                && status != Status::Hidden
-                && looked.map_or(!news.is_empty(), |at| news > at),
             updated_at,
         }
     }
@@ -510,7 +488,7 @@ impl<'a> World<'a> {
         say(Is::Refused, field, None, failed.len());
         if let Some(c) = &item.closed {
             let ended =
-                (c.at.as_deref().max(local.acked_at.as_deref())).unwrap_or(&item.updated_at);
+                (c.at.as_deref().max(local.recorded_at.as_deref())).unwrap_or(&item.updated_at);
             let again: Vec<_> = (sentry.iter())
                 .filter(|s| over && s.last_seen.as_str() > ended)
                 .collect();

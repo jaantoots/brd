@@ -808,15 +808,13 @@ impl App {
         self.lines.with(Vec::is_empty) && !self.filter().trim().is_empty()
     }
 
-    /// The next board with a question open, else with news. Tracks.
+    /// The next board with a question open. Tracks.
     pub fn next_board(self) -> Option<BoardSummary> {
         let here = self.place.with(|p| p.slug.clone());
         self.boards.with(|all| {
             let i = all.iter().position(|b| b.board.slug == here)?;
             let others = || all[i + 1..].iter().chain(&all[..i]);
-            (others().find(|b| b.questions > 0))
-                .or_else(|| others().find(|b| b.unread > 0))
-                .cloned()
+            others().find(|b| b.questions > 0).cloned()
         })
     }
 

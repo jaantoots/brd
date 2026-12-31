@@ -70,7 +70,7 @@ fn ago(secs: i64) -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// Changes by a person at the keyboard aren't news to them.
+/// Changes by a person at the keyboard, or brd's own.
 const YOURS: &str =
     "(actor = 'web' OR actor = 'cli' OR actor LIKE 'cli:%' OR actor IN ('migration', 'sync'))";
 
@@ -524,10 +524,9 @@ impl Store {
             }
             if let Some(c) = patch.closed {
                 next.closed = c.map(|c| check_closed(c, &cur)).transpose()?;
-                // Naming another outcome is neither.
-                if is_you(tx.actor) && next.closed.is_some() != cur.closed.is_some() {
-                    // Your own close needs no look from you; opening it again puts it back in play.
-                    look(&tx.tx, id, next.closed.is_some())?;
+                // You closed it, so nothing is left to tell anyone.
+                if is_you(tx.actor) && next.closed.is_some() && cur.closed.is_none() {
+                    untell(&tx.tx, id)?;
                 }
                 if next.closed.is_some() {
                     next.waiting = None;
@@ -727,11 +726,11 @@ impl Store {
 
     /// What sessions with a claim have yet to be told, or one of them, oldest first.
     pub fn untold(&self, session: Option<&str>) -> Result<Vec<(String, Event)>> {
-        let mut stmt = self.conn.prepare(&format!(
+        let mut stmt = self.conn.prepare(
             "SELECT c.session, e.id, e.item_id, e.actor, e.text
              FROM events e JOIN claims c ON c.item_id = e.item_id
-             WHERE {UNTOLD} AND (?1 IS NULL OR c.session = ?1) ORDER BY e.id"
-        ))?;
+             WHERE e.told IS NULL AND (?1 IS NULL OR c.session = ?1) ORDER BY e.id",
+        )?;
         let found = stmt
             .query_map([session], |r| {
                 let e = Event {
@@ -800,23 +799,12 @@ impl Store {
         Ok(claims(&self.conn)?.values().any(|c| !c.stale))
     }
 
-    /// Acknowledge an item, or with `None` forget that you did. Returns the previous mark, for undo.
-    pub fn mark(&mut self, item_id: i64, at: Option<&str>) -> Result<Option<String>> {
+    /// Tell no session what none has been told of an item. News of it stays: it isn't yours.
+    pub fn untell(&mut self, item_id: i64) -> Result<()> {
         let item_id = canonical(&self.conn, item_id)?;
         self.write(|tx| {
             item_by_id(&tx.tx, item_id)?;
-            let prior = marks(&tx.tx)?.remove(&item_id);
-            match at {
-                Some(at) => tx.tx.execute(
-                    "INSERT INTO marks (item_id, at) VALUES (?1, ?2)
-                     ON CONFLICT (item_id) DO UPDATE SET at = excluded.at",
-                    params![item_id, at],
-                )?,
-                None => tx
-                    .tx
-                    .execute("DELETE FROM marks WHERE item_id = ?1", [item_id])?,
-            };
-            Ok(prior)
+            untell(&tx.tx, item_id)
         })
     }
 
@@ -1099,14 +1087,13 @@ impl Store {
                 OpDone::Wrote(t) => {
                     note_push(&tx.tx, op)?;
                     let holds = item_by_id(&tx.tx, op.item_id)?.ticket == op.target;
+                    // You closed it, so nothing is left to tell anyone.
                     if let Write::Status(to) = &op.write
+                        && to.closed()
                         && is_you(&op.actor)
                         && holds
                     {
-                        let was = matches!(op.from, Some(Write::Status(p)) if p.closed());
-                        if to.closed() || was {
-                            look(&tx.tx, op.item_id, to.closed())?;
-                        }
+                        untell(&tx.tx, op.item_id)?;
                     }
                     save_ticket(&tx.tx, &t, news)?;
                 }
@@ -1443,7 +1430,6 @@ impl Store {
                     }),
                     ideas: n(|r| r.status == Status::Idea),
                     questions: n(|r| r.is(Is::Question)),
-                    unread: n(|r| r.unread),
                     board,
                 })
             })
@@ -1779,14 +1765,6 @@ fn join(tx: &mut Tx, board: &Board, f: &Fetched) -> Result<()> {
         } else {
             let cur = item_by_id(&tx.tx, i.id)?;
             revise_item(tx, &cur, &state)?;
-            // Taking on a ticket that is long over is not news.
-            let over = |k: &str| world.tickets.get(k).is_some_and(|t| t.phase.closed());
-            if cur.ticket.is_none() && i.ticket.as_deref().is_some_and(over) {
-                tx.tx.execute(
-                    "INSERT OR IGNORE INTO marks (item_id, at) VALUES (?1, ?2)",
-                    params![i.id, now],
-                )?;
-            }
         }
     }
     Ok(())
@@ -1807,7 +1785,6 @@ fn with_world<T>(c: &Connection, board: &Board, f: impl FnOnce(&World) -> Result
     });
     let mut world = World::new(&me, synced, ours, &now);
     world.rules = rules(c, board)?;
-    world.news = news(c)?;
     world.progress = progress(c)?;
     world.jira_read = c.query_row(
         "SELECT EXISTS (SELECT 1 FROM source_state
@@ -1894,8 +1871,6 @@ fn retire(tx: &mut Tx, from: i64, into: i64) -> Result<()> {
         tx.tx
             .execute(&format!("DELETE FROM {table} WHERE item_id = ?1"), [from])?;
     }
-    tx.tx
-        .execute("DELETE FROM marks WHERE item_id = ?1", [from])?;
     for table in ["ops", "events"] {
         tx.tx.execute(
             &format!("UPDATE {table} SET item_id = ?2 WHERE item_id = ?1"),
@@ -1985,18 +1960,16 @@ impl Tx<'_> {
 
 /// v4 data step: a column says whether the item is closed or waiting, and its note how it ended.
 fn columns_to_state(tx: &mut Tx) -> Result<()> {
-    type Old = (i64, String, String, String, bool);
+    type Old = (i64, String, String, String);
     let old: Vec<Old> = tx
         .tx
         .prepare(
-            "SELECT i.id, i.status, i.note, b.columns, i.deleted
+            "SELECT i.id, i.status, i.note, b.columns
              FROM item_current i JOIN board_current b ON b.id = i.board_id",
         )?
-        .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    for (id, status, note, columns, deleted) in old {
+    for (id, status, note, columns) in old {
         let columns: Value = serde_json::from_str(&columns).unwrap_or_default();
         let hidden = (columns.as_array().into_iter().flatten())
             .any(|c| c["key"] == status.as_str() && c["hidden"] == true);
@@ -2019,12 +1992,6 @@ fn columns_to_state(tx: &mut Tx) -> Result<()> {
         // Written even when nothing else changes: it takes the note off the item.
         let txn = tx.txn()?;
         insert_item_rev(&tx.tx, id, cur.rev + 1, txn, &next)?;
-        if hidden && !deleted {
-            tx.tx.execute(
-                "INSERT INTO marks (item_id, at) VALUES (?1, ?2)",
-                params![id, now()],
-            )?;
-        }
     }
     Ok(())
 }
@@ -2355,9 +2322,14 @@ fn claims(c: &Connection) -> Result<HashMap<i64, Claim>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// No session has it. Marking the item seen puts aside what you did, but not news.
-const UNTOLD: &str = "e.told IS NULL AND (e.actor = 'github'
-    OR e.at > COALESCE((SELECT m.at FROM marks m WHERE m.item_id = e.item_id), ''))";
+/// Put aside what no session has been told, but not news.
+fn untell(c: &Connection, item: i64) -> Result<()> {
+    c.execute(
+        "UPDATE events SET told = '' WHERE item_id = ?1 AND told IS NULL AND actor <> 'github'",
+        [item],
+    )?;
+    Ok(())
+}
 
 fn add_event(c: &Connection, item: i64, actor: &str, text: &str) -> Result<()> {
     c.execute(
@@ -2386,33 +2358,6 @@ fn stale_at(beat: &str) -> Option<String> {
     let at = chrono::DateTime::parse_from_rfc3339(beat).ok()?.to_utc();
     let at = at + chrono::Duration::minutes(CLAIM_MINUTES);
     Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-}
-
-fn marks(c: &Connection) -> Result<HashMap<i64, String>> {
-    let mut stmt = c.prepare("SELECT item_id, at FROM marks")?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-/// Mark an item as seen now, or as not looked at.
-fn look(c: &Connection, id: i64, seen: bool) -> Result<()> {
-    if seen {
-        c.execute(
-            "INSERT INTO marks (item_id, at) VALUES (?1, ?2)
-             ON CONFLICT (item_id) DO UPDATE SET at = excluded.at",
-            params![id, now()],
-        )?;
-    } else {
-        c.execute("DELETE FROM marks WHERE item_id = ?1", [id])?;
-    }
-    Ok(())
-}
-
-/// When each remote last changed.
-fn news(c: &Connection) -> Result<HashMap<String, String>> {
-    let mut stmt = c.prepare("SELECT key, MAX(at) FROM remote_revs GROUP BY key")?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// The item an id stands for, after any joining.
@@ -2455,15 +2400,12 @@ fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
         }
         l.claim = Some(claim);
     }
-    for (id, at) in marks(c)? {
-        out.entry(id).or_default().acked_at = Some(at);
-    }
     for op in ops_where(c, "state IN ('queued', 'sending', 'failed') AND ?1 > 0", 1)? {
         out.entry(op.item_id).or_default().ops.push(op);
     }
-    let mut stmt = c.prepare(&format!(
-        "SELECT e.item_id, e.text FROM events e WHERE {UNTOLD} AND e.actor <> 'github' ORDER BY e.id"
-    ))?;
+    let mut stmt = c.prepare(
+        "SELECT e.item_id, e.text FROM events e WHERE e.told IS NULL AND e.actor <> 'github' ORDER BY e.id"
+    )?;
     for r in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
         let (id, text): (i64, String) = r?;
         out.entry(id).or_default().untold.push(text);
@@ -2471,10 +2413,15 @@ fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
     for (id, pushed) in pushes(c)? {
         out.entry(id).or_default().pushed = Some(pushed);
     }
-    let mut stmt = c.prepare("SELECT item_id, body FROM entries WHERE kind = 'seen'")?;
-    for r in stmt.query_map([], |r| Ok((r.get(0)?, json_col(r, 1)?)))? {
-        let (id, o): (i64, Occurrence) = r?;
-        out.entry(id).or_default().seen.push(o);
+    let mut stmt = c.prepare(
+        "SELECT e.item_id, e.body, t.at FROM entries e JOIN txns t ON t.id = e.txn_id
+         WHERE e.kind = 'seen'",
+    )?;
+    for r in stmt.query_map([], |r| Ok((r.get(0)?, json_col(r, 1)?, r.get(2)?)))? {
+        let (id, o, at): (i64, Occurrence, String) = r?;
+        let l = out.entry(id).or_default();
+        l.seen.push(o);
+        l.recorded_at = l.recorded_at.take().max(Some(at));
     }
     for ask in asks(c, "1 = ?1", 1)? {
         out.entry(ask.item_id).or_default().asks.push(ask);
@@ -2497,6 +2444,7 @@ fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
             let l = out.entry(into).or_default();
             l.asks.extend(old.asks);
             l.seen.extend(old.seen);
+            l.recorded_at = l.recorded_at.take().max(old.recorded_at);
             l.news_at = l.news_at.take().max(old.news_at);
         }
     }

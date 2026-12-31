@@ -384,7 +384,7 @@ fn work_ends_when_its_ticket_does() {
 }
 
 #[test]
-fn a_close_stays_in_sight_until_seen_or_when_it_fires_again() {
+fn a_close_is_in_sight_only_when_it_fires_again_until_that_is_recorded() {
     let i = Item {
         closed: Some(Closed {
             outcome: Outcome::Fixed,
@@ -394,9 +394,8 @@ fn a_close_stays_in_sight_until_seen_or_when_it_fires_again() {
         links: vec![link("sentry", json!({"id": "A-1", "resource": "issue"}))],
         ..item()
     };
-    let local = |acked: Option<&str>| Local {
-        news_at: Some("2026-12-10T00:00:00.000Z".into()),
-        acked_at: acked.map(Into::into),
+    let local = |recorded: Option<&str>| Local {
+        recorded_at: recorded.map(Into::into),
         ..Default::default()
     };
     let fired = |at: &str| {
@@ -414,53 +413,12 @@ fn a_close_stays_in_sight_until_seen_or_when_it_fires_again() {
     let after = fired("2026-12-11T00:00:00.000Z");
     let r = row(&i, local(None), false, std::slice::from_ref(&before));
     assert_eq!(r.status, Status::Closed);
-    assert!(r.unread && facts(&r).is_empty() && !r.over());
-
-    let seen = Some("2026-12-10T12:00:00.000Z");
-    let r = row(&i, local(seen), false, std::slice::from_ref(&before));
     assert!(r.over());
-    // It fires again after you saw it closed, until you have seen that too.
-    let r = row(&i, local(seen), false, std::slice::from_ref(&after));
+    let earlier = Some("2026-12-10T12:00:00.000Z");
+    let r = row(&i, local(earlier), false, std::slice::from_ref(&after));
     assert_eq!((r.status, facts(&r)), (Status::Closed, vec![Is::Recurred]));
     let r = row(&i, local(Some("2026-12-12T00:00:00.000Z")), false, &[after]);
     assert!(r.over());
-}
-
-#[test]
-fn seen_lasts_until_news() {
-    let remotes = [Remote::Ticket(ticket("PA-1", Phase::Progress))];
-    let i = with_ticket("PA-1");
-    let local = |news: &str| Local {
-        acked_at: Some("2026-12-10T00:00:00.000Z".into()),
-        news_at: Some(news.into()),
-        ..Default::default()
-    };
-    let r = row(&i, local("2026-12-09T00:00:00.000Z"), true, &remotes);
-    assert!(!r.unread);
-    let r = row(&i, local("2026-12-11T00:00:00.000Z"), true, &remotes);
-    assert!(r.unread);
-
-    // News at a source counts like news here.
-    let me = me();
-    let mut w = World::new(&me, true, &remotes, NOW);
-    w.news
-        .insert(ticket_key("PA-1"), "2026-12-11T00:00:00.000Z".into());
-    assert!(w.row(&i, local("2026-12-09T00:00:00.000Z"), false).unread);
-
-    let mut asked = local("2026-12-09T00:00:00.000Z");
-    asked.asks = vec![Ask {
-        id: 1,
-        item_id: 1,
-        at: "2026-12-08T00:00:00.000Z".into(),
-        by: "claude".into(),
-        question: "?".into(),
-        options: vec![],
-        default: None,
-        answer: None,
-        answered_at: None,
-    }];
-    let r = row(&i, asked, true, &remotes);
-    assert_eq!((r.unread, facts(&r)), (false, vec![Is::Question]));
 }
 
 #[test]

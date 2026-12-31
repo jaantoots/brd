@@ -425,13 +425,6 @@ struct Tell {
     text: String,
 }
 
-#[derive(Default, Deserialize)]
-struct Ack {
-    /// The mark to put back; absent acknowledges now.
-    #[serde(default)]
-    at: Option<String>,
-}
-
 async fn item_act(
     State(st): State<AppState>,
     Path((id, act)): Path<(i64, String)>,
@@ -457,19 +450,11 @@ async fn item_act(
         }
         _ => {
             run(&st, move |s| match act.as_str() {
-                "ack" => {
-                    let at = store::now();
-                    Ok(json!({ "prior": s.mark(id, Some(&at))? }))
-                }
-                "unack" => {
-                    let a: Ack = read(body)?;
-                    s.mark(id, a.at.as_deref())?;
-                    Ok(Value::Null)
-                }
                 "tell" => {
                     let t: Tell = read(body)?;
                     s.say(id, &t.text).map(|()| Value::Null)
                 }
+                "untell" => s.untell(id).map(|()| Value::Null),
                 "release" => s.release(id).map(|()| Value::Null),
                 "seen" => s.add_occurrence(id, read(body)?).map(|()| Value::Null),
                 "write" => Ok(json!({ "op": s.enqueue(id, read(body)?)? })),

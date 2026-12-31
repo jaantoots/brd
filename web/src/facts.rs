@@ -133,7 +133,6 @@ pub mod tests {
             seen: vec![],
             waiting: None,
             closed: None,
-            unread: false,
             updated_at: "2026-12-23T00:00:00Z".into(),
         }
     }

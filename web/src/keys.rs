@@ -8,7 +8,6 @@ use crate::facts;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Act {
     Look,
-    Unread,
     Choose,
     Reply,
     Status,
@@ -22,7 +21,6 @@ pub enum Act {
     Hold,
     Close,
     Hide,
-    Ack,
     Diff,
     Retry,
     Undo,
@@ -121,7 +119,6 @@ macro_rules! keys {
 
 pub const KEYS: &[Key] = keys! {
     [" "] Look "look" "show the item, or put it away" always;
-    ["."] Unread "next new" "next item that changed since you looked" always;
     ["1" "2" "3" "4" "5" "6" "7" "8" "9"] Choose "answer" "answer the question with an option"
         |c| row(c, |r| facts::open_ask(r).is_some_and(|a| !a.options.is_empty()));
     ["i"] Reply "say" "answer the question in words, or tell the agent something" item;
@@ -141,13 +138,13 @@ pub const KEYS: &[Key] = keys! {
     ["x"] Close "close" "close with an outcome, or reopen"
         |c| row(c, |_| c.local);
     ["H"] Hide "hide" "hide until it closes, or bring back" |c| row(c, |r| r.status != Status::Closed);
-    ["e"] Ack "seen" "mark seen, until something changes" |c| row(c, |r| r.unread || r.is(Is::Recurred) || r.is(Is::Untold));
     ["="] Diff "diff" "what the doc changes in Jira; again to write it"
         |c| row(c, |r| r.key.is_some() && (r.stage.is_some() || r.drift.iter().any(|d| d.fix.is_some())));
     ["R"] Retry "retry" "try the refused write again; shown first" |c| row(c, |r| facts::failed(r).next().is_some());
     ["u" "z"] Undo "undo" "undo the last change" |c| c.undo;
     ["U"] Release "release" "release the agent's claim" |c| row(c, |r| r.claim.is_some());
-    ["d"] Drop "drop" "drop the refused write" |c| row(c, |r| facts::failed(r).next().is_some());
+    ["d"] Drop "drop" "drop the refused write, or what no agent was told"
+        |c| row(c, |r| facts::failed(r).next().is_some() || r.is(Is::Untold));
     ["n"] New "new" "new item" |c| c.local;
     ["E"] Edit "edit" "edit a local item's title and brief" |c| row(c, |r| r.kind == "local");
     ["L"] Link "link" "add a link to the item" item;
@@ -221,7 +218,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("Tab", ""),
         ("", ""),
         ("w", ""),
-        ("e", "E"),
+        ("", "E"),
         ("r", "R"),
         ("t", ""),
         ("y", "Y"),
@@ -255,7 +252,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("n", ""),
         ("m", ""),
         ("", ""),
-        (".", ""),
+        ("", ""),
         ("/", "?"),
     ],
 ];
@@ -305,9 +302,9 @@ mod tests {
     #[test]
     fn held_keys_only_move() {
         for k in KEYS.iter().filter(|k| k.act.repeats()) {
-            assert!(!["seen", "answer"].contains(&k.name));
+            assert!(!["drop", "answer"].contains(&k.name));
         }
-        assert!(!Act::Look.repeats() && !Act::Ack.repeats() && Act::Down.repeats());
+        assert!(!Act::Look.repeats() && !Act::Drop.repeats() && Act::Down.repeats());
     }
 
     #[test]

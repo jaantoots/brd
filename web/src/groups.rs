@@ -222,15 +222,6 @@ pub fn jump(lines: &[Line], at: Option<Sel>, forward: bool) -> Option<Sel> {
     found.map(|(_, s)| *s)
 }
 
-/// The next item that `is` so: below the cursor, else from the top.
-pub fn next_that(lines: &[Line], at: Option<Sel>, is: impl Fn(i64) -> bool) -> Option<Sel> {
-    let stops: Vec<Sel> = lines.iter().filter_map(Line::sel).collect();
-    let from = (stops.iter().position(|s| Some(*s) == at)).map_or(0, |i| i + 1);
-    (stops[from..].iter().chain(&stops[..from]))
-        .find(|s| matches!(s, Sel::Item(id) if is(*id)) && Some(**s) != at)
-        .copied()
-}
-
 /// Where the cursor goes when `gone` leaves its place: the next line of the old list that is
 /// still there, else the nearest one before it.
 pub fn after(old: &[Line], new: &[Line], gone: Sel) -> Option<Sel> {
@@ -414,18 +405,6 @@ mod tests {
         assert_eq!(jump(&l, fold(Status::Idea), true), fold(Status::Closed));
         assert_eq!(jump(&l, item(3), false), item(2));
         assert_eq!(jump(&l, item(2), false), item(1));
-    }
-
-    #[test]
-    fn the_next_that_goes_round_and_never_stays() {
-        let l = lines(&board(), &Layout::default(), "");
-        let next = |at, of: &[i64]| next_that(&l, at, |id| of.contains(&id));
-        let item = |i| Some(Sel::Item(i));
-        assert_eq!(next(None, &[1, 3]), item(1));
-        assert_eq!(next(item(1), &[1, 3]), item(3));
-        assert_eq!(next(item(3), &[1, 3]), item(1));
-        assert_eq!(next(Some(Sel::Fold(Status::Closed)), &[2]), item(2));
-        assert_eq!(next(item(2), &[2]), None);
     }
 
     #[test]

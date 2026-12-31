@@ -212,7 +212,6 @@ fn State() -> impl IntoView {
                     ("open", b.open),
                     ("ideas", b.ideas),
                     ("questions", b.questions),
-                    ("changed", b.unread),
                 ];
                 let title = title.map(|(what, n)| format!("{what} {n}")).join("\n");
                 let class = if slug == here { "board here" } else { "board" };
@@ -221,7 +220,6 @@ fn State() -> impl IntoView {
                     <a class=class href=place.path() tabindex="-1" title=title on:click=app.follow(place)>
                         <span class="name">{b.board.name.clone()}</span>
                         {(b.questions > 0).then(|| view! { <span class="count some">{b.questions}</span> })}
-                        {(b.unread > 0).then(|| view! { <span class="count"><span class="new"></span> {b.unread}</span> })}
                     </a>
                 }
             })
@@ -551,10 +549,9 @@ fn ListMap() -> impl IntoView {
     let signs = signs.map(|is| {
         view! { <span class=weight(is)>{ic(icons::fact(is), is.words())} {is.words()}</span> }
     });
-    let new = view! { <span><span class="new"></span> "changed since you looked"</span> };
     view! {
         <div id="map">
-            {rows} <div class="legend">{legend}</div> <div class="legend">{signs.into_iter().collect::<Vec<_>>()} {new}</div>
+            {rows} <div class="legend">{legend}</div> <div class="legend">{signs.into_iter().collect::<Vec<_>>()}</div>
         </div>
     }
 }

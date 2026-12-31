@@ -113,7 +113,7 @@ svg {
 .past {
   --c: var(--dim);
 }
-:is(.warn, .bad, .fresh.sum, .sum.done, .sign, .phase, .gutter):is(.progress, .review, .done, .warn, .bad) {
+:is(.warn, .bad, .sum.done, .sign, .phase, .gutter):is(.progress, .review, .done, .warn, .bad) {
   color: var(--c);
 }
 .agent,
@@ -241,9 +241,6 @@ svg {
 .row:is(.done, .wont, .idea, .hidden, .closed) .title {
   color: var(--mid);
 }
-.row.fresh .title {
-  font-weight: 500;
-}
 .value {
   color: var(--c, inherit);
 }
@@ -258,21 +255,10 @@ svg {
   font-weight: 700;
 }
 .rest .prio {
-  overflow: visible;
-  position: relative;
   padding-left: 6px;
 }
 .local .prio {
   padding: 0;
-}
-/* Something changed here since you looked. */
-.new {
-  position: absolute;
-  left: 0;
-  top: calc(50% - 2px);
-  width: 4px;
-  height: 4px;
-  background: var(--progress);
 }
 .row .prio .i {
   width: 12px;
@@ -1073,19 +1059,11 @@ footer {
   color: var(--bg);
   font-weight: 600;
 }
-.legend .new {
-  position: static;
-}
 #map .legend > span {
   color: var(--dim);
 }
 #map .legend :is(.warn, .bad) .i {
   color: var(--c);
-}
-.count .new {
-  position: static;
-  display: inline-block;
-  vertical-align: 3px;
 }
 .writes {
   min-width: 0;

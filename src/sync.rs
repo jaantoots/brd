@@ -8,7 +8,7 @@ use crate::store::{self, Fetched, Store};
 use brd_model::derive::Me;
 use brd_model::*;
 
-/// Recently closed work is still shown until you have seen it.
+/// Work that closed this recently is still read.
 const RECENT_DAYS: i64 = 14;
 
 pub fn run(store: &Mutex<Store>, slug: &str) -> store::Result<()> {
