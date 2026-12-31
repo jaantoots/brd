@@ -2,12 +2,14 @@
 //! stands (see DESIGN.md).
 
 pub mod derive;
+pub mod judging;
 mod link;
 mod remote;
 pub mod review;
 pub mod rules;
 pub mod words;
 
+pub use judging::{Judged, Judging, Tokens};
 pub use link::*;
 pub use remote::*;
 
@@ -647,6 +649,8 @@ pub struct Detail {
     pub comments: Vec<Comment>,
     pub projection: Option<Projection>,
     pub activity: Vec<Activity>,
+    /// The last first.
+    pub judgings: Vec<Judging>,
 }
 
 /// The description a doc wants its ticket to have, beside the one it has.

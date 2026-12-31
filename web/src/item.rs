@@ -1,5 +1,6 @@
 //! The item panel: what is true of it, its PRs, what its doc or ticket says, and what happened.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use brd_model::{Write, *};
@@ -21,6 +22,12 @@ pub fn Item() -> impl IntoView {
     let id = Memo::new(move |_| app.at());
     let row = Memo::new(move |_| app.row_of(id.get()?));
     let detail = Memo::new(move |_| app.detail(id.get()?));
+    // Apart, as a run changes every few seconds and the rest needn't be drawn again for that.
+    let texted = Memo::new(move |_| {
+        let mut d = (*detail.get()?).clone();
+        d.judgings.clear();
+        Some(Arc::new(d))
+    });
     // Another item starts at its top; a refetch leaves the scroll alone.
     Effect::new(move || {
         id.track();
@@ -40,7 +47,8 @@ pub fn Item() -> impl IntoView {
             }}
             {move || row.get().map(|r| top(app, &r))}
             {move || row.get().map(|r| evidence(app, &r))}
-            {move || detail.get().map(|d| texts(app, &d))}
+            {judged(app, id, row, detail)}
+            {move || texted.get().map(|d| texts(app, &d))}
             {move || row.get().map(|r| links(&r))}
         </section>
     }
@@ -453,6 +461,128 @@ fn occurrences(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
         })
         .collect();
     Some(view! { <div class="sec">{chart} {seen} {sentry}</div> })
+}
+
+// ---- what a reviewer made of it ----
+
+fn judged(
+    app: App,
+    id: Memo<Option<i64>>,
+    row: Memo<Option<Arc<Row>>>,
+    detail: Memo<Option<Arc<Detail>>>,
+) -> impl IntoView {
+    let runs = move |going: bool| {
+        Memo::new(move |_| {
+            let d = detail.get()?;
+            let all = d.judgings.iter().cloned();
+            let all: Vec<Judging> = all
+                .filter(|j| (j.state == Judged::Running) == going)
+                .collect();
+            (!all.is_empty()).then_some(all)
+        })
+    };
+    let (going, over) = (runs(true), runs(false));
+    // Those you unfolded or folded yourself. The last one is open unless you did.
+    let folds = StoredValue::new(HashMap::<i64, bool>::new());
+    Effect::new(move || {
+        id.track();
+        folds.update_value(HashMap::clear);
+    });
+    let now = move || {
+        let all: Vec<_> = (going.get()?.into_iter())
+            .map(|j| {
+                let from = time::parse(&j.at).unwrap_or_default();
+                let spent = Some(j.spent()).filter(|s| !s.is_empty());
+                let doing = (!j.doing.is_empty()).then(|| prose(&j.doing, true));
+                view! {
+                    <div class="ln agent">
+                        <span class="gutter agent pulse">{ic(icons::JUDGE, j.state.words())}</span>
+                        <span>{move || judging::lasted(((app.now.get() - from) / 1000.0) as i64)}</span>
+                        <span class="place">{spent}</span>
+                    </div>
+                    {doing.map(|d| view! { <div class="verdict prose">{d}</div> })}
+                }
+            })
+            .collect();
+        Some(view! { <div class="sec">{all}</div> })
+    };
+    let before = move || {
+        let r = row.get()?;
+        let all: Vec<_> = (over.get()?.into_iter().enumerate())
+            .map(|(i, j)| run(app, &r, &j, i == 0, folds))
+            .collect();
+        Some(view! { <div class="sec">{all}</div> })
+    };
+    view! { {now} {before} }
+}
+
+fn run(
+    app: App,
+    r: &Row,
+    j: &Judging,
+    last: bool,
+    folds: StoredValue<HashMap<i64, bool>>,
+) -> impl IntoView + use<> {
+    let id = j.id;
+    let (class, icon) = match j.state {
+        Judged::Ready => ("done", icons::APPROVED),
+        Judged::NotReady => ("warn", icons::CHANGES),
+        _ => ("bad", icons::FAIL),
+    };
+    let says = j.state.words();
+    let moved = (j.state != Judged::Failed && j.moved(r)).then(|| {
+        view! { <span class="sign warn">{ic(icons::COMMIT, "moved since")}</span> }
+    });
+    let ended = j.ended.clone().unwrap_or_else(|| j.at.clone());
+    let lasted = (time::parse(&j.at).zip(j.ended.as_deref().and_then(time::parse)))
+        .map(|(from, to)| judging::lasted(((to - from) / 1000.0) as i64));
+    let spent = Some(j.spent()).filter(|s| !s.is_empty());
+    let spent: Vec<String> = lasted.into_iter().chain(spent).collect();
+    let mut title = vec![
+        j.model.clone(),
+        format!("asked by {}", j.by),
+        time::stamp_of(&j.at),
+    ];
+    title.extend(j.tokens.map(|t| {
+        let [input, cached, output] = [t.input, t.cached, t.output].map(judging::short);
+        format!("{input} in, {cached} of it cached\n{output} out")
+    }));
+    title.extend(j.cost.map(|c| format!("${c:.2} at API prices")));
+    title.extend(j.prs.iter().map(|(id, head)| {
+        let head = head.get(..7).unwrap_or(head);
+        format!("{} {head}", id.short())
+    }));
+    // The line above says it.
+    let found = match j.text.split_once('\n') {
+        Some((first, rest)) if first.starts_with("**Verdict:**") => rest.trim(),
+        None if j.state != Judged::Failed => "",
+        _ => &j.text,
+    };
+    let open = folds.with_value(|f| f.get(&id).copied()).unwrap_or(last);
+    let fold = move |e: leptos::ev::Event| {
+        let open = event_target::<web_sys::HtmlDetailsElement>(&e).open();
+        // It also comes when one is first drawn, as nobody's doing.
+        folds.update_value(|f| {
+            _ = match open == last {
+                true => f.remove(&id),
+                false => f.insert(id, open),
+            }
+        });
+    };
+    let body = (!found.is_empty())
+        .then(|| view! { <div class="verdict prose">{prose(found, false)}</div> });
+    view! {
+        <details class="judged" open=open on:toggle=fold>
+            <summary class="ln" data-stop=format!("judged {id}") tabindex="-1" title=title.join("\n")>
+                <span class=format!("gutter {class}")>{ic(icon, says)}</span>
+                <span>{says}</span>
+                {moved}
+                <span class="place">{spent.join(" · ")}</span>
+                <span class="age">{move || time::ago(app.now.get(), &ended)}</span>
+            </summary>
+            {body}
+        </details>
+    }
 }
 
 // ---- texts, from the detail ----

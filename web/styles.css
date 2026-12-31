@@ -863,6 +863,17 @@ a.path:focus {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.judged > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.judged .sign .i {
+  width: 14px;
+  height: 14px;
+}
+.verdict {
+  padding: 2px 18px 2px 56px;
+}
 .links {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));

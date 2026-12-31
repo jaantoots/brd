@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
-use crate::{events, herdr, ops, server, sync};
+use crate::{events, herdr, judge, ops, server, sync};
 use brd_model::*;
 
 /// How often a session that watches says that it is still there.
@@ -77,6 +77,14 @@ enum Cmd {
         reference: String,
         #[arg(long, default_value_t = 7777)]
         port: u16,
+    },
+    /// Have an independent reviewer judge whether an item is ready to be put up for approval. Takes minutes, and
+    /// is kept: `brd show` has the last verdict. Without an item, list every run and what it cost
+    Judge {
+        reference: Option<String>,
+        /// With no item
+        #[arg(long, conflicts_with = "reference")]
+        json: bool,
     },
     /// Add a local item: work with no ticket or doc
     Add {
@@ -661,6 +669,37 @@ impl App {
                     .with_context(|| format!("`brd serve` isn't running on port {port}"))?;
                 let (owner, repo) = (pr.owner, pr.repo);
                 browse(&format!("http://{at}/pr/{owner}/{repo}/{}", pr.number))?;
+            }
+            Cmd::Judge {
+                reference: Some(reference),
+                ..
+            } => {
+                let id = self.item(&reference)?;
+                let run = judge::start(&mut self.s(), id)?;
+                judge::finish(&self.store, &run, |says| eprintln!("{says}\n"))?;
+                let all = self.s().judgings(Some(id))?;
+                let j = all.iter().find(|j| j.id == run.id).context("it is gone")?;
+                if j.state == Judged::Failed {
+                    bail!("no verdict: {}", j.text);
+                }
+                println!("{}", j.text);
+                eprintln!("\n{}", out.dim(&judging(j)));
+            }
+            Cmd::Judge { json, .. } => {
+                let all = self.s().judgings(None)?;
+                if json {
+                    return print_json(&all);
+                }
+                for j in &all {
+                    println!("{:<9} {}", self.name(j.item_id)?, judging(j));
+                }
+                let cost: f64 = all.iter().filter_map(|j| j.cost).sum();
+                let n = all.len();
+                let s = if n == 1 { "" } else { "s" };
+                println!(
+                    "{}",
+                    out.dim(&format!("{n} run{s}, ${cost:.2} at API prices"))
+                );
             }
             Cmd::Add {
                 title,
@@ -1452,6 +1491,17 @@ impl Out {
         if over > 0 {
             println!("  {}", self.dim(&format!("{over} PRs merged or closed")));
         }
+        if !d.judgings.is_empty() {
+            println!();
+        }
+        for j in &d.judgings {
+            let moved = matches!(j.state, Judged::Ready | Judged::NotReady) && j.moved(r);
+            let moved = if moved { ", moved since" } else { "" };
+            println!("  judged {}{moved}", judging(j));
+        }
+        if let Some(j) = (d.judgings.iter()).find(|j| j.state != Judged::Running) {
+            println!("\n{}\n", j.text);
+        }
         if !r.drift.is_empty() {
             println!();
         }
@@ -1533,6 +1583,24 @@ impl Out {
             }
         }
     }
+}
+
+/// A run of the reviewer in a line.
+fn judging(j: &Judging) -> String {
+    let time = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+    let ended = j.ended.as_deref().and_then(time);
+    let lasted = time(&j.at).map(|from| {
+        let to = ended.unwrap_or_else(|| chrono::Utc::now().into());
+        judging::lasted((to - from).num_seconds())
+    });
+    let lasted = lasted.filter(|_| ended.is_some() || j.state == Judged::Running);
+    let at = j.at.get(..16).unwrap_or(&j.at).replace('T', " ");
+    let spent = Some(j.spent()).filter(|s| !s.is_empty());
+    let all: Vec<String> = [Some(j.state.words().into()), lasted, spent]
+        .into_iter()
+        .flatten()
+        .collect();
+    format!("{at}Z {}", all.join(" · "))
 }
 
 /// With its last line ended like the others.

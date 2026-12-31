@@ -30,7 +30,9 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
+/// A reviewer not heard of for this long has died, in seconds.
+const JUDGE_DEAD: i64 = 30;
 
 pub struct Store {
     conn: Connection,
@@ -86,6 +88,17 @@ pub struct Event {
     pub item: String,
     pub actor: String,
     pub text: String,
+}
+
+/// How a reviewer's run ended.
+#[derive(Debug)]
+pub struct Judgement {
+    /// Whether it is ready and what was found, or why there is no verdict.
+    pub verdict: std::result::Result<(bool, String), String>,
+    pub prs: Vec<(PrId, String)>,
+    pub steps: u32,
+    pub tokens: Option<Tokens>,
+    pub cost: Option<f64>,
 }
 
 /// Everything one pass over a board's sources brought back. A source that failed is `None` and
@@ -693,6 +706,109 @@ impl Store {
             .conn
             .prepare("SELECT item_id FROM claims WHERE session = ?1 ORDER BY at")?;
         let rows = stmt.query_map([session], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---- judging ----
+
+    /// Note that a reviewer starts on an item. One at a time does.
+    pub fn start_judging(&mut self, item: i64, model: &str) -> Result<i64> {
+        let name = self.row(item)?.name();
+        let actor = self.actor.clone();
+        self.write(|tx| {
+            let running: bool = tx.tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM judgings WHERE item_id = ?1 AND ended IS NULL AND beat > ?2)",
+                params![item, ago(JUDGE_DEAD)],
+                |r| r.get(0),
+            )?;
+            if running {
+                return Err(Error::Conflict(format!("{name} is being judged already")));
+            }
+            tx.tx.execute(
+                "INSERT INTO judgings (item_id, at, actor, model, beat) VALUES (?1, ?2, ?3, ?4, ?2)",
+                params![item, now(), actor, model],
+            )?;
+            Ok(tx.tx.last_insert_rowid())
+        })
+    }
+
+    /// It still runs, and this is how far it is.
+    pub fn judging_goes_on(&mut self, id: i64, steps: u32, doing: &str) -> Result<()> {
+        // Apart, as pages needn't hear of a beat.
+        self.conn.execute(
+            "UPDATE judgings SET beat = ?2 WHERE id = ?1",
+            params![id, now()],
+        )?;
+        self.write(|tx| {
+            tx.tx.execute(
+                "UPDATE judgings SET steps = ?2, doing = ?3
+                 WHERE id = ?1 AND (steps, doing) IS NOT (?2, ?3)",
+                params![id, steps, doing],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn judged(&mut self, id: i64, j: &Judgement) -> Result<()> {
+        let (ready, text) = match &j.verdict {
+            Ok((ready, text)) => (Some(*ready), text),
+            Err(why) => (None, why),
+        };
+        self.write(|tx| {
+            tx.tx.execute(
+                "UPDATE judgings SET ended = ?2, steps = ?3, prs = ?4, ready = ?5, text = ?6,
+                   tokens = ?7, cost = ?8, doing = '' WHERE id = ?1",
+                params![
+                    id,
+                    now(),
+                    j.steps,
+                    json!(j.prs).to_string(),
+                    ready,
+                    text,
+                    j.tokens.map(|t| json!(t).to_string()),
+                    j.cost,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Every run on an item, or on any, the last first.
+    pub fn judgings(&self, item: Option<i64>) -> Result<Vec<Judging>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, item_id, at, actor, model, ended, steps, doing, prs, ready, text, tokens,
+               cost, beat > ?2
+             FROM judgings WHERE ?1 IS NULL OR item_id = ?1 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![item, ago(JUDGE_DEAD)], |r| {
+            let ended: Option<String> = r.get(5)?;
+            let ready: Option<bool> = r.get(9)?;
+            let state = match (&ended, ready, r.get(13)?) {
+                (None, _, true) => Judged::Running,
+                (_, Some(true), _) => Judged::Ready,
+                (_, Some(false), _) => Judged::NotReady,
+                _ => Judged::Failed,
+            };
+            let text = match (&ended, state) {
+                (None, Judged::Failed) => "brd stopped before it was done".into(),
+                _ => r.get(10)?,
+            };
+            Ok(Judging {
+                id: r.get(0)?,
+                item_id: r.get(1)?,
+                at: r.get(2)?,
+                by: r.get(3)?,
+                model: r.get(4)?,
+                state,
+                prs: json_col(r, 8)?,
+                text,
+                steps: r.get(6)?,
+                doing: r.get(7)?,
+                ended,
+                tokens: json_opt(r, 11)?,
+                cost: r.get(12)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1494,6 +1610,7 @@ impl Store {
                 .map(|t| t.description.clone())
                 .unwrap_or_default(),
             comments: ticket.map(|t| t.comments).unwrap_or_default(),
+            judgings: self.judgings(Some(id))?,
             row,
             doc,
             projection,
@@ -1871,7 +1988,7 @@ fn retire(tx: &mut Tx, from: i64, into: i64) -> Result<()> {
         tx.tx
             .execute(&format!("DELETE FROM {table} WHERE item_id = ?1"), [from])?;
     }
-    for table in ["ops", "events"] {
+    for table in ["ops", "events", "judgings"] {
         tx.tx.execute(
             &format!("UPDATE {table} SET item_id = ?2 WHERE item_id = ?1"),
             [from, into],
@@ -1944,6 +2061,7 @@ impl Tx<'_> {
             (5, include_str!("schema_v5.sql")),
             (6, include_str!("schema_v6.sql")),
             (7, include_str!("schema_v7.sql")),
+            (8, include_str!("schema_v8.sql")),
         ] {
             if version < n {
                 self.tx

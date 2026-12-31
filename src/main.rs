@@ -3,6 +3,7 @@ mod cli;
 mod creds;
 mod events;
 mod herdr;
+mod judge;
 mod links;
 mod ops;
 mod review;

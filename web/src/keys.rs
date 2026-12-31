@@ -18,6 +18,7 @@ pub enum Act {
     Ticket,
     Mark,
     Draft,
+    Judge,
     Hold,
     Close,
     Hide,
@@ -134,6 +135,8 @@ pub const KEYS: &[Key] = keys! {
         |c| row(c, |r| facts::markable(r) != (vec![], vec![]));
     ["D"] Draft "draft" "take its PRs out of draft, or make them drafts; shown first"
         |c| row(c, |r| facts::draftable(r) != (vec![], vec![]));
+    ["e"] Judge "judge" "have a reviewer judge whether it is ready; asks first"
+        |c| row(c, |r| r.prs.iter().any(|p| p.pr.state.live()));
     ["w"] Hold "wait" "wait on someone, or until a date" |c| row(c, |r| r.status != Status::Closed);
     ["x"] Close "close" "close with an outcome, or reopen"
         |c| row(c, |_| c.local);
@@ -218,7 +221,7 @@ pub const BOARD: [&[(&str, &str)]; 4] = [
         ("Tab", ""),
         ("", ""),
         ("w", ""),
-        ("", "E"),
+        ("e", "E"),
         ("r", "R"),
         ("t", ""),
         ("y", "Y"),

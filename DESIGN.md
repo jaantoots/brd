@@ -135,6 +135,25 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
   minutes, so they go through `/api/images` and are kept in the cache.
 - **Any PR can be opened**, by its address. One that an item has opens with the item's others.
 
+## Judging whether it is ready
+
+`brd judge <ref>`, or `e` in the UI, has an independent reviewer say whether you should put your name to an item and ask for
+approval. It judges the whole task, not each PR's code. Its verdict is one more thing to read: it changes no status, is no fact, and
+nobody is told.
+
+- **It hears nothing from the session that did the work.** It gets the ticket or doc, what you answered in brd and wrote to the session
+  on the item, with the questions you were answering, the PRs with their code and screenshots, and its own last verdict. There is no way
+  to pass it a word. `src/judge/charter.md` says what it judges by, and `setup.md` what it finds where; both are compiled in.
+- **It is Codex without anything of yours**: no config, memories or apps, a read-only sandbox and no network. So its clones have
+  all history and text, unlike those that the review page reads from, and are apart, in `$XDG_CACHE_HOME/brd/judge`. Codex's log of each run is
+  there too.
+- **Each run is asked for, and kept.** An earlier verdict isn't given again for the same code: the page has it, and says when a PR has moved
+  since. That a session tried until it liked the answer shows.
+- **A run says how far it is**, from Codex's own events: how long, how many commands and images, and what the reviewer last said. What it
+  took is counted in tokens, and in dollars at the API's list price of then, also where a subscription pays.
+- **The process that was asked runs it**, the server or the command, so restarting the server ends its runs. One that isn't heard of for 30
+  seconds has died, and makes room for another; one that takes half an hour is stopped.
+
 ## Local state
 
 - **Claim.** `brd claim <ref>` says a session is on an item, with its worktree. It is a lease: any brd
@@ -232,7 +251,7 @@ three times as long as the doc, so a long one ends at the last section that fits
 Append-only as before: `txns` groups revisions, `item_revs` and `board_revs` are full snapshots,
 `link_revs` and `entries` (occurrences, asks, answers) only grow. Triggers refuse updates. Not versioned,
 because they are caches or leases: `remotes` (last normalised fetch), `claims`,
-`ops`, `events` (what sessions are told), `sessions`, `rules` (the last read `tracks.toml`), `pushes` (last projected description), `aliases` (items that turned out to be one), `slack_channels`. Each change of a remote's
+`ops`, `events` (what sessions are told), `sessions`, `judgings` (each run of the reviewer), `rules` (the last read `tracks.toml`), `pushes` (last projected description), `aliases` (items that turned out to be one), `slack_channels`. Each change of a remote's
 normalised state is appended to `remote_revs`, which is the item's activity feed.
 
 DB path: `--db` > `$BRD_DB` > `$XDG_DATA_HOME/brd/brd.db`. A migration first writes
@@ -248,7 +267,7 @@ its note where the note says one; `waiting` items wait. Notes leave the current 
 
 **v6 → v7.** `events` holds what sessions are told, and `sessions` which one a process is in.
 
-`marks`, what you had seen, is no longer used. A `brd watch` from before still reads it, so it goes with the next migration.
+**v7 → v8.** `judgings` holds each run of the reviewer. `marks`, what you had seen, is gone.
 
 ## Credentials
 
@@ -271,6 +290,7 @@ Sources are set only from the CLI, since an exec source is a command.
 | POST | `/api/items/:id/{release,seen,tell,untell,links}` | |
 | POST | `/api/items/:id/{write,push,ticket,mark,draft}` | a field, what the checks and doc say, a new ticket, PRs ready for approval, PRs in draft or not |
 | GET, POST | `/api/items/:id/prompt` | the agents that can start on it and where; `{agent, workspace, text}` starts one |
+| POST | `/api/items/:id/judge` | start the reviewer; how it goes is in the item |
 | POST | `/api/asks/:id/answer` | `{answer}` |
 | POST | `/api/ops/:id/{retry,drop,undo}` | |
 | GET | `/api/prs/:owner/:repo/:n` | a PR's diff and what you have reviewed of it; `?ahead=1` doesn't count as looking |
@@ -306,6 +326,7 @@ brd draft <ref|repo#n> [--off]          put its PRs in draft, or take them out
 brd push [<ref>…] [--description] [--dry-run]
 brd drift                                exit 1 when docs, tickets and PRs disagree
 brd review [<ref>|<url>|.]                its PR's code, in the browser
+brd judge [<ref>]                         is it ready for your name; without an item, all runs and their cost
 brd sync                                 brd brief             context for an agent session
 brd board new|ls|show|sources|rename     brd serve
 ```
@@ -324,7 +345,8 @@ the meaning, with words on hover and in `?`.
   amber unsettled (a question, a conflict, changes requested, a disagreement), red failed, teal an agent. Each state
   has its own shape too.
 - **No key writes to Jira or GitHub by itself.** Space only shows the item or puts it away. A field has its own key, whose choices only
-  highlight; the line then says `To do → In progress` and Enter writes it. `=`, `m`, `D` and `R` show what they would write first.
+  highlight; the line then says `To do → In progress` and Enter writes it. `=`, `m`, `D` and `R` show what they would write first,
+  and `e`, which costs money, asks.
 - **Keys act on what you saw.** The digits and Enter on a choice are ignored, with a blink, for 400 ms after what they act on
   changed by itself, and the second press of a double press is ignored too. Held keys only move and scroll. A reply
   belongs to its question: if that was answered meanwhile, nothing is sent and the text stays. A row that the

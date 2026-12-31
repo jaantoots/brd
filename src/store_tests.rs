@@ -1499,3 +1499,66 @@ fn an_undone_mark_is_told_only_when_there_was_one_to_undo() {
     let told = ["#1: you marked r#1 no longer ready for approval"];
     assert_eq!(lines(&s, "one"), told);
 }
+
+#[test]
+fn a_judging_is_followed_and_kept() {
+    let mut s = store();
+    let mut p = pr(1, "PA-1: x");
+    p.head_sha = "a".into();
+    sync(
+        &mut s,
+        vec![],
+        vec![ticket("PA-1", Phase::Progress)],
+        vec![p.clone()],
+    );
+    let id = s.find(None, "PA-1").unwrap()[0];
+    let state = |s: &Store| s.detail(id).unwrap().judgings[0].state;
+    let first = s.start_judging(id, "m").unwrap();
+    assert_eq!(state(&s), Judged::Running);
+    assert!(matches!(s.start_judging(id, "m"), Err(Error::Conflict(_))));
+
+    // Pages hear how far it is, and not that it is still there.
+    let n = s.pulse().unwrap();
+    s.judging_goes_on(first, 3, "Looking.").unwrap();
+    assert_eq!(s.pulse().unwrap(), n + 1);
+    s.judging_goes_on(first, 3, "Looking.").unwrap();
+    assert_eq!(s.pulse().unwrap(), n + 1);
+
+    // One that died makes room for another.
+    let long_ago = params![first, ago(JUDGE_DEAD + 1)];
+    (s.conn)
+        .execute("UPDATE judgings SET beat = ?2 WHERE id = ?1", long_ago)
+        .unwrap();
+    assert_eq!(state(&s), Judged::Failed);
+    let second = s.start_judging(id, "m").unwrap();
+    let tokens = Tokens {
+        input: 2_000_000,
+        cached: 1_900_000,
+        output: 5_000,
+    };
+    let j = Judgement {
+        verdict: Ok((false, "**Verdict:** Not ready.".into())),
+        prs: vec![(p.id(), "a".into())],
+        steps: 9,
+        tokens: Some(tokens),
+        cost: Some(1.76),
+    };
+    s.judged(second, &j).unwrap();
+    let d = s.detail(id).unwrap();
+    assert_eq!(d.judgings.len(), 2);
+    let j = &d.judgings[0];
+    assert_eq!((j.id, j.state), (second, Judged::NotReady));
+    assert_eq!(j.spent(), "9 steps · 2.0M tokens · $1.76");
+    assert!(!j.moved(&d.row));
+
+    p.head_sha = "b".into();
+    p.updated_at = now();
+    sync(
+        &mut s,
+        vec![],
+        vec![ticket("PA-1", Phase::Progress)],
+        vec![p],
+    );
+    let d = s.detail(id).unwrap();
+    assert!(d.judgings[0].moved(&d.row));
+}

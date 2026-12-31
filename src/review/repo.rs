@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use brd_model::PrId;
@@ -14,6 +14,9 @@ use brd_model::review::FileDiff;
 use super::diff;
 
 type Result<T> = std::result::Result<T, String>;
+
+/// How git gets into GitHub: as `gh` does.
+pub const CREDENTIALS: &str = "!gh auth git-credential";
 
 /// What can be fetched again.
 pub fn cache() -> PathBuf {
@@ -27,16 +30,32 @@ pub fn dir(id: &PrId) -> PathBuf {
         .join(format!("{}.git", id.repo.to_lowercase()))
 }
 
-/// Your git config is left out: it can change what a diff looks like, and so what was reviewed.
-fn git(dir: &Path, args: &[&str], input: Option<&str>) -> Result<Vec<u8>> {
-    let mut run = Command::new("git")
-        .arg("--git-dir")
-        .arg(dir)
-        .args(["-c", "core.quotePath=false"])
-        .args(args)
+/// Git as brd runs it. Your config is left out: it can change what a diff looks like, and so what
+/// was reviewed.
+pub fn command() -> Command {
+    let mut git = Command::new("git");
+    git.args(["-c", "core.quotePath=false"])
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    git
+}
+
+/// What a finished git printed, or the last it complained of.
+pub fn printed(what: &str, out: Output) -> Result<Vec<u8>> {
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let why = String::from_utf8_lossy(&out.stderr);
+    let why = why.lines().rfind(|l| !l.trim().is_empty());
+    Err(format!("git {what}: {}", why.unwrap_or("failed")))
+}
+
+fn git(dir: &Path, args: &[&str], input: Option<&str>) -> Result<Vec<u8>> {
+    let mut run = command()
+        .arg("--git-dir")
+        .arg(dir)
+        .args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -54,12 +73,7 @@ fn git(dir: &Path, args: &[&str], input: Option<&str>) -> Result<Vec<u8>> {
         run.wait_with_output()
     })
     .map_err(|e| format!("git: {e}"))?;
-    if out.status.success() {
-        return Ok(out.stdout);
-    }
-    let why = String::from_utf8_lossy(&out.stderr);
-    let why = why.lines().rfind(|l| !l.trim().is_empty());
-    Err(format!("git {}: {}", args[0], why.unwrap_or("failed")))
+    printed(args[0], out)
 }
 
 /// One fetch at a time into a repo.
@@ -75,7 +89,7 @@ fn create(dir: &Path, id: &PrId) -> Result<()> {
     let url = format!("https://github.com/{}/{}.git", id.owner, id.repo);
     for (key, value) in [
         ("remote.origin.url", url.as_str()),
-        ("credential.helper", "!gh auth git-credential"),
+        ("credential.helper", CREDENTIALS),
         ("core.repositoryformatversion", "1"),
         ("extensions.partialClone", "origin"),
         ("remote.origin.promisor", "true"),

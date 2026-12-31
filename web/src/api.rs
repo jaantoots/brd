@@ -163,6 +163,11 @@ pub async fn launch(id: i64) -> Result<Launch> {
     get(format!("/items/{id}/prompt")).await
 }
 
+/// Start the reviewer on an item. How it goes is in the item's detail.
+pub async fn judge(id: i64) -> Result<i64> {
+    post(format!("/items/{id}/judge"), &json!({})).await
+}
+
 /// Start one. Answers once it runs.
 pub async fn prompt(id: i64, p: &Prompt) -> Result<()> {
     post(format!("/items/{id}/prompt"), p).await

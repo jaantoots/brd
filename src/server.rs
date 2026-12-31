@@ -23,7 +23,7 @@ use tokio_stream::wrappers::WatchStream;
 use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
-use crate::{events, herdr, ops, review, sync};
+use crate::{events, herdr, judge, ops, review, sync};
 use brd_model::review::{EditAt, Marking, Opened, Say, Talk};
 use brd_model::*;
 
@@ -117,6 +117,7 @@ pub fn app(state: AppState) -> Router {
         .route("/boards/{slug}/people", get(people))
         .route("/items/{id}", get(detail).patch(patch_item))
         .route("/items/{id}/prompt", get(offer).post(prompt))
+        .route("/items/{id}/judge", post(judge_item))
         .route("/items/{id}/{act}", post(item_act))
         .route("/prs/{owner}/{repo}/{number}", get(open_pr))
         .route("/prs/{owner}/{repo}/{number}/marks", post(mark_lines))
@@ -418,6 +419,23 @@ async fn prompt(
     Body(p): Body<Prompt>,
 ) -> ApiResult<()> {
     in_herdr(&st, id, move |r, b| herdr::launch(r, b, &p)).await
+}
+
+/// Start the reviewer on an item. How it goes is in the item's detail.
+async fn judge_item(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Body(_): Body<Value>,
+) -> ApiResult<i64> {
+    online(&st)?;
+    let Json(made) = run(&st, move |s| judge::start(s, id)).await?;
+    let id = made.id;
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = judge::finish(&st.store, &made, |_| {}) {
+            eprintln!("brd: judging: {e}");
+        }
+    });
+    Ok(Json(id))
 }
 
 #[derive(Deserialize)]

@@ -126,6 +126,8 @@ pub enum Mode {
     Mark(i64),
     /// Which PRs are drafts, or no longer.
     Draft(i64),
+    /// It costs some dollars, so a stray key doesn't start it.
+    Judge(i64),
     /// The refused write, once more or not at all.
     Retry(i64),
     /// Which of its open PRs.
@@ -148,6 +150,7 @@ impl Mode {
                 | Self::Priority(_)
                 | Self::Outcome(_)
                 | Self::Ticket(_)
+                | Self::Judge(_)
                 | Self::Retry(_)
                 | Self::Mark(_)
                 | Self::Draft(_)
@@ -188,6 +191,7 @@ impl Mode {
             | Self::Outcome(id)
             | Self::Went(id, _)
             | Self::Ticket(id)
+            | Self::Judge(id)
             | Self::Retry(id)
             | Self::Mark(id)
             | Self::Draft(id)
@@ -279,6 +283,7 @@ impl Mode {
             Self::HoldOn(_) | Self::HoldUntil(..) => icons::WAIT,
             Self::Outcome(_) | Self::Went(..) => icons::CLOSE_OUT,
             Self::Ticket(_) => icons::JIRA,
+            Self::Judge(_) => icons::JUDGE,
             Self::Retry(_) => icons::RETRY,
             Self::Mark(_) => icons::REVIEW,
             Self::Draft(_) => icons::FINISH,
@@ -314,6 +319,7 @@ impl Mode {
             Self::Went(_, Outcome::HandedOff) => "to whom".into(),
             Self::Went(..) => "ticket key or URL".into(),
             Self::Ticket(_) => "⏎ creates this ticket".into(),
+            Self::Judge(_) => "⏎ has a reviewer judge it".into(),
             Self::Retry(_) => String::new(),
             Self::Mark(_) => "ready for approval; its agent is told".into(),
             Self::Draft(_) => "draft or not".into(),

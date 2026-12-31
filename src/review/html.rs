@@ -70,6 +70,31 @@ fn lasting(url: &str) -> Cow<'_, str> {
     format!("{HERE}/api/images/{name}").into()
 }
 
+/// The images in what GitHub rendered, in order: what each says and, when it can be had here, its name.
+pub fn images(html: &str) -> Vec<(String, Option<String>)> {
+    let html = clean(html);
+    // Cleaned, a `<` begins a tag and nothing else, and every value is in double quotes.
+    (html.split("<img ").skip(1))
+        .map(|tag| {
+            let value = |name: &str| {
+                let (_, rest) = tag.split_once(&format!("{name}=\""))?;
+                rest.split('"').next()
+            };
+            let says = value("alt").unwrap_or_default();
+            let says = [
+                ("&lt;", "<"),
+                ("&gt;", ">"),
+                ("&quot;", "\""),
+                ("&amp;", "&"),
+            ]
+            .iter()
+            .fold(says.to_string(), |s, (from, to)| s.replace(from, to));
+            let here = value("src").and_then(|s| s.strip_prefix("/api/images/"));
+            (says, here.map(String::from))
+        })
+        .collect()
+}
+
 fn is_image(kind: &str) -> bool {
     matches!(kind, "png" | "jpg" | "jpeg" | "gif" | "webp")
 }
@@ -129,6 +154,19 @@ mod tests {
             "{h}"
         );
         assert!(h.contains(r#"<span class="pl-k">"#), "{h}");
+    }
+
+    #[test]
+    fn images_come_in_order_with_what_they_say() {
+        let h = format!(
+            r#"<p>a &lt;img src="no"</p><img alt='Before &amp; "after"' src="https://{PRIVATE}/1/a.png?jwt=x">
+               <a href="/b"><img src="https://e.com/src=/b.png"></a>"#
+        );
+        let all = images(&h);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0].0, r#"Before & "after""#);
+        assert!(all[0].1.as_ref().is_some_and(|n| n.ends_with(".png")));
+        assert_eq!(all[1], (String::new(), None));
     }
 
     #[test]

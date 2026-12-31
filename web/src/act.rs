@@ -127,6 +127,7 @@ impl App {
             Act::Retry => self.ask(Mode::Retry(id)),
             Act::Mark => self.ask(Mode::Mark(id)),
             Act::Draft => self.ask(Mode::Draft(id)),
+            Act::Judge => self.ask(Mode::Judge(id)),
             Act::Drop if facts::failed(r).next().is_some() => self.drop_refused(r),
             Act::Drop => self.write(id, Note::new(icons::FAIL, "dropped", ""), async move {
                 api::untell(id).await?;
@@ -973,6 +974,14 @@ impl App {
                         Ok(Back::No("the ticket is in Jira; close it there"))
                     },
                 );
+            }
+            Mode::Judge(id) => {
+                self.finish();
+                let note = Note::new(icons::JUDGE, "being judged", "");
+                self.write(id, note, async move {
+                    api::judge(id).await?;
+                    Ok(Back::No("the reviewer is at work already"))
+                });
             }
             Mode::Went(_, Outcome::HandedOff) if typed.is_empty() => {}
             Mode::Went(id, o) => {
