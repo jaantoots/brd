@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use brd_model::*;
@@ -179,11 +179,13 @@ fn code(prs: &[Live], into: &Path) -> Result<Vec<(PrId, String)>> {
 
 fn check_out(prs: &[&Live], into: &Path) -> Result<Vec<(PrId, String)>> {
     let name = &prs[0].id.repo;
-    let from = fetch(prs)?;
+    // Locked until it is cloned, as another run can move its branches.
+    let (from, lock) = fetch(prs)?;
     let at = into.join(name);
     let path = |p: &Path| p.to_string_lossy().into_owned();
     let clone = ["clone", "--quiet", "--shared", "--no-checkout"];
     git(into, &[&clone[..], &[&path(&from), &path(&at)]].concat())?;
+    drop(lock);
     let mut heads = vec![];
     for p in prs {
         let n = p.id.number;
@@ -206,14 +208,14 @@ fn check_out(prs: &[&Live], into: &Path) -> Result<Vec<(PrId, String)>> {
 
 /// Bring a clone up to date with these PRs. It has all history and text, unlike those that the review
 /// page reads from: the reviewer has no network to get more by.
-fn fetch(prs: &[&Live]) -> Result<std::path::PathBuf> {
+fn fetch(prs: &[&Live]) -> Result<(PathBuf, File)> {
     let id = &prs[0].id;
     let dir = (repo::cache().join("judge").join(id.owner.to_lowercase()))
         .join(format!("{}.git", id.repo.to_lowercase()));
     make(&dir)?;
     // Another brd can be fetching into it.
     let lock = File::create(dir.with_extension("lock")).and_then(|f| f.lock().map(|()| f));
-    let _one = lock.map_err(|e| format!("cannot lock {}: {e}", dir.display()))?;
+    let lock = lock.map_err(|e| format!("cannot lock {}: {e}", dir.display()))?;
     git(&dir, &["init", "--bare", "--quiet"])?;
     let url = format!("https://github.com/{}/{}.git", id.owner, id.repo);
     let trunk = &prs[0].trunk;
@@ -237,7 +239,7 @@ fn fetch(prs: &[&Live]) -> Result<std::path::PathBuf> {
     ];
     args.extend(refs.iter().map(String::as_str));
     git(&dir, &args)?;
-    Ok(dir)
+    Ok((dir, lock))
 }
 
 /// The images in the PRs' descriptions, listed in the order they are read.

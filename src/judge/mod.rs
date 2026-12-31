@@ -88,7 +88,7 @@ pub fn finish(store: &Mutex<Store>, run: &Run, hear: impl Fn(&str) + Sync) -> st
             }
         });
         let _done = done;
-        judge(run, &seen, &child, &mut prs, &hear)
+        judge(run, begun, &seen, &child, &mut prs, &hear)
     });
     if verdict.is_err() && begun.elapsed() > LIMIT {
         verdict = Err(format!("stopped after {} minutes", LIMIT.as_secs() / 60));
@@ -112,6 +112,7 @@ fn cost(t: Tokens) -> f64 {
 
 fn judge(
     run: &Run,
+    begun: Instant,
     seen: &Mutex<Seen>,
     child: &Mutex<Option<Child>>,
     prs: &mut Vec<(PrId, String)>,
@@ -121,6 +122,9 @@ fn judge(
     let last =
         (run.about.judgings.iter()).find(|j| matches!(j.state, Judged::Ready | Judged::NotReady));
     *prs = packet::gather(&run.about, last, &dir.0)?;
+    if begun.elapsed() > LIMIT {
+        return Err("the PRs took too long to fetch".into());
+    }
     let log = repo::cache()
         .join("judge")
         .join(format!("{}-{}.jsonl", run.id, std::process::id()));
