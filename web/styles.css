@@ -217,7 +217,7 @@ svg {
   position: relative;
 }
 .rest {
-  --cols: 60px 22px minmax(0, 660px) 36px 128px 76px 34px minmax(160px, 1fr);
+  --cols: 60px 16px minmax(0, 660px) 36px 128px 76px 34px minmax(160px, 1fr);
   display: grid;
   grid-template-columns: var(--cols);
   align-items: center;
@@ -228,7 +228,7 @@ svg {
   text-overflow: ellipsis;
 }
 .local .rest {
-  --cols: 40px 10px minmax(0, 720px) 36px 128px 76px 34px minmax(160px, 1fr);
+  --cols: 40px 0 minmax(0, 720px) 36px 128px 76px 34px minmax(160px, 1fr);
 }
 .row .key,
 .notes,
@@ -253,12 +253,6 @@ svg {
 }
 .row.head .title {
   font-weight: 700;
-}
-.rest .prio {
-  padding-left: 6px;
-}
-.local .prio {
-  padding: 0;
 }
 .row .prio .i {
   width: 12px;
@@ -463,11 +457,11 @@ svg {
 
 @container list (max-width: 960px) {
   .rest {
-    --cols: 58px 22px minmax(0, 1fr) 24px 112px 66px 30px 116px;
+    --cols: 58px 16px minmax(0, 1fr) 24px 112px 66px 30px 116px;
     padding: 0 10px 0 10px;
   }
   .local .rest {
-    --cols: 36px 10px minmax(0, 1fr) 20px 126px 60px 30px 110px;
+    --cols: 36px 0 minmax(0, 1fr) 20px 126px 60px 30px 110px;
   }
   .notes {
     padding-left: 12px;
@@ -476,7 +470,7 @@ svg {
 /* Beside the panel a local item is its title; when and on what is in there. */
 @media (min-width: 1101px) {
   #panes.item .local .rest {
-    --cols: 36px 10px minmax(0, 1fr) 20px 66px 30px;
+    --cols: 36px 0 minmax(0, 1fr) 20px 66px 30px;
   }
   #panes.item .local :is(.strip, .notes) {
     display: none;
@@ -485,10 +479,10 @@ svg {
 @container list (max-width: 600px) {
   .rest,
   .local .rest {
-    --cols: 56px 22px minmax(0, 1fr) 22px 18px 28px 64px;
+    --cols: 56px 16px minmax(0, 1fr) 22px 18px 28px 64px;
   }
   .local .rest {
-    --cols: 34px 10px minmax(0, 1fr) 0 18px 28px 72px;
+    --cols: 34px 0 minmax(0, 1fr) 0 18px 28px 72px;
   }
   .rest .strip,
   .flags > :not(:first-child) {
