@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, Row as SqlRow, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row as SqlRow, ToSql, TransactionBehavior, params};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -79,6 +79,9 @@ const YOURS: &str =
 pub fn is_you(actor: &str) -> bool {
     actor == "web" || actor == "cli" || actor.starts_with("cli:")
 }
+
+/// Who events are from when they are news, rather than something done for the session to act on.
+const NEWS: &str = "('github', 'reviewer')";
 
 /// Something the session on an item is to be told.
 #[derive(Debug, Clone, PartialEq)]
@@ -662,8 +665,10 @@ impl Store {
             }
             // It reads how things stand; the news was for the session before.
             tx.tx.execute(
-                "UPDATE events SET told = '' WHERE item_id = ?1 AND told IS NULL AND actor = 'github'
-                 AND NOT EXISTS (SELECT 1 FROM claims WHERE item_id = ?1 AND session = ?2)",
+                &format!(
+                    "UPDATE events SET told = '' WHERE item_id = ?1 AND told IS NULL AND actor IN {NEWS}
+                     AND NOT EXISTS (SELECT 1 FROM claims WHERE item_id = ?1 AND session = ?2)"
+                ),
                 params![item_id, session],
             )?;
             let at = now();
@@ -749,7 +754,9 @@ impl Store {
         })
     }
 
-    pub fn judged(&mut self, id: i64, j: &Judgement) -> Result<()> {
+    /// Keep what came of a run, and tell the session on the item of a verdict, unless it is `asker`, which
+    /// has it already.
+    pub fn judged(&mut self, id: i64, j: &Judgement, asker: Option<&str>) -> Result<()> {
         let (ready, text) = match &j.verdict {
             Ok((ready, text)) => (Some(*ready), text),
             Err(why) => (None, why),
@@ -769,47 +776,27 @@ impl Store {
                     j.cost,
                 ],
             )?;
+            // Not the one it began with, if that has turned out to be part of another.
+            let item = "SELECT item_id FROM judgings WHERE id = ?1";
+            let item: i64 = tx.tx.query_row(item, [id], |r| r.get(0))?;
+            let claim = claims(&tx.tx)?.remove(&item);
+            if let Some(ready) = ready
+                && claim.is_some_and(|c| Some(c.session.as_str()) != asker)
+            {
+                let text = match (ready, text.trim().contains('\n')) {
+                    (true, false) => "judged it ready",
+                    (true, true) => "judged it ready, with remarks: see `brd show`",
+                    (false, _) => "judged it not ready: see `brd show`",
+                };
+                add_event(&tx.tx, item, "reviewer", text)?;
+            }
             Ok(())
         })
     }
 
     /// Every run on an item, or on any, the last first.
     pub fn judgings(&self, item: Option<i64>) -> Result<Vec<Judging>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, item_id, at, actor, model, ended, steps, doing, prs, ready, text, tokens,
-               cost, beat > ?2
-             FROM judgings WHERE ?1 IS NULL OR item_id = ?1 ORDER BY id DESC",
-        )?;
-        let rows = stmt.query_map(params![item, ago(JUDGE_DEAD)], |r| {
-            let ended: Option<String> = r.get(5)?;
-            let ready: Option<bool> = r.get(9)?;
-            let state = match (&ended, ready, r.get(13)?) {
-                (None, _, true) => Judged::Running,
-                (_, Some(true), _) => Judged::Ready,
-                (_, Some(false), _) => Judged::NotReady,
-                _ => Judged::Failed,
-            };
-            let text = match (&ended, state) {
-                (None, Judged::Failed) => "brd stopped before it was done".into(),
-                _ => r.get(10)?,
-            };
-            Ok(Judging {
-                id: r.get(0)?,
-                item_id: r.get(1)?,
-                at: r.get(2)?,
-                by: r.get(3)?,
-                model: r.get(4)?,
-                state,
-                prs: json_col(r, 8)?,
-                text,
-                steps: r.get(6)?,
-                doing: r.get(7)?,
-                ended,
-                tokens: json_opt(r, 11)?,
-                cost: r.get(12)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        judgings(&self.conn, "?2 IS NULL OR item_id = ?2", &[&item])
     }
 
     // ---- events ----
@@ -2443,7 +2430,9 @@ fn claims(c: &Connection) -> Result<HashMap<i64, Claim>> {
 /// Put aside what no session has been told, but not news.
 fn untell(c: &Connection, item: i64) -> Result<()> {
     c.execute(
-        "UPDATE events SET told = '' WHERE item_id = ?1 AND told IS NULL AND actor <> 'github'",
+        &format!(
+            "UPDATE events SET told = '' WHERE item_id = ?1 AND told IS NULL AND actor NOT IN {NEWS}"
+        ),
         [item],
     )?;
     Ok(())
@@ -2506,6 +2495,47 @@ fn pushes(c: &Connection) -> Result<HashMap<i64, Pushed>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Runs of the reviewer, the last first. In `clause`, `?1` is when one that goes on was heard from at
+/// the latest.
+fn judgings(c: &Connection, clause: &str, args: &[&dyn ToSql]) -> Result<Vec<Judging>> {
+    let mut stmt = c.prepare(&format!(
+        "SELECT id, item_id, at, actor, model, ended, steps, doing, prs, ready, text, tokens, cost, beat > ?1
+         FROM judgings WHERE {clause} ORDER BY id DESC"
+    ))?;
+    let alive = ago(JUDGE_DEAD);
+    let args = [&[&alive as &dyn ToSql], args].concat();
+    let rows = stmt.query_map(&args[..], |r| {
+        let ended: Option<String> = r.get(5)?;
+        let ready: Option<bool> = r.get(9)?;
+        let state = match (&ended, ready, r.get(13)?) {
+            (None, _, true) => Judged::Running,
+            (_, Some(true), _) => Judged::Ready,
+            (_, Some(false), _) => Judged::NotReady,
+            _ => Judged::Failed,
+        };
+        let text = match (&ended, state) {
+            (None, Judged::Failed) => "brd stopped before it was done".into(),
+            _ => r.get(10)?,
+        };
+        Ok(Judging {
+            id: r.get(0)?,
+            item_id: r.get(1)?,
+            at: r.get(2)?,
+            by: r.get(3)?,
+            model: r.get(4)?,
+            state,
+            prs: json_col(r, 8)?,
+            text,
+            steps: r.get(6)?,
+            doing: r.get(7)?,
+            ended,
+            tokens: json_opt(r, 11)?,
+            cost: r.get(12)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Local state of every item, by id.
 fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
     let mut out: HashMap<i64, Local> = HashMap::new();
@@ -2521,9 +2551,18 @@ fn locals(c: &Connection) -> Result<HashMap<i64, Local>> {
     for op in ops_where(c, "state IN ('queued', 'sending', 'failed') AND ?1 > 0", 1)? {
         out.entry(op.item_id).or_default().ops.push(op);
     }
-    let mut stmt = c.prepare(
-        "SELECT e.item_id, e.text FROM events e WHERE e.told IS NULL AND e.actor <> 'github' ORDER BY e.id"
-    )?;
+    for j in judgings(
+        c,
+        "id IN (SELECT MAX(id) FROM judgings
+           WHERE ready IS NOT NULL OR (ended IS NULL AND beat > ?1) GROUP BY item_id)",
+        &[],
+    )? {
+        let l = out.entry(j.item_id).or_default();
+        l.judged = Some(j);
+    }
+    let mut stmt = c.prepare(&format!(
+        "SELECT item_id, text FROM events WHERE told IS NULL AND actor NOT IN {NEWS} ORDER BY id"
+    ))?;
     for r in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
         let (id, text): (i64, String) = r?;
         out.entry(id).or_default().untold.push(text);

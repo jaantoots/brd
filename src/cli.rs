@@ -675,7 +675,7 @@ impl App {
                 ..
             } => {
                 let id = self.item(&reference)?;
-                let run = judge::start(&mut self.s(), id)?;
+                let run = judge::start(&mut self.s(), id, Some(&self.session))?;
                 judge::finish(&self.store, &run, |says| eprintln!("{says}\n"))?;
                 let all = self.s().judgings(None)?;
                 let j = all.iter().find(|j| j.id == run.id).context("it is gone")?;

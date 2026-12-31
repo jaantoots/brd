@@ -428,7 +428,7 @@ async fn judge_item(
     Body(_): Body<Value>,
 ) -> ApiResult<i64> {
     online(&st)?;
-    let Json(made) = run(&st, move |s| judge::start(s, id)).await?;
+    let Json(made) = run(&st, move |s| judge::start(s, id, None)).await?;
     let id = made.id;
     tokio::task::spawn_blocking(move || {
         if let Err(e) = judge::finish(&st.store, &made, |_| {}) {

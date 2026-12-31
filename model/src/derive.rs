@@ -27,6 +27,8 @@ pub struct Local {
     /// Last change here by anyone but you.
     pub news_at: Option<String>,
     pub pushed: Option<Pushed>,
+    /// The last run of the reviewer that goes on or gave a verdict.
+    pub judged: Option<Judging>,
 }
 
 /// The description brd last wrote on the ticket, as hashes.
@@ -351,7 +353,7 @@ impl<'a> World<'a> {
             .unwrap_or(&item.updated_at)
             .to_string();
 
-        Row {
+        let mut row = Row {
             id: item.id,
             number: item.number,
             rev: item.rev,
@@ -399,6 +401,7 @@ impl<'a> World<'a> {
             facts,
             drift,
             claim: local.claim,
+            judged: None,
             asks: local.asks,
             ops: local.ops,
             sentry: sentry.into_iter().cloned().collect(),
@@ -416,7 +419,13 @@ impl<'a> World<'a> {
             waiting: item.waiting.clone(),
             closed: item.closed.clone(),
             updated_at,
-        }
+        };
+        let live = row.prs.iter().any(|p| p.pr.state.live());
+        row.judged = local.judged.filter(|_| live).map(|j| Standing {
+            state: j.state,
+            moved: j.state != Judged::Running && j.moved(&row),
+        });
+        row
     }
 
     /// What it stood for is no longer there.

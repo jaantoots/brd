@@ -18,6 +18,7 @@ pub fn line(e: &Event) -> String {
     let who = match e.actor.as_str() {
         a if is_you(a) => "you",
         "github" => "on GitHub,",
+        "reviewer" => "the reviewer",
         a => a,
     };
     format!("{}: {who} {}", e.item, e.text)

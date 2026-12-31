@@ -1514,6 +1514,7 @@ fn a_judging_is_followed_and_kept() {
     let id = s.find(None, "PA-1").unwrap()[0];
     let state = |s: &Store| s.detail(id).unwrap().judgings[0].state;
     let first = s.start_judging(id, "m").unwrap();
+    assert_eq!(s.row(id).unwrap().judged.unwrap().state, Judged::Running);
     assert_eq!(state(&s), Judged::Running);
     assert!(matches!(s.start_judging(id, "m"), Err(Error::Conflict(_))));
 
@@ -1543,8 +1544,23 @@ fn a_judging_is_followed_and_kept() {
         tokens: Some(tokens),
         cost: Some(1.76),
     };
-    s.judged(second, &j).unwrap();
+    // The session on it hears of a verdict, unless it asked for it.
+    s.claim(id, "one", "here", false).unwrap();
+    s.judged(second, &j, Some("one")).unwrap();
+    assert!(s.untold(Some("one")).unwrap().is_empty());
+    s.judged(second, &j, None).unwrap();
+    let told = s.untold(Some("one")).unwrap();
+    assert_eq!(
+        told.iter()
+            .map(|(_, e)| events::line(e))
+            .collect::<Vec<_>>(),
+        ["PA-1: the reviewer judged it not ready: see `brd show`"]
+    );
+    // It is news, not something of yours that waits for an agent.
+    assert!(!s.row(id).unwrap().is(Is::Untold));
     let d = s.detail(id).unwrap();
+    let standing = |state, moved| Some(Standing { state, moved });
+    assert_eq!(d.row.judged, standing(Judged::NotReady, false));
     assert_eq!(d.judgings.len(), 2);
     let j = &d.judgings[0];
     assert_eq!((j.id, j.state), (second, Judged::NotReady));
@@ -1561,5 +1577,7 @@ fn a_judging_is_followed_and_kept() {
         sync(&mut s, vec![], vec![t], vec![p.clone()]);
         let d = s.detail(id).unwrap();
         assert_eq!(d.judgings[0].moved(&d.row), moved, "{state:?} {head}");
+        let shown = state.live().then_some(standing(Judged::NotReady, moved));
+        assert_eq!(d.row.judged, shown.flatten());
     }
 }

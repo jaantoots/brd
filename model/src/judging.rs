@@ -25,6 +25,14 @@ impl Judged {
     }
 }
 
+/// Where an item stands with the reviewer: what the last run that says something says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    pub state: Judged,
+    /// The PRs aren't what was judged any more.
+    pub moved: bool,
+}
+
 /// As the model's API counts them: `input` includes `cached`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tokens {

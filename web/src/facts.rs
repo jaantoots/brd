@@ -124,6 +124,7 @@ pub mod tests {
             prs: vec![],
             drift: vec![],
             claim: None,
+            judged: None,
             asks: vec![],
             ops: vec![],
             sentry: vec![],

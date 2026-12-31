@@ -138,8 +138,8 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
 ## Judging whether it is ready
 
 `brd judge <ref>`, or `e` in the UI, has an independent reviewer say whether you should put your name to an item and ask for
-approval. It judges the whole task, not each PR's code. Its verdict is one more thing to read: it changes no status, is no fact, and
-nobody is told.
+approval. It judges the whole task, not each PR's code. Its verdict is one more thing to read: it changes no status and is no
+fact. The list has its sign while a PR is open, dim once one has moved, and the session on the item is told.
 
 - **It hears nothing from the session that did the work.** It gets the ticket or doc, what you answered in brd and wrote to the session
   on the item, with the questions you were answering, the PRs with their code and screenshots, and its own last verdict. There is no way
@@ -186,7 +186,8 @@ next, so brd wakes that one, by its claim, rather than running a bot. A stale cl
   approved` is news. brd says no more: what follows from it, such as a post in Slack, is in the repo's instructions.
 - **"You" is the UI, or a shell that isn't an agent's.** An agent that runs `brd ready` isn't told of it.
 - **Few of them**, as each costs the session a turn. Of GitHub: approved, changes requested, more threads, failing CI, a conflict,
-  merged and closed, in one line for all that a sync brings. Nothing about drafts, which the session is still working on.
+  merged and closed, in one line for all that a sync brings. Nothing about drafts, which the session is still working on. Of the reviewer: a verdict, unless the
+  session asked for it itself and so has it.
 - **Told once, and kept until then.** What you did without a session on the item shows as `no agent told`, and goes to the next one that
   claims it; `d` drops it. News doesn't, as the next session reads how things stand.
 - **Claude Code** runs `brd watch` as a plugin's monitor, whose lines wake it. It marks them as not from you, so auto mode can refuse

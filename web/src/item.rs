@@ -518,11 +518,7 @@ fn judged(
 
 fn run(app: App, j: &Judging, last: bool, moved: bool) -> impl IntoView + use<> {
     let id = j.id;
-    let (class, icon) = match j.state {
-        Judged::Ready => ("done", icons::APPROVED),
-        Judged::NotReady => ("warn", icons::CHANGES),
-        _ => ("bad", icons::FAIL),
-    };
+    let (class, icon) = crate::list::judged(j.state);
     let says = j.state.words();
     let moved = moved.then(|| {
         view! { <span class="sign warn">{ic(icons::COMMIT, "moved since")}</span> }

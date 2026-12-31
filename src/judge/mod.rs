@@ -37,6 +37,8 @@ const LIMIT: Duration = Duration::from_secs(30 * 60);
 pub struct Run {
     pub id: i64,
     about: Detail,
+    /// The session that asked for it, which hears of it from us.
+    asker: Option<String>,
 }
 
 /// What is known of a run while it goes on.
@@ -48,14 +50,15 @@ struct Seen {
 }
 
 /// Note that an item is being judged. Refused when it is already, or has nothing to judge.
-pub fn start(store: &mut Store, item: i64) -> store::Result<Run> {
+pub fn start(store: &mut Store, item: i64, asker: Option<&str>) -> store::Result<Run> {
     let about = store.detail(item)?;
     if !about.row.prs.iter().any(|p| p.pr.state.live()) {
         let why = format!("{} has no open PR", about.row.name());
         return Err(store::Error::BadRequest(why));
     }
     let id = store.start_judging(about.row.id, MODEL)?;
-    Ok(Run { id, about })
+    let asker = asker.map(String::from);
+    Ok(Run { id, about, asker })
 }
 
 /// Make the run, which takes minutes, and keep what comes of it. `hear` is told what the reviewer says.
@@ -101,7 +104,8 @@ pub fn finish(store: &Mutex<Store>, run: &Run, hear: impl Fn(&str) + Sync) -> st
         tokens: seen.tokens,
         cost: seen.tokens.map(cost),
     };
-    store.lock().expect("store lock").judged(run.id, &judgement)
+    let mut store = store.lock().expect("store lock");
+    store.judged(run.id, &judgement, run.asker.as_deref())
 }
 
 fn cost(t: Tokens) -> f64 {

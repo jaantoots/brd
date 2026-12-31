@@ -277,6 +277,16 @@ pub fn weight(is: Is) -> &'static str {
     }
 }
 
+/// How a run of the reviewer is drawn.
+pub fn judged(s: Judged) -> (&'static str, icons::Icon) {
+    match s {
+        Judged::Running => ("agent", icons::JUDGE),
+        Judged::Ready => ("done", icons::APPROVED),
+        Judged::NotReady => ("warn", icons::CHANGES),
+        Judged::Failed => ("bad", icons::FAIL),
+    }
+}
+
 /// The facts that the PRs' marks don't show: a sign, and the value as its source has it. For a
 /// closed item, where it went.
 fn notes(app: App, r: &Row) -> impl IntoView + use<> {
@@ -312,7 +322,18 @@ fn notes(app: App, r: &Row) -> impl IntoView + use<> {
             }
         })
         .collect();
-    view! { {went} {all} }
+    let judged = r.judged.map(|j| {
+        let (class, icon) = judged(j.state);
+        let class = if j.moved { "" } else { class };
+        let moved = if j.moved { "\nmoved since" } else { "" };
+        let says = match j.state {
+            Judged::Running => j.state.words().into(),
+            s => format!("judged {}{moved}", s.words()),
+        };
+        let pulse = j.state == Judged::Running;
+        view! { <span class=format!("note-of sign {class}") class:pulse=pulse>{ic(icon, says)}</span> }
+    });
+    view! { {judged} {went} {all} }
 }
 
 /// The agent on it, with how fresh its claim is, else the assignee when that isn't you.

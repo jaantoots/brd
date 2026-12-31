@@ -9,7 +9,7 @@ pub mod review;
 pub mod rules;
 pub mod words;
 
-pub use judging::{Judged, Judging, Tokens};
+pub use judging::{Judged, Judging, Standing, Tokens};
 pub use link::*;
 pub use remote::*;
 
@@ -575,6 +575,9 @@ pub struct Row {
     pub prs: Vec<RowPr>,
     pub drift: Vec<Drift>,
     pub claim: Option<Claim>,
+    /// While a PR is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged: Option<Standing>,
     pub asks: Vec<Ask>,
     /// Pending and failed writes.
     pub ops: Vec<Op>,
