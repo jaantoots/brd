@@ -319,7 +319,7 @@ impl Mode {
             Self::Went(_, Outcome::HandedOff) => "to whom".into(),
             Self::Went(..) => "ticket key or URL".into(),
             Self::Ticket(_) => "⏎ creates this ticket".into(),
-            Self::Judge(_) => "⏎ has a reviewer judge it".into(),
+            Self::Judge(_) => "⏎ has it judged; tab chooses by which".into(),
             Self::Retry(_) => String::new(),
             Self::Mark(_) => "ready for approval; its agent is told".into(),
             Self::Draft(_) => "draft or not".into(),
@@ -367,6 +367,7 @@ pub enum Pick {
     /// PRs by key, and whether they are drafts.
     Draft(Vec<String>, bool),
     Agent(Agent),
+    Judge(Reviewer),
     /// Whether a comment waits for the rest of your review.
     InReview(bool),
     Verdict(Verdict),
@@ -529,6 +530,13 @@ pub fn choices(m: &Mode, k: &Known) -> Vec<Choice> {
             .map(|a| Choice {
                 note: a.account.clone().unwrap_or_default(),
                 ..Choice::new("", None, &a.kind, Pick::Agent(a.clone()))
+            })
+            .collect(),
+        // Without a key, as a stray one would start it.
+        Mode::Judge(_) => (Reviewer::ALL.into_iter())
+            .map(|r| Choice {
+                note: r.model().into(),
+                ..Choice::new("", None, r.name(), Pick::Judge(r))
             })
             .collect(),
         Mode::Say(_, _, to) => match to {

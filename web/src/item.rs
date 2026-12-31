@@ -527,12 +527,11 @@ fn run(app: App, j: &Judging, last: bool, moved: bool) -> impl IntoView + use<> 
     let lasted = (time::parse(&j.at).zip(j.ended.as_deref().and_then(time::parse)))
         .map(|(from, to)| judging::lasted(((to - from) / 1000.0) as i64));
     let spent = Some(j.spent()).filter(|s| !s.is_empty());
-    let spent: Vec<String> = lasted.into_iter().chain(spent).collect();
-    let mut title = vec![
-        j.model.clone(),
-        format!("asked by {}", j.by),
-        time::stamp_of(&j.at),
-    ];
+    let spent: Vec<String> = [Some(j.model.clone()), lasted, spent]
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut title = vec![format!("asked by {}", j.by), time::stamp_of(&j.at)];
     title.extend(j.tokens.map(|t| {
         let [input, cached, output] = [t.input, t.cached, t.output].map(judging::short);
         format!("{input} in, {cached} of it cached\n{output} out")

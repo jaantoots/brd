@@ -144,12 +144,14 @@ fact. The list has its sign while a PR is open, dim once one has moved, and the 
 - **It hears nothing from the session that did the work.** It gets the ticket or doc, what you answered in brd and wrote to the session
   on the item, with the questions you were answering, the PRs with their code and screenshots, and its own last verdict. There is no way
   to pass it a word. `src/judge/charter.md` says what it judges by, and `setup.md` what it finds where; both are compiled in.
-- **It is Codex without anything of yours**: no config, memories or apps, a read-only sandbox and no network. So its clones have
-  all history and text, unlike those that the review page reads from, and are apart, in `$XDG_CACHE_HOME/brd/judge`. Codex's log of each run is
-  there too.
+- **It is Codex or Claude without anything of yours**: no config, memories or apps, no way to change the files it is given and no network.
+  So its clones have all history and text, unlike those that the review page reads from, and are apart, in `$XDG_CACHE_HOME/brd/judge`. The
+  log of each run is there too.
+- **Codex unless you say otherwise**, as Claude more often did the work and could miss in it what it missed before. Both get the same
+  charter and the same files, except the last verdict: each gets its own, so that neither leads the other.
 - **Each run is asked for, and kept.** An earlier verdict isn't given again for the same code: the page has it, and says when a PR has moved
   since. That a session tried until it liked the answer shows.
-- **A run says how far it is**, from Codex's own events: how long, how many commands and images, and what the reviewer last said. What it
+- **A run says how far it is**, from the reviewer's own events: how long, how many commands and images, and what the reviewer last said. What it
   took is counted in tokens, and in dollars at the API's list price of then, also where a subscription pays.
 - **The process that was asked runs it**, the server or the command, so restarting the server ends its runs. One that isn't heard of for 30
   seconds has died, and makes room for another; one that takes half an hour is stopped.
@@ -330,7 +332,7 @@ brd draft <ref|repo#n> [--off]          put its PRs in draft, or take them out
 brd push [<ref>…] [--description] [--dry-run]
 brd drift                                exit 1 when docs, tickets and PRs disagree
 brd review [<ref>|<url>|.]                its PR's code, in the browser
-brd judge [<ref>]                         is it ready for your name; without an item, all runs and their cost
+brd judge [<ref>] [--with claude]         is it ready for your name; without an item, all runs and their cost
 brd sync                                 brd brief             context for an agent session
 brd board new|ls|show|sources|rename     brd serve
 ```

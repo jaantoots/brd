@@ -9,7 +9,7 @@ pub mod review;
 pub mod rules;
 pub mod words;
 
-pub use judging::{Judged, Judging, Standing, Tokens};
+pub use judging::{Judge, Judged, Judging, Reviewer, Standing, Tokens};
 pub use link::*;
 pub use remote::*;
 

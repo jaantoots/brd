@@ -4,6 +4,49 @@ use serde::{Deserialize, Serialize};
 
 use crate::{PrId, PrState, Row};
 
+/// Who judges.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reviewer {
+    #[default]
+    Codex,
+    Claude,
+}
+
+impl Reviewer {
+    pub const ALL: [Self; 2] = [Self::Codex, Self::Claude];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+
+    pub fn model(self) -> &'static str {
+        match self {
+            Self::Codex => "gpt-6.3-astra",
+            Self::Claude => "claude-opus-5-6",
+        }
+    }
+}
+
+impl std::str::FromStr for Reviewer {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let known = Self::ALL.into_iter().find(|r| r.name() == s);
+        known.ok_or_else(|| format!("one of {}", Self::ALL.map(Self::name).join(", ")))
+    }
+}
+
+/// What to judge an item with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Judge {
+    #[serde(default)]
+    pub with: Reviewer,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Judged {

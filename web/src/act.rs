@@ -765,6 +765,13 @@ impl App {
                 };
                 self.patch(id, Note::new(icons::LOCAL, "open", ""), to(None), to(was));
             }
+            Pick::Judge(with) => {
+                let note = Note::new(icons::JUDGE, "being judged by", with.name());
+                self.write(id, note, async move {
+                    api::judge(id, with).await?;
+                    Ok(Back::No("the reviewer is at work already"))
+                });
+            }
             Pick::Who(who) => self.ask(Mode::HoldUntil(id, who)),
             Pick::Resume => self.wait(id, None),
             Pick::Until(until) => {
@@ -974,14 +981,6 @@ impl App {
                         Ok(Back::No("the ticket is in Jira; close it there"))
                     },
                 );
-            }
-            Mode::Judge(id) => {
-                self.finish();
-                let note = Note::new(icons::JUDGE, "being judged", "");
-                self.write(id, note, async move {
-                    api::judge(id).await?;
-                    Ok(Back::No("the reviewer is at work already"))
-                });
             }
             Mode::Went(_, Outcome::HandedOff) if typed.is_empty() => {}
             Mode::Went(id, o) => {

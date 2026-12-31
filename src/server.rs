@@ -425,10 +425,10 @@ async fn prompt(
 async fn judge_item(
     State(st): State<AppState>,
     Path(id): Path<i64>,
-    Body(_): Body<Value>,
+    Body(j): Body<Judge>,
 ) -> ApiResult<i64> {
     online(&st)?;
-    let Json(made) = run(&st, move |s| judge::start(s, id, None)).await?;
+    let Json(made) = run(&st, move |s| judge::start(s, id, j.with, None)).await?;
     let id = made.id;
     tokio::task::spawn_blocking(move || {
         if let Err(e) = judge::finish(&st.store, &made, |_| {}) {

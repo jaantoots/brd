@@ -82,6 +82,9 @@ enum Cmd {
     /// is kept: `brd show` has the last verdict. Without an item, list every run and what it cost
     Judge {
         reference: Option<String>,
+        /// codex or claude
+        #[arg(long, default_value = "codex", requires = "reference")]
+        with: Reviewer,
         /// With no item
         #[arg(long, conflicts_with = "reference")]
         json: bool,
@@ -672,10 +675,11 @@ impl App {
             }
             Cmd::Judge {
                 reference: Some(reference),
+                with,
                 ..
             } => {
                 let id = self.item(&reference)?;
-                let run = judge::start(&mut self.s(), id, Some(&self.session))?;
+                let run = judge::start(&mut self.s(), id, with, Some(&self.session))?;
                 judge::finish(&self.store, &run, |says| eprintln!("{says}\n"))?;
                 let all = self.s().judgings(None)?;
                 let j = all.iter().find(|j| j.id == run.id).context("it is gone")?;
@@ -1597,10 +1601,15 @@ fn judging(j: &Judging) -> String {
     let lasted = lasted.filter(|_| ended.is_some() || j.state == Judged::Running);
     let at = j.at.get(..16).unwrap_or(&j.at).replace('T', " ");
     let spent = Some(j.spent()).filter(|s| !s.is_empty());
-    let all: Vec<String> = [Some(j.state.words().into()), lasted, spent]
-        .into_iter()
-        .flatten()
-        .collect();
+    let all: Vec<String> = [
+        Some(j.state.words().into()),
+        Some(j.model.clone()),
+        lasted,
+        spent,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     format!("{at}Z {}", all.join(" · "))
 }
 

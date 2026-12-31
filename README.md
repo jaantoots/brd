@@ -11,7 +11,7 @@ brd serve --open             # http://127.0.0.1:7777, `?` for the keys
 
 On macOS, `make agent` has launchd run the server instead: from login on, and again if it dies. Stop any `brd serve` of your own
 first, as it has the port. After that `make install` also restarts it, and `make restart` does only that. It logs to
-`~/Library/Logs/brd.log`. A tool that the server runs (`gh`, `codex`, `herdr`, an editor) has to be on the `PATH` in
+`~/Library/Logs/brd.log`. A tool that the server runs (`gh`, `codex`, `claude`, `herdr`, an editor) has to be on the `PATH` in
 [com.jaan.brd.plist](com.jaan.brd.plist); run `make agent` again after a change there. To remove it:
 
 ```
@@ -50,9 +50,9 @@ an argument it is that of the current branch.
 
 ## Judging whether an item is ready
 
-`e` on an item, or `brd judge <ref>`, has Codex judge whether its PRs do what was asked and are ready for your approval request. It takes a few
-minutes and some dollars' worth of tokens. The item shows how far it is, then the verdict, and every earlier one; `brd judge` alone lists all
-runs with what they cost. It needs `codex`, signed in.
+`e` on an item, or `brd judge <ref>`, has Codex judge whether its PRs do what was asked and are ready for your approval request. Tab in the prompt, or
+`--with claude`, has Claude do it instead. It takes a few minutes and some dollars' worth of tokens. The item shows how far it is, then the
+verdict, and every earlier one; `brd judge` alone lists all runs with what they cost. It needs `codex` or `claude`, signed in.
 
 ## Signals from anything else
 
