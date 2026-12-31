@@ -1,4 +1,4 @@
-//! Starts a coding agent on an item, in a pane of its track's herdr workspace.
+//! Starts a coding agent on an item, in a pane of its track's herdr workspace, and types to one that runs.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -12,14 +12,18 @@ use serde_json::Value;
 const START: Duration = Duration::from_secs(20);
 
 fn herdr(args: &[&str]) -> Result<Value, String> {
+    // Some commands have nothing to say.
+    let v = serde_json::from_str::<Value>(&output(args)?).unwrap_or_default();
+    Ok(v["result"].clone())
+}
+
+fn output(args: &[&str]) -> Result<String, String> {
     let out = (Command::new("herdr").args(args).output()).map_err(|e| match e.kind() {
         ErrorKind::NotFound => "herdr is not installed".into(),
         _ => format!("herdr: {e}"),
     })?;
     if out.status.success() {
-        // Some commands have nothing to say.
-        let v = serde_json::from_slice::<Value>(&out.stdout).unwrap_or_default();
-        return Ok(v["result"].clone());
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     let said = String::from_utf8_lossy(&out.stderr);
     let error = serde_json::from_str::<Value>(&said).unwrap_or_default();
@@ -237,6 +241,58 @@ pub fn launch(r: &Row, board: &Board, p: &Prompt) -> Result<(), String> {
     Ok(())
 }
 
+/// Type a message into the pane that a Claude session runs in, and submit it. Not over what you have
+/// typed there and not sent, as that would go with it.
+pub fn type_to(session: &str, message: &str) -> Result<(), String> {
+    let got = herdr(&["agent", "list"])?;
+    let pane = (list(&got["agents"]).iter())
+        .find(|a| a["agent_session"]["value"] == session)
+        .map(|a| text(&a["pane_id"]))
+        .ok_or("the session has no pane")?;
+    let read = ["--source", "visible", "--format", "ansi"];
+    let screen = output(&[&["agent", "read", &pane][..], &read].concat())?;
+    if !prompt_is_empty(&screen) {
+        return Err("its prompt isn't empty".into());
+    }
+    // It refuses while the agent asks something, such as for a permission.
+    herdr(&["agent", "prompt", &pane, message]).map(drop)
+}
+
+/// Whether Claude's prompt shows and has nothing in it. A suggestion there is grey, and gives way to what is
+/// typed. Anything unforeseen counts as not empty.
+fn prompt_is_empty(screen: &str) -> bool {
+    let lines: Vec<Vec<(char, bool)>> = screen.lines().map(shown).collect();
+    let starts = |i: usize, c| lines[i].first().is_some_and(|(x, _)| *x == c);
+    let Some(top) = (1..lines.len()).rfind(|&i| starts(i, '❯') && starts(i - 1, '─')) else {
+        return false;
+    };
+    let Some(end) = (top + 1..lines.len()).find(|&i| starts(i, '─')) else {
+        return false;
+    };
+    let mut held = lines[top][1..]
+        .iter()
+        .chain(lines[top + 1..end].iter().flatten());
+    held.all(|(c, grey)| *grey || c.is_whitespace())
+}
+
+/// The characters of a line of a terminal, and whether each is grey.
+fn shown(line: &str) -> Vec<(char, bool)> {
+    let (mut out, mut grey) = (vec![], false);
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        let style = (rest.strip_prefix("\x1b[")).and_then(|r| r.split_once('m'));
+        if let Some((style, after)) = style {
+            let rgb: Vec<&str> = style.split(';').collect();
+            grey = matches!(rgb[..], ["38", "2", r, g, b] if r == g && g == b);
+            rest = after;
+            continue;
+        }
+        out.push((c, grey));
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +355,33 @@ mod tests {
         r.title = "Other".into();
         assert_eq!(at(&r), Some(0));
         assert_eq!(names(&r, &board).1, "PA");
+    }
+
+    #[test]
+    fn a_prompt_with_a_draft_isnt_empty() {
+        let grey = "\x1b[0m\x1b[38;2;95;95;95m";
+        let rule = "\x1b[0m\x1b[38;2;138;138;138m─────\x1b[0m\r";
+        let empty = |held: &str| {
+            prompt_is_empty(&format!(
+                "❯ said before\r\n{rule}\n{held}\r\n{rule}\n  5h 1%"
+            ))
+        };
+        assert!(empty("❯\u{a0}"));
+        assert!(empty(&format!("{grey}❯\u{a0}\x1b[0m")));
+        // What it suggests, which can wrap.
+        let suggested = format!("❯\u{a0}{grey}fix the tests\x1b[0m\r\n  {grey}and commit\x1b[0m");
+        assert!(empty(&suggested));
+
+        assert!(!empty("❯\u{a0}a draft"));
+        assert!(!empty("❯\u{a0}\r\n  on its second line"));
+        assert!(!empty(&format!("{grey}❯\u{a0}\x1b[0mwhile it works")));
+        assert!(!empty("❯\u{a0}\x1b[0m\x1b[38;2;76;76;238m/model\x1b[0m"));
+        // Shell mode, and a menu in place of the prompt.
+        assert!(!empty("\x1b[0m\x1b[38;2;217;0;128m!\u{a0}\x1b[0m"));
+        assert!(!prompt_is_empty(
+            "▔▔▔\n  Select model\n❯ 1. Default\n  2. Opus"
+        ));
+        assert!(!prompt_is_empty(""));
     }
 
     #[test]

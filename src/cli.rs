@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::sources::jira::Jira;
 use crate::sources::{docs, sentry};
 use crate::store::{self, Store};
-use crate::{events, ops, review, server, sync};
+use crate::{events, herdr, ops, review, server, sync};
 use brd_model::*;
 
 /// How often a session that watches says that it is still there.
@@ -601,7 +601,8 @@ impl App {
         Ok(session.unwrap_or_else(|| self.session.clone()))
     }
 
-    /// Print what the session hasn't been told. Gives whether there was anything.
+    /// Tell the session what it hasn't been told, and give whether there was anything. What you did is typed
+    /// into its pane where that can be, as Claude Code says of all that is printed that it isn't from you.
     fn tell_new(
         &self,
         pid: u32,
@@ -620,8 +621,15 @@ impl App {
         }
         let all = self.s().untold(Some(&session))?;
         if !all.is_empty() {
-            let lines: Vec<String> = all.iter().map(|(_, e)| events::line(e)).collect();
-            println!("{}", lines.join("\n"));
+            let (yours, mut print): (Vec<_>, Vec<_>) =
+                (all.iter().map(|(_, e)| e)).partition(|e| store::is_you(&e.actor));
+            let typed = |all| herdr::type_to(&session, &events::message(all));
+            if !yours.is_empty() && typed(&yours).is_err() {
+                print = all.iter().map(|(_, e)| e).collect();
+            }
+            for e in print {
+                println!("{}", events::line(e));
+            }
             let ids: Vec<i64> = all.iter().map(|(_, e)| e.id).collect();
             self.s().told(&ids, &session)?;
         }

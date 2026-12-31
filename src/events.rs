@@ -23,6 +23,12 @@ pub fn line(e: &Event) -> String {
     format!("{}: {who} {}", e.item, e.text)
 }
 
+/// Events as a message that arrives as if you had typed it.
+pub fn message(all: &[&Event]) -> String {
+    let lines: Vec<String> = all.iter().map(|e| line(e)).collect();
+    format!("From brd:\n{}", lines.join("\n"))
+}
+
 /// What changed on GitHub that the session on an item has to know of. Not what happens to a draft, which it
 /// is working on, and one line for all of it, as each line it is sent costs a turn.
 pub fn news(before: &Row, after: &Row) -> Option<String> {
@@ -87,10 +93,9 @@ pub fn tell_codex(
         if failed.contains_key(&session) {
             continue;
         }
-        let text: Vec<String> = all.iter().map(line).collect();
         let sent = Command::new("codex")
             .args(["queue", "--thread", &session[CODEX.len()..], "--message"])
-            .arg(format!("From brd:\n{}", text.join("\n")))
+            .arg(message(&all.iter().collect::<Vec<_>>()))
             .output();
         let why = match sent {
             Ok(o) if o.status.success() => {
