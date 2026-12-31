@@ -13,7 +13,8 @@ report progress in it. Start with `brd ls` or `brd show <ref>`; `brd --help` has
   with no ticket. Don't claim what you only file for later. Keep it until its work is over, also while it waits for an approval
   or a merge: the claim is how updates reach you. Then `brd release <ref>`. Leave an item that another session has claimed.
 - `brd ask` is for what only the user can settle, not implementation choices. Carry on with your default if it is
-  easy to undo; otherwise stop there. The answer comes to you as below; without a claim, `brd wait` for it.
+  easy to undo; otherwise stop there. It needs your claim on the item, and the answer comes to you as below.
+  If the user settles it elsewhere, such as in this chat, or it no longer matters, record that: `brd answer <ask> "<what was decided>"`.
 - `set`, `comment`, `ticket` and `push` change the team's Jira: use them only where you would be allowed to edit Jira directly.
   Always give `push` a ref; without one it writes every disagreement on the board.
 - `brd ready` only when the user says that a PR is ready for approval, and `brd hide` only when they want an item out of sight.

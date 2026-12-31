@@ -39,7 +39,7 @@ async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (St
 
 #[tokio::test]
 async fn a_local_item_from_new_to_closed() {
-    let (app, _) = test_app();
+    let (app, store) = test_app();
     let post = async |uri: String, body: Value| {
         let (st, v) = call(&app, "POST", &uri, Some(body)).await;
         assert_eq!(st, StatusCode::OK, "{uri}: {v}");
@@ -57,17 +57,31 @@ async fn a_local_item_from_new_to_closed() {
         json!({"text": "again", "where": "eu"}),
     )
     .await;
-    let ask = post(
-        format!("{at}/ask"),
-        json!({"question": "Which?", "options": ["a", "b"]}),
-    )
-    .await;
+    let ask = {
+        let mut s = store.lock().unwrap();
+        let id = item["id"].as_i64().unwrap();
+        let new = NewAsk {
+            question: "Which?".into(),
+            options: vec!["a".into(), "b".into()],
+            default: None,
+        };
+        s.claim(id, "one", "w", false).unwrap();
+        s.ask(id, "one", new).unwrap()
+    };
     let a = post(
-        format!("/api/asks/{}/answer", ask["id"]),
+        format!("/api/asks/{}/answer", ask.id),
         json!({"answer": "2"}),
     )
     .await;
     assert_eq!(a["answer"], "b");
+    {
+        let mut s = store.lock().unwrap();
+        let ids: Vec<i64> = (s.untold(Some("one")).unwrap().iter())
+            .map(|(_, e)| e.id)
+            .collect();
+        assert_eq!(ids.len(), 1);
+        s.told(&ids, "one").unwrap();
+    }
 
     let patch = async |body: Value| call(&app, "PATCH", &at, Some(body)).await;
     let (st, held) = patch(json!({"waiting": {"on": "Ana"}})).await;

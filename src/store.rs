@@ -869,7 +869,8 @@ impl Store {
         })
     }
 
-    pub fn ask(&mut self, item_id: i64, a: NewAsk) -> Result<Ask> {
+    /// Only the session on an item asks about it, as that is the one told the answer.
+    pub fn ask(&mut self, item_id: i64, session: &str, a: NewAsk) -> Result<Ask> {
         let item_id = canonical(&self.conn, item_id)?;
         let question = short("question", &a.question)?;
         if question.is_empty() {
@@ -883,15 +884,20 @@ impl Store {
             .collect::<Result<Vec<_>>>()?;
         let default = a.default.map(|d| pick(&options, &d));
         self.write(|tx| {
-            item_by_id(&tx.tx, item_id)?;
+            let item = item_by_id(&tx.tx, item_id)?;
+            if claims(&tx.tx)?
+                .get(&item_id)
+                .is_none_or(|c| c.session != session)
+            {
+                return Err(Error::Conflict(format!(
+                    "this session hasn't claimed {}; `brd claim` it first, or the answer won't reach you",
+                    called(&item)
+                )));
+            }
             let body = json!({"question": question, "options": options, "default": default});
             let id = add_entry(tx, item_id, "ask", None, &body)?;
             ask_by_id(&tx.tx, id)
         })
-    }
-
-    pub fn ask_by_id(&self, id: i64) -> Result<Ask> {
-        ask_by_id(&self.conn, id)
     }
 
     /// Answer with an option's number, or in words.
@@ -914,9 +920,8 @@ impl Store {
                 Some(ask_id),
                 &json!({"answer": answer}),
             )?;
-            // Without a session on the item, the one that asked waits for it itself.
-            let item = canonical(&tx.tx, ask.item_id)?;
-            if is_you(tx.actor) && claims(&tx.tx)?.contains_key(&item) {
+            if is_you(tx.actor) {
+                let item = canonical(&tx.tx, ask.item_id)?;
                 let text = format!("answered \"{}\": {answer}", ask.question);
                 add_event(&tx.tx, item, tx.actor, &text)?;
             }

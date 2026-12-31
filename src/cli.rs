@@ -115,7 +115,7 @@ enum Cmd {
     },
     /// Stop working on an item
     Release { reference: String },
-    /// Put a question to the user; carry on with the default until it is answered
+    /// Put a question to the user about an item this session has claimed, which is how the answer reaches it
     Ask {
         reference: String,
         question: String,
@@ -125,19 +125,9 @@ enum Cmd {
         /// What you do meanwhile: an option, or its number
         #[arg(long)]
         default: Option<String>,
-        /// Block until answered, and print the answer
-        #[arg(long)]
-        wait: bool,
     },
-    /// Answer a question, in words or by an option's number
+    /// Answer a question, in words or by an option's number; also to record what was settled elsewhere
     Answer { ask: i64, answer: String },
-    /// Block until a question is answered, and print the answer
-    Wait {
-        ask: i64,
-        /// Give up after this many seconds, with exit code 2
-        #[arg(long)]
-        timeout: Option<u64>,
-    },
     /// Say something to the agent on an item, or to the next one to claim it
     Tell { reference: String, text: String },
     /// Print what happens on the items this session claims, as it happens. The Claude Code plugin runs it
@@ -535,24 +525,6 @@ impl App {
         }
     }
 
-    fn wait(&self, ask: i64, timeout: Option<u64>) -> Result<()> {
-        let started = std::time::Instant::now();
-        loop {
-            let a = self.s().ask_by_id(ask)?;
-            if let Some(answer) = a.answer {
-                println!("{answer}");
-                return Ok(());
-            }
-            if timeout.is_some_and(|t| started.elapsed().as_secs() >= t) {
-                eprintln!("ask {ask} is still open");
-                std::process::exit(2);
-            }
-            std::thread::sleep(Duration::from_secs(1));
-            // Waiting is working: the claim stays live.
-            self.s().beat(&self.session)?;
-        }
-    }
-
     /// Runs for as long as its session's process, and keeps the session's claims live.
     fn watch(&self) -> Result<()> {
         let pid = parent_id();
@@ -764,33 +736,23 @@ impl App {
                 question,
                 options,
                 default,
-                wait,
             } => {
                 let id = self.item(&reference)?;
                 let a = self.s().ask(
                     id,
+                    &self.session,
                     NewAsk {
                         question,
                         options,
                         default,
                     },
                 )?;
-                if wait {
-                    eprintln!("ask {} on {}", a.id, self.name(id)?);
-                    return self.wait(a.id, None);
-                }
-                println!(
-                    "ask {} on {}; `brd wait {}` blocks for the answer",
-                    a.id,
-                    self.name(id)?,
-                    a.id
-                );
+                println!("ask {} on {}", a.id, self.name(id)?);
             }
             Cmd::Answer { ask, answer } => {
                 let a = self.s().answer(ask, &answer)?;
                 println!("ask {ask}: {}", a.answer.unwrap_or_default());
             }
-            Cmd::Wait { ask, timeout } => self.wait(ask, timeout)?,
             Cmd::Tell { reference, text } => {
                 let id = self.item(&reference)?;
                 self.s().say(id, &text)?;

@@ -472,7 +472,6 @@ async fn item_act(
                 }
                 "release" => s.release(id).map(|()| Value::Null),
                 "seen" => s.add_occurrence(id, read(body)?).map(|()| Value::Null),
-                "ask" => Ok(json!(s.ask(id, read(body)?)?)),
                 "write" => Ok(json!({ "op": s.enqueue(id, read(body)?)? })),
                 "push" => Ok(json!({ "ops": push(s, id, &read(body)?)? })),
                 "ticket" => Ok(json!({ "op": new_ticket(s, id, None)? })),

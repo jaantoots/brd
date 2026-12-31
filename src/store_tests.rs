@@ -282,12 +282,22 @@ fn an_ask_is_answered_once_by_number_or_words() {
         options: vec!["Keep".into(), "Drop".into()],
         default: Some(default.into()),
     };
-    let a = s.ask(id, new("2")).unwrap();
+    // The answer goes to the session on the item, so no other one asks.
+    assert!(matches!(
+        s.ask(id, "one", new("2")),
+        Err(Error::Conflict(_))
+    ));
+    s.claim(id, "one", "w", false).unwrap();
+    assert!(matches!(
+        s.ask(id, "two", new("2")),
+        Err(Error::Conflict(_))
+    ));
+    let a = s.ask(id, "one", new("2")).unwrap();
     assert_eq!(a.default.as_deref(), Some("Drop"));
     assert!(s.row(id).unwrap().is(Is::Question));
     assert_eq!(s.answer(a.id, "1").unwrap().answer.as_deref(), Some("Keep"));
     assert!(matches!(s.answer(a.id, "2"), Err(Error::Conflict(_))));
-    let b = s.ask(id, new("keep")).unwrap();
+    let b = s.ask(id, "one", new("keep")).unwrap();
     assert_eq!(
         s.answer(b.id, "Neither: 3").unwrap().answer.as_deref(),
         Some("Neither: 3")
@@ -372,8 +382,10 @@ fn joining_keeps_what_was_said_on_both() {
     let idea = s.find(None, "a").unwrap()[0];
     let ticket_item = s.find(None, "PA-1").unwrap()[0];
     for id in [idea, ticket_item] {
+        s.claim(id, "one", "w", false).unwrap();
         s.ask(
             id,
+            "one",
             NewAsk {
                 question: "?".into(),
                 ..Default::default()
@@ -1312,15 +1324,19 @@ fn the_session_on_an_item_is_told_what_you_did_once() {
             question: "Which?".into(),
             ..Default::default()
         };
-        s.ask(id, a).unwrap().id
+        s.ask(id, "one", a).unwrap().id
     };
-    let (a, b) = (ask(&mut s, id), ask(&mut s, other));
+    let a = ask(&mut s, id);
     s.answer(a, "the first").unwrap();
     assert_eq!(lines(&s, "one"), ["#1: you answered \"Which?\": the first"]);
-    // Nobody is on that one: its asker waits for the answer.
+    // Its asker has left: the answer is for the next one.
     s.mark(other, Some(&now())).unwrap();
+    s.claim(other, "one", "w", false).unwrap();
+    let b = ask(&mut s, other);
+    s.release(other).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2));
     s.answer(b, "none").unwrap();
-    assert!(!s.row(other).unwrap().is(Is::Untold));
+    assert!(s.row(other).unwrap().is(Is::Untold));
 
     // An agent's words are its own, and what it does isn't told.
     s.actor = "codex".into();

@@ -142,8 +142,8 @@ have reviewed is yours and stays here; it says nothing to anyone, unlike ready f
   taking over needs `--take`.
 - **Ask.** For what only you can settle: what the product should do, its scope or priority, or something an agent can't reach.
   Not for approving a design or an implementation choice, which belong in review. `brd ask <ref> "question" -o A -o B --default A` puts a question with options in front of
-  you. The default is what the agent proceeds on meanwhile. `brd wait <ask>` blocks until it is
-  answered.
+  you. The default is what the agent proceeds on meanwhile. Only the session on the item can ask, as it is the one told the
+  answer. What you settle elsewhere, or what no longer matters, the agent records with `brd answer`.
 - **Seen.** `e` clears an item's mark, which comes back when something changes that you didn't do. A closed item
   with nothing to tell leaves `brd ls` once seen, which replaces archiving.
 - **Waiting.** On whom, and optionally until when.
@@ -266,7 +266,7 @@ Sources are set only from the CLI, since an exec source is a command.
 | POST | `/api/boards/:slug/sync` | fetch now |
 | GET | `/api/items/:id` | `Row` plus doc text, description, comments, activity |
 | PATCH | `/api/items/:id` | `{base_rev?, title?, brief?, waiting?, closed?, hidden?, deleted?}` |
-| POST | `/api/items/:id/{ack,unack,release,seen,ask,tell,links}` | |
+| POST | `/api/items/:id/{ack,unack,release,seen,tell,links}` | |
 | POST | `/api/items/:id/{write,push,ticket,mark,draft}` | a field, what the checks and doc say, a new ticket, PRs ready for approval, PRs in draft or not |
 | GET, POST | `/api/items/:id/prompt` | the agents that can start on it and where; `{agent, workspace, text}` starts one |
 | POST | `/api/asks/:id/answer` | `{answer}` |
@@ -290,8 +290,8 @@ brd [ls] [filter…] [--all] [--json]      the list, by status
 brd show|log|diff|open <ref>
 brd add <title> [--brief T] [-l url]     brd edit <ref> [--title T] [--brief T]
 brd link <ref> <url>                     brd unlink <link>
-brd claim|release <ref>                  brd ask <ref> <q> [-o A]… [--default A] [--wait]
-brd answer <ask> <text|n>                brd wait <ask>
+brd claim|release <ref>                  brd ask <ref> <q> [-o A]… [--default A]
+brd answer <ask> <text|n>
 brd tell <ref> <text>                    brd watch             what happens on this session's items
 brd seen <ref> [text] [--at T] [--where W]
 brd hold <ref> <who> [--until DATE]      brd resume <ref>
