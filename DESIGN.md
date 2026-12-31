@@ -267,7 +267,10 @@ its note where the note says one; `waiting` items wait. Notes leave the current 
 
 **v6 → v7.** `events` holds what sessions are told, and `sessions` which one a process is in.
 
-**v7 → v8.** `judgings` holds each run of the reviewer. `marks`, what you had seen, is gone.
+**v7 → v8.** `judgings` holds each run of the reviewer.
+
+`marks`, what you had seen, is no longer used. A `brd watch` from before 31 December 2026 still reads it, and fails without it for as long as its
+session is open, so it can go once none is left.
 
 ## Credentials
 

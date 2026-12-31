@@ -693,7 +693,8 @@ impl App {
                 for j in &all {
                     println!("{:<9} {}", self.name(j.item_id)?, judging(j));
                 }
-                let cost: f64 = all.iter().filter_map(|j| j.cost).sum();
+                // A sum of nothing is -0.
+                let cost = all.iter().filter_map(|j| j.cost).fold(0.0, |a, b| a + b);
                 let n = all.len();
                 let s = if n == 1 { "" } else { "s" };
                 println!(

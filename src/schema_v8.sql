@@ -16,5 +16,3 @@ CREATE TABLE judgings (
   cost    REAL                              -- in dollars, at the prices of then
 );
 CREATE INDEX judgings_item ON judgings(item_id);
--- What you had seen, which nothing has written since the facts took over.
-DROP TABLE marks;
