@@ -22,6 +22,7 @@ struct Live {
     body: String,
     rendered: String,
     draft: bool,
+    head: String,
     base: String,
     /// The repo's default branch.
     trunk: String,
@@ -55,7 +56,7 @@ fn make(dir: &Path) -> Result<()> {
 fn read(api: &Github, id: &PrId) -> Result<Live> {
     let v = api.query(&format!(
         "query{{repository(owner:{},name:{}){{defaultBranchRef{{name}} pullRequest(number:{}){{\
-         title body bodyHTML isDraft baseRefName}}}}}}",
+         title body bodyHTML isDraft headRefOid baseRefName}}}}}}",
         json!(id.owner),
         json!(id.repo),
         id.number
@@ -71,6 +72,7 @@ fn read(api: &Github, id: &PrId) -> Result<Live> {
         body: text(&of["body"]),
         rendered: text(&of["bodyHTML"]),
         draft: of["isDraft"] == true,
+        head: text(&of["headRefOid"]),
         base: text(&of["baseRefName"]),
         trunk: text(&v["repository"]["defaultBranchRef"]["name"]),
     })
@@ -185,7 +187,6 @@ fn check_out(prs: &[&Live], into: &Path) -> Result<Vec<(PrId, String)>> {
     let mut heads = vec![];
     for p in prs {
         let n = p.id.number;
-        let head = git(&at, &["rev-parse", &format!("origin/pr-{n}")])?;
         let span = format!("origin/base-{n}...origin/pr-{n}");
         let size = git(&at, &["diff", "--shortstat", &span])?;
         let draft = if p.draft { ", still a draft" } else { "" };
@@ -196,7 +197,7 @@ fn check_out(prs: &[&Live], into: &Path) -> Result<Vec<(PrId, String)>> {
             p.body
         );
         write(&into.join("prs").join(format!("{name}-{n}.md")), &text)?;
-        heads.push((p.id.clone(), head));
+        heads.push((p.id.clone(), p.head.clone()));
     }
     let last = format!("origin/pr-{}", prs[prs.len() - 1].id.number);
     git(&at, &["switch", "--quiet", "--detach", &last])?;
@@ -219,10 +220,14 @@ fn fetch(prs: &[&Live]) -> Result<std::path::PathBuf> {
     let mut refs = vec![format!("+refs/heads/{trunk}:refs/heads/{trunk}")];
     for p in prs {
         let n = p.id.number;
-        refs.push(format!("+refs/pull/{n}/head:refs/heads/pr-{n}"));
+        // As it was when its description was read.
+        refs.push(format!("+{}:refs/heads/pr-{n}", p.head));
         refs.push(format!("+refs/heads/{}:refs/heads/base-{n}", p.base));
     }
     git(&dir, &["config", "credential.helper", repo::CREDENTIALS])?;
+    // One that stalls gives up, rather than hold the lock.
+    git(&dir, &["config", "http.lowSpeedLimit", "1000"])?;
+    git(&dir, &["config", "http.lowSpeedTime", "60"])?;
     let mut args = vec![
         "fetch",
         "--quiet",

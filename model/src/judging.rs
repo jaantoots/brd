@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{PrId, Row};
+use crate::{PrId, PrState, Row};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,11 +57,15 @@ pub struct Judging {
 }
 
 impl Judging {
-    /// The item's open PRs aren't those it read, or not at the same commits.
+    /// The item's PRs aren't those it read, or not at the same commits. One merged since still is.
     pub fn moved(&self, r: &Row) -> bool {
         let live = r.prs.iter().filter(|p| p.pr.state.live());
-        live.map(|p| (p.pr.id(), &p.pr.head_sha))
-            .any(|(id, head)| !self.prs.iter().any(|(i, h)| *i == id && h == head))
+        let new = live
+            .map(|p| (p.pr.id(), &p.pr.head_sha))
+            .any(|(id, head)| !self.prs.iter().any(|(i, h)| *i == id && h == head));
+        let still =
+            |id: &PrId| (r.prs.iter()).any(|p| p.pr.id() == *id && p.pr.state != PrState::Closed);
+        new || self.prs.iter().any(|(id, _)| !still(id))
     }
 
     /// `23 steps · 1.9M tokens · $2.10`, as far as it is known.

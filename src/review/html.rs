@@ -15,6 +15,8 @@ use super::{diff, repo};
 use crate::sources;
 
 const PRIVATE: &str = "private-user-images.githubusercontent.com";
+/// Where images were before that.
+const PUBLIC: &str = "user-images.githubusercontent.com";
 /// Stands for this server while cleaning, which takes what has no host for GitHub's.
 const HERE: &str = "https://brd.invalid";
 /// How GitHub colours code; the stylesheet has the same names.
@@ -57,7 +59,9 @@ pub fn clean(html: &str) -> String {
 
 fn lasting(url: &str) -> Cow<'_, str> {
     let of = Url::parse(url).ok();
-    let Some(of) = of.filter(|u| u.scheme() == "https" && u.host_str() == Some(PRIVATE)) else {
+    let Some(of) =
+        of.filter(|u| u.scheme() == "https" && matches!(u.host_str(), Some(PRIVATE | PUBLIC)))
+    else {
         return url.into();
     };
     let kind = of.path().rsplit_once('.').map(|(_, k)| k.to_lowercase());
@@ -167,6 +171,8 @@ mod tests {
         assert_eq!(all[0].0, r#"Before & "after""#);
         assert!(all[0].1.as_ref().is_some_and(|n| n.ends_with(".png")));
         assert_eq!(all[1], (String::new(), None));
+        let old = format!(r#"<img src="https://{PUBLIC}/1/a.png">"#);
+        assert!(images(&old)[0].1.is_some());
     }
 
     #[test]

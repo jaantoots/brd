@@ -69,6 +69,13 @@ pub fn finish(store: &Mutex<Store>, run: &Run, hear: impl Fn(&str) + Sync) -> st
         s.spawn(|| {
             let wait = wait;
             while wait.recv_timeout(BEAT) == Err(RecvTimeoutError::Timeout) {
+                // No longer said to run, whatever it is that holds it up.
+                if begun.elapsed() > LIMIT {
+                    if let Some(c) = child.lock().expect("child lock").as_mut() {
+                        let _ = c.kill();
+                    }
+                    continue;
+                }
                 let (steps, doing) = {
                     let s = seen.lock().expect("run lock");
                     (s.steps, s.doing.clone())
@@ -77,11 +84,6 @@ pub fn finish(store: &Mutex<Store>, run: &Run, hear: impl Fn(&str) + Sync) -> st
                     (store.lock().expect("store lock")).judging_goes_on(run.id, steps, &doing);
                 if let Err(e) = noted {
                     eprintln!("brd: judging: {e}");
-                }
-                if begun.elapsed() > LIMIT
-                    && let Some(c) = child.lock().expect("child lock").as_mut()
-                {
-                    let _ = c.kill();
                 }
             }
         });
@@ -121,7 +123,7 @@ fn judge(
     *prs = packet::gather(&run.about, last, &dir.0)?;
     let log = repo::cache()
         .join("judge")
-        .join(format!("{}.jsonl", run.id));
+        .join(format!("{}-{}.jsonl", run.id, std::process::id()));
     let text = ask(&dir.0, &log, seen, child, hear)?;
     let no_verdict = || format!("the reviewer gave no verdict; its log is {}", log.display());
     let ready = verdict(&text).ok_or_else(no_verdict)?;

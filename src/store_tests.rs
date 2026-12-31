@@ -1551,14 +1551,15 @@ fn a_judging_is_followed_and_kept() {
     assert_eq!(j.spent(), "9 steps · 2.0M tokens · $1.76");
     assert!(!j.moved(&d.row));
 
-    p.head_sha = "b".into();
-    p.updated_at = now();
-    sync(
-        &mut s,
-        vec![],
-        vec![ticket("PA-1", Phase::Progress)],
-        vec![p],
-    );
-    let d = s.detail(id).unwrap();
-    assert!(d.judgings[0].moved(&d.row));
+    for (state, head, moved) in [
+        (PrState::Merged, "a", false),
+        (PrState::Closed, "a", true),
+        (PrState::Open, "b", true),
+    ] {
+        (p.state, p.head_sha, p.updated_at) = (state, head.into(), now());
+        let t = ticket("PA-1", Phase::Progress);
+        sync(&mut s, vec![], vec![t], vec![p.clone()]);
+        let d = s.detail(id).unwrap();
+        assert_eq!(d.judgings[0].moved(&d.row), moved, "{state:?} {head}");
+    }
 }
