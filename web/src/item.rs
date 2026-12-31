@@ -490,7 +490,7 @@ fn judged(
                     <div class="ln agent">
                         <span class="gutter agent pulse">{ic(icons::JUDGE, j.state.words())}</span>
                         <span>{move || judging::lasted(((app.now.get() - from) / 1000.0) as i64)}</span>
-                        <span class="place">{spent}</span>
+                        <span class="place">{[Some(j.model.clone()), spent].into_iter().flatten().collect::<Vec<_>>().join(" · ")}</span>
                     </div>
                     {doing.map(|d| view! { <div class="verdict prose">{d}</div> })}
                 }

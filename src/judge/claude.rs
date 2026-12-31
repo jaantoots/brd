@@ -43,7 +43,9 @@ pub fn note(seen: &mut Seen, e: &Value) -> Option<String> {
             let mut said = None;
             for part in e["message"]["content"].as_array()? {
                 if part["type"] == "text" {
-                    seen.last = part["text"].as_str()?.trim().into();
+                    // A report can come in parts.
+                    let text = format!("{}\n\n{}", seen.last, part["text"].as_str()?);
+                    seen.last = text.trim().into();
                 } else if part["type"] == "tool_use" {
                     seen.steps += 1;
                     if !seen.last.is_empty() {
@@ -83,6 +85,7 @@ mod tests {
         assert_eq!(note(&mut s, &step()).as_deref(), Some("Looking."));
         assert_eq!(note(&mut s, &step()), None);
         note(&mut s, &text("**Verdict:** Ready."));
+        note(&mut s, &text("One remark."));
         note(
             &mut s,
             &json!({"type": "result", "total_cost_usd": 0.5, "usage": {
@@ -90,7 +93,7 @@ mod tests {
             "cache_read_input_tokens": 50_715, "output_tokens": 2_708}}),
         );
         let all = (s.steps, s.doing.as_str(), s.last.as_str());
-        assert_eq!(all, (2, "Looking.", "**Verdict:** Ready."));
+        assert_eq!(all, (2, "Looking.", "**Verdict:** Ready.\n\nOne remark."));
         let tokens = Tokens {
             input: 62_166,
             cached: 50_715,
