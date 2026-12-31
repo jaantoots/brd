@@ -19,7 +19,6 @@ web-sys = { version = "0.3", features = [
   "Clipboard",
   "EventSource",
   "DomRect",
-  "HtmlDetailsElement",
   "HtmlTextAreaElement",
   "IntersectionObserver",
   "IntersectionObserverEntry",

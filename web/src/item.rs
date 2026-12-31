@@ -1,6 +1,5 @@
 //! The item panel: what is true of it, its PRs, what its doc or ticket says, and what happened.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use brd_model::{Write, *};
@@ -47,7 +46,7 @@ pub fn Item() -> impl IntoView {
             }}
             {move || row.get().map(|r| top(app, &r))}
             {move || row.get().map(|r| evidence(app, &r))}
-            {judged(app, id, row, detail)}
+            {judged(app, row, detail)}
             {move || texted.get().map(|d| texts(app, &d))}
             {move || row.get().map(|r| links(&r))}
         </section>
@@ -467,7 +466,6 @@ fn occurrences(app: App, r: &Arc<Row>) -> impl IntoView + use<> {
 
 fn judged(
     app: App,
-    id: Memo<Option<i64>>,
     row: Memo<Option<Arc<Row>>>,
     detail: Memo<Option<Arc<Detail>>>,
 ) -> impl IntoView {
@@ -482,12 +480,6 @@ fn judged(
         })
     };
     let (going, over) = (runs(true), runs(false));
-    // Those you unfolded or folded yourself. The last one is open unless you did.
-    let folds = StoredValue::new(HashMap::<i64, bool>::new());
-    Effect::new(move || {
-        id.track();
-        folds.update_value(HashMap::clear);
-    });
     let now = move || {
         let all: Vec<_> = (going.get()?.into_iter())
             .map(|j| {
@@ -506,23 +498,25 @@ fn judged(
             .collect();
         Some(view! { <div class="sec">{all}</div> })
     };
-    let before = move || {
-        let r = row.get()?;
-        let all: Vec<_> = (over.get()?.into_iter().enumerate())
-            .map(|(i, j)| run(app, &r, &j, i == 0, folds))
-            .collect();
-        Some(view! { <div class="sec">{all}</div> })
+    // By run, so that one you unfold stays so as others come and go. The last is unfolded for you.
+    let each = move || {
+        let all = over.get().unwrap_or_default().into_iter().enumerate();
+        let moved = |j: &Judging| {
+            j.state != Judged::Failed && row.with(|r| r.as_ref().is_some_and(|r| j.moved(r)))
+        };
+        all.map(|(i, j)| (i == 0, moved(&j), j)).collect::<Vec<_>>()
     };
-    view! { {now} {before} }
+    view! {
+        {now}
+        <div class="sec">
+            <For each=each key=|(last, moved, j)| (j.id, *last, *moved) let((last, moved, j))>
+                {run(app, &j, last, moved)}
+            </For>
+        </div>
+    }
 }
 
-fn run(
-    app: App,
-    r: &Row,
-    j: &Judging,
-    last: bool,
-    folds: StoredValue<HashMap<i64, bool>>,
-) -> impl IntoView + use<> {
+fn run(app: App, j: &Judging, last: bool, moved: bool) -> impl IntoView + use<> {
     let id = j.id;
     let (class, icon) = match j.state {
         Judged::Ready => ("done", icons::APPROVED),
@@ -530,7 +524,7 @@ fn run(
         _ => ("bad", icons::FAIL),
     };
     let says = j.state.words();
-    let moved = (j.state != Judged::Failed && j.moved(r)).then(|| {
+    let moved = moved.then(|| {
         view! { <span class="sign warn">{ic(icons::COMMIT, "moved since")}</span> }
     });
     let ended = j.ended.clone().unwrap_or_else(|| j.at.clone());
@@ -558,21 +552,10 @@ fn run(
         None if j.state != Judged::Failed => "",
         _ => &j.text,
     };
-    let open = folds.with_value(|f| f.get(&id).copied()).unwrap_or(last);
-    let fold = move |e: leptos::ev::Event| {
-        let open = event_target::<web_sys::HtmlDetailsElement>(&e).open();
-        // It also comes when one is first drawn, as nobody's doing.
-        folds.update_value(|f| {
-            _ = match open == last {
-                true => f.remove(&id),
-                false => f.insert(id, open),
-            }
-        });
-    };
     let body = (!found.is_empty())
         .then(|| view! { <div class="verdict prose">{prose(found, false)}</div> });
     view! {
-        <details class="judged" open=open on:toggle=fold>
+        <details class="judged" open=last>
             <summary class="ln" data-stop=format!("judged {id}") tabindex="-1" title=title.join("\n")>
                 <span class=format!("gutter {class}")>{ic(icon, says)}</span>
                 <span>{says}</span>
